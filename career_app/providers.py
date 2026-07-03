@@ -484,6 +484,16 @@ class R2Storage:
                 file_bytes = file_bytes.read()
         self.client().put_object(Bucket=bucket, Key=key, Body=file_bytes, ContentType=content_type)
 
+    def put_object(self, key, content, content_type='application/octet-stream'):
+        bucket = os.environ.get("CLOUDFLARE_R2_BUCKET")
+        self.client().put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=content,
+            ContentType=content_type,
+        )
+        return key
+
     def ensure_configured(self):
         missing = [
             name
