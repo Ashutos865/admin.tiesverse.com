@@ -41,6 +41,12 @@ ATTACK = re.compile(
     r'|eval-stdin|cgi-bin|autodiscover|vendor/|\.ssh|credentials|\.svn|\.DS_Store'
     r'|@fs|secrets|serviceAccount|\.npmrc')
 
+# Our own admin panel proxies a WordPress site, so its legitimate API calls run
+# through /api/wordpress/wp-json/... and match the wp- pattern above. Without
+# this exemption the panel's own editor traffic is counted as an attack and the
+# staff member using it ends up in an abuse report.
+NOT_ATTACK = re.compile(r'^/api/wordpress/|^/api/')
+
 # Handles both log generations: with and without the leading vhost + [CC].
 LINE = re.compile(
     r'^(?:(?P<host>[A-Za-z0-9.\-]+)\s+)?'
@@ -64,6 +70,45 @@ RDAP = ['https://rdap.arin.net/registry/ip/',
 # your own university/ISP contact would be both wrong and embarrassing. Keep
 # this list in step with fail2ban's ignoreip.
 OURS = {'203.174.21.6', '187.127.171.246', '127.0.0.1', '::1'}
+
+# Networks where one address fronts many unrelated people: universities,
+# consumer ISPs behind CGNAT, coworking and mobile carriers. A single
+# compromised laptop on such a network produces probes from the same IP as
+# thousands of innocent users, so an abuse report can get the whole
+# institution's connection flagged over one machine its operators cannot
+# even identify from our data. These are surfaced as SHARED and held back
+# from the drafts; report them only after a human decides it is warranted.
+SHARED_HINTS = (
+    'univ', 'college', 'school', 'academ', 'institute', 'education', 'edu.',
+    'student', 'campus', 'library', 'broadband', 'telecom', 'cellular',
+    'mobile', 'wireless', 'cgnat', 'residential', 'coworking', 'hotel',
+    'airtel', 'jio', 'vodafone', 'bsnl', 'mtnl', 'comcast', 'verizon',
+)
+
+# Cloud and hosting providers: a machine here is rented by one account and is
+# exactly what an abuse desk can act on without collateral damage.
+HOSTING_HINTS = (
+    'amazon', 'aws', 'google', 'microsoft', 'azure', 'digitalocean', 'linode',
+    'vultr', 'hetzner', 'ovh', 'contabo', 'scaleway', 'oracle', 'alibaba',
+    'tencent', 'hosting', 'datacenter', 'data center', 'cloud', 'server',
+    'colo', 'vps',
+)
+
+
+def network_kind(operator, network):
+    """
+    Classify a network as hosting (safe to report) or shared (needs judgement).
+
+    Hosting is checked first: 'Google Cloud' contains no shared hint, but some
+    university networks are hosted on cloud ranges and would otherwise be
+    misread. Anything unrecognised is returned as unknown, not assumed safe.
+    """
+    blob = '{} {}'.format(operator or '', network or '').lower()
+    if any(h in blob for h in SHARED_HINTS):
+        return 'shared'
+    if any(h in blob for h in HOSTING_HINTS):
+        return 'hosting'
+    return 'unknown'
 
 _cache = {}
 
@@ -136,7 +181,7 @@ def parse(since_days=None):
                     if not m:
                         continue
                     req = m.group('path') or ''
-                    if not ATTACK.search(req):
+                    if not ATTACK.search(req) or NOT_ATTACK.match(req):
                         continue
                     ip = m.group('ip')
                     if ip in OURS:
@@ -179,24 +224,34 @@ def cmd_report(args):
         first, last = ev[0]['ts'], ev[-1]['ts']
         packs.append({'ip': ip, 'count': len(ev), 'country': country,
                       'network': net, 'operator': org, 'abuse': abuse,
+                      'kind': network_kind(org, net),
                       'first_seen': first, 'last_seen': last,
                       'events': ev[:40]})
 
-    print('\n{:<18} {:>6} {:<4} {:<22} {}'.format(
-        'IP', 'PROBES', 'CC', 'OPERATOR', 'ABUSE CONTACT'))
-    print('-' * 96)
+    print('\n{:<18} {:>6} {:<4} {:<9} {:<22} {}'.format(
+        'IP', 'PROBES', 'CC', 'NETWORK', 'OPERATOR', 'ABUSE CONTACT'))
+    print('-' * 104)
     for p in packs:
-        print('{:<18} {:>6} {:<4} {:<22} {}'.format(
-            p['ip'][:18], p['count'], p['country'][:4],
+        print('{:<18} {:>6} {:<4} {:<9} {:<22} {}'.format(
+            p['ip'][:18], p['count'], p['country'][:4], p['kind'],
             (p['operator'] or p['network'])[:22], p['abuse'] or '(none published)'))
 
     with open('/root/abuse-reports.json', 'w') as fh:
         json.dump(packs, fh, indent=2)
 
-    # A ready-to-send report per attacker with a published abuse address.
+    # Drafts are written for hosting providers only. A shared network — a
+    # university, an ISP behind CGNAT, a coworking space — has thousands of
+    # unrelated people behind the same address, so reporting it can penalise
+    # all of them for one machine. Those are written to a separate hold file
+    # for a human to judge, and never mixed into the drafts.
+    held = [p for p in packs if p['kind'] != 'hosting']
     with open('/root/abuse-emails.txt', 'w') as fh:
+        fh.write('# DRAFTS - review before sending. Nothing here is sent\n'
+                 '# automatically: this server has no mail transfer agent.\n'
+                 '# Hosting/cloud networks only; shared networks are held in\n'
+                 '# abuse-held-shared.txt for a human decision.\n\n')
         for p in packs:
-            if not p['abuse']:
+            if not p['abuse'] or p['kind'] != 'hosting':
                 continue
             fh.write('To: {}\n'.format(p['abuse']))
             fh.write('Subject: Abuse report - automated vulnerability scanning from {}\n\n'
@@ -216,9 +271,28 @@ def cmd_report(args):
                      'Regards,\nTiesverse Foundation - security\n')
             fh.write('\n' + '=' * 72 + '\n\n')
 
-    print('\nEvidence packs : /root/abuse-reports.json')
-    print('Draft emails   : /root/abuse-emails.txt  (review before sending)')
-    print('\nProbes relayed via Cloudflare (source not knowable): {}'.format(cf_hidden))
+    with open('/root/abuse-held-shared.txt', 'w') as fh:
+        fh.write('# HELD - NOT drafted for sending.\n'
+                 '# One address on these networks fronts many unrelated people\n'
+                 '# (universities, ISPs behind CGNAT, coworking, mobile). A report\n'
+                 '# can flag the whole institution over one machine its operators\n'
+                 '# cannot identify from our data. Decide case by case.\n\n')
+        for p in held:
+            fh.write('{ip:<18} {n:>4} probes  [{kind}]  {op}  abuse: {ab}\n'.format(
+                ip=p['ip'], n=p['count'], kind=p['kind'],
+                op=(p['operator'] or p['network'])[:40],
+                ab=p['abuse'] or '(none published)'))
+            for e in p['events'][:5]:
+                fh.write('    {ts}  {m} {path} -> {code}\n'.format(
+                    ts=e['ts'], m=e['method'], path=e['path'], code=e['code']))
+            fh.write('\n')
+
+    drafted = sum(1 for p in packs if p['abuse'] and p['kind'] == 'hosting')
+    print('\nEvidence packs : /root/abuse-reports.json  ({} addresses)'.format(len(packs)))
+    print('Drafts         : /root/abuse-emails.txt  ({} hosting/cloud)'.format(drafted))
+    print('Held for review: /root/abuse-held-shared.txt  ({} shared/unknown)'.format(len(held)))
+    print('\nNothing is sent automatically - this server has no mail agent.')
+    print('Probes relayed via Cloudflare (source not knowable): {}'.format(cf_hidden))
 
 
 def cmd_dash(args):
