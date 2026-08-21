@@ -739,6 +739,13 @@ function RegistrationsTab({ item }) {
                               : status === 'partially_refunded' ? 'amber' : 'amber'}`}>
                             {fmtMoney(amt)} · {status.replace(/_/g, ' ')}
                           </span>
+                        ) : r.coupon_code === 'TIES-CREW' ? (
+                          /* A crew comp is not a coupon redemption, and reading
+                             "Free · coupon" against a staff seat made it look
+                             like someone had used a public discount code. The
+                             Crew ID is carried in `source`, so the title shows
+                             exactly who was comped. */
+                          <span className="ww-badge ww-badge-blue" title={r.source || 'Current TIES crew — free seat'}>Crew</span>
                         ) : r.coupon_code && discount > 0 ? (
                           <span className="ww-badge ww-badge-gray" title={`Coupon ${r.coupon_code} covered the full price`}>Free · coupon</span>
                         ) : (

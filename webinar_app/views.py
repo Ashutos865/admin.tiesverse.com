@@ -669,6 +669,41 @@ def create_payment_order(request):
     # deliberately marked as a test in the admin.
     is_test_coupon = bool(coupon) and str(coupon.get('is_test') or '0') not in ('0', '', 'None', 'False')
 
+    # Somebody who has already settled this event must not register again.
+    #
+    # This sits BEFORE the zero-amount branches, not after them. It used to run
+    # only on the way to Razorpay, so the three paths that complete a
+    # registration without payment — a 100% coupon, a test coupon, and a TIES
+    # crew comp — skipped it entirely and wrote a fresh row on every repeat
+    # submission. A crew member re-opening the form silently produced duplicate
+    # rows in the sheet and duplicate confirmation emails.
+    #
+    # Running it here also means no order is created and no coupon is left
+    # reserved against a seat the person already holds. Only settled rows
+    # count: a pending or failed attempt is an unfinished checkout and has to
+    # stay retryable.
+    if turso_client.is_configured():
+        try:
+            settled = turso_client.execute(
+                "SELECT payment_status FROM registrations "
+                "WHERE lower(email)=lower(:email) AND event_id=:event_id "
+                "AND payment_status IN ('paid','free') "
+                "ORDER BY id DESC LIMIT 1",
+                {'email': email, 'event_id': event_id})
+            if settled:
+                if coupon:
+                    _release_coupon(coupon_code)
+                return Response({
+                    'status': 'already_registered',
+                    'payment_status': settled[0].get('payment_status'),
+                    'message': 'This email is already registered for this event. '
+                               'Check your inbox for the confirmation — we have not charged you again.',
+                }, status=409)
+        except turso_client.TursoError as exc:
+            # Never block a registration because the lookup failed; a duplicate
+            # is recoverable, a lost sale is not.
+            logger.warning('Duplicate-registration check failed: %s', exc)
+
     if is_test_coupon and final_amount <= 0:
         # The redemption is handed straight back: a test must not consume a
         # real use of the code, or a five-use coupon dies after five dry runs.
@@ -737,33 +772,6 @@ def create_payment_order(request):
             'final_amount': '0.00',
             'email_sent': email_sent,
         })
-
-    # Somebody who has already settled this event must not be sent to the
-    # payment sheet again. This runs before the order is created, so there is
-    # no order to abandon and no coupon left reserved against a seat they
-    # already hold. Only settled rows count: a pending or failed attempt is an
-    # unfinished checkout and has to stay retryable.
-    if turso_client.is_configured():
-        try:
-            settled = turso_client.execute(
-                "SELECT payment_status FROM registrations "
-                "WHERE lower(email)=lower(:email) AND event_id=:event_id "
-                "AND payment_status IN ('paid','free') "
-                "ORDER BY id DESC LIMIT 1",
-                {'email': email, 'event_id': event_id})
-            if settled:
-                if coupon:
-                    _release_coupon(coupon_code)
-                return Response({
-                    'status': 'already_registered',
-                    'payment_status': settled[0].get('payment_status'),
-                    'message': 'This email is already registered for this event. '
-                               'Check your inbox for the confirmation — we have not charged you again.',
-                }, status=409)
-        except turso_client.TursoError as exc:
-            # Never block a registration because the lookup failed; a duplicate
-            # is recoverable, a lost sale is not.
-            logger.warning('Duplicate-registration check failed: %s', exc)
 
     if not razorpay_client.is_configured():
         if coupon:
