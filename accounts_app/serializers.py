@@ -1,3 +1,5 @@
+import logging
+
 from django.contrib.auth.models import User, Permission
 from django.contrib.contenttypes.models import ContentType
 from rest_framework import serializers
@@ -173,7 +175,53 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             group = set(
                 Permission.objects.filter(group__user=user).values_list('codename', flat=True)
             )
-            token['permissions'] = list(direct | group)
+            codenames = direct | group
+
+            # ── Webinar portal capabilities → permission codenames ────────────────
+            #
+            # The Webinar "Portal Access" screen grants capabilities
+            # (edit_event, manage_registrations…) stored in WebinarAccess.
+            # The sidebar and route guards, however, gate on Django model
+            # permission codenames, which those grants never touch — so a
+            # member could be given six capabilities and still see no
+            # Webinar Portal at all, which is exactly what happened.
+            #
+            # Rather than teach the frontend a second authorisation system,
+            # the capabilities are translated into the codenames it already
+            # understands. These are added to the TOKEN only: no Django
+            # permission is actually assigned, so this cannot widen access
+            # anywhere the capability system does not already allow, and the
+            # API endpoints keep enforcing the real capability checks.
+            try:
+                from webinar_app.webinar_access import member_capabilities
+                caps = member_capabilities(user)
+                if caps:
+                    # 'view' alone must reveal the portal and its read-only
+                    # screens; the write capabilities add the codenames the
+                    # matching menu entries look for.
+                    cap_perms = {
+                        'view': [
+                            'view_webinarevent', 'view_registrationform',
+                            'view_calendarevent', 'view_eventregistration',
+                            'view_eventspeaker', 'view_event',
+                        ],
+                        'edit_event': [
+                            'add_webinarevent', 'change_webinarevent',
+                            'add_event', 'change_event', 'delete_event',
+                        ],
+                        'manage_registrations': ['add_eventregistration'],
+                        'manage_speakers': ['add_eventspeaker'],
+                    }
+                    for cap in caps:
+                        codenames.update(cap_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                # Never let this break sign-in: a member who cannot be
+                # resolved simply keeps the permissions they already had.
+                logging.getLogger(__name__).exception(
+                    'webinar capability → permission mapping failed for %s', user,
+                )
+
+            token['permissions'] = list(codenames)
 
         return token
 
