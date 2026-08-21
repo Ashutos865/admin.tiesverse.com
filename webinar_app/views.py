@@ -20,7 +20,16 @@ from .serializers import (
     CalendarEventSerializer, EventFormQuestionSerializer, EventFormSectionSerializer,
 )
 from . import turso_client
-from .crew_comp import crew_free_access
+# Crew comp is an ADD-ON to registration, never a dependency of it. If this
+# module is unavailable for any reason (a bad deploy, a missing career_app),
+# registration must keep working and simply charge everyone — the fallback
+# below guarantees that rather than 500-ing the whole payment flow.
+try:
+    from .crew_comp import crew_free_access
+except Exception:  # noqa: BLE001
+    logging.getLogger(__name__).exception('[crew-comp] unavailable; charging all registrants')
+    def crew_free_access(_email):  # noqa: D103
+        return None
 from . import razorpay_client
 from .ses_email import send_registration_confirmation
 from .webinar_access import (
@@ -582,7 +591,13 @@ def create_payment_order(request):
     # registration, delivers the meeting link and sends the confirmation.
     # Returning here instead would have marked them "free" without ever
     # registering them or sending the joining link.
-    crew = crew_free_access(email)
+    # Belt and braces: crew_free_access already swallows its own failures, but a
+    # bug inside it must not become a failed registration for a paying customer.
+    try:
+        crew = crew_free_access(email)
+    except Exception:  # noqa: BLE001
+        logger.exception('[crew-comp] check failed for %s; charging normally', email)
+        crew = None
 
     turso_client.setup_tables()
     coupon = None
