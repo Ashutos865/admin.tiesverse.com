@@ -5,6 +5,7 @@ from .views import (
     WebinarEventViewSet, CalendarEventViewSet,
     register_for_event, list_registrations,
     create_payment_order, verify_payment, razorpay_webhook, payment_reminder,
+    check_crew_access,
     master_sheet, sync_payments, source_analytics,
     master_sheet_audience_count,
     refund_registration, sync_registration_payment,
@@ -37,6 +38,9 @@ urlpatterns = [
     path('validate-coupon/', validate_coupon, name='webinar-validate-coupon'),
 
     # Paid flow
+    # Display-only lookup: is this email current crew? The price decision
+    # itself is made server-side in create-order/.
+    path('check-crew/', check_crew_access, name='webinar-check-crew'),
     path('create-order/', create_payment_order, name='webinar-create-order'),
     path('verify-payment/', verify_payment, name='webinar-verify-payment'),
     path('payment-reminder/', payment_reminder, name='webinar-payment-reminder'),

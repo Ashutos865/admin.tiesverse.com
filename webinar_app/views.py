@@ -20,6 +20,7 @@ from .serializers import (
     CalendarEventSerializer, EventFormQuestionSerializer, EventFormSectionSerializer,
 )
 from . import turso_client
+from .crew_comp import crew_free_access
 from . import razorpay_client
 from .ses_email import send_registration_confirmation
 from .webinar_access import (
@@ -390,6 +391,7 @@ def register_for_event(request):
             'registered_at':   now,
         }
 
+
         # Which row are we writing? An existing free row for this person and
         # event means they are re-submitting, so update it in place; anything
         # paid is left alone, since that is a financial record.
@@ -522,6 +524,27 @@ class CalendarEventViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, StaffModelPermissions]
 
 
+# ── Crew free access ──────────────────────────────────────────────────────────
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def check_crew_access(request):
+    """Does this email belong to a current crew member?
+
+    Used by the registration form to show the price as free before submitting.
+    Purely for display — create_payment_order re-checks server-side, so a
+    forged 'yes' here buys nothing.
+
+    Returns only a boolean and the crew ID. Deliberately no name, employment
+    type or any other personnel detail: this endpoint is unauthenticated, so
+    anything it returns is readable by anyone who can guess an email address.
+    """
+    email = str(request.data.get('email') or '').strip().lower()
+    crew = crew_free_access(email)
+    if not crew:
+        return Response({'crew': False})
+    return Response({'crew': True, 'crew_id': crew['crew_id']})
+
+
 # ── Razorpay: create order ─────────────────────────────────────────────────────
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -546,6 +569,21 @@ def create_payment_order(request):
     if amount_inr is None or amount_inr <= 0:
         return Response({'error': 'The paid event price could not be verified.'}, status=400)
 
+    # Current TIES crew attend free.
+    #
+    # Resolved HERE, before any Razorpay order exists, so a crew member is never
+    # sent to a payment screen. The frontend also asks (via check_crew_access)
+    # so it can show the price as free, but that call is only for display —
+    # this is the check that decides, because the browser is not trusted to
+    # report who it is.
+    #
+    # Note this does NOT return early. Setting final_amount to zero lets the
+    # existing `final_amount <= 0` branch below do the work: it inserts the
+    # registration, delivers the meeting link and sends the confirmation.
+    # Returning here instead would have marked them "free" without ever
+    # registering them or sending the joining link.
+    crew = crew_free_access(email)
+
     turso_client.setup_tables()
     coupon = None
     if coupon_code:
@@ -559,6 +597,14 @@ def create_payment_order(request):
 
     discount_amount = coupon['discount_amount'] if coupon else Decimal('0')
     final_amount = coupon['final_amount'] if coupon else amount_inr
+
+    # Crew comp overrides whatever the coupon arithmetic produced: the seat is
+    # free regardless. The full list price is recorded as the discount so the
+    # books show what was given away rather than a silent zero.
+    if crew:
+        discount_amount = amount_inr
+        final_amount = Decimal('0')
+
     now = _utcnow().isoformat()
     registration_params = {
         'event_id': event_id,
@@ -590,6 +636,16 @@ def create_payment_order(request):
         'speaker_question': str(data.get('speaker_question') or ''),
         'custom_answers': _custom_answers_json(data),
     }
+
+    # Distinguish a staff comp from a public free seat. `source` is used because
+    # it needs no schema change and already answers "where did this come from" —
+    # without it a comped seat is indistinguishable from an ordinary free signup
+    # and the revenue report cannot show how many went to the team.
+    if crew:
+        registration_params['source'] = (
+            f"TIES crew ({crew['crew_id']})" if crew['crew_id'] else 'TIES crew'
+        )
+        registration_params['coupon_code'] = 'TIES-CREW'
 
     # A rehearsal. Everything a real registration does still happens - the
     # confirmation is sent, the meeting link is delivered, the ticket prints -
