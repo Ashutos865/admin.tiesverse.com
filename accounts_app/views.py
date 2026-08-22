@@ -24,6 +24,44 @@ class IsSuperUser(permissions.BasePermission):
         return bool(request.user and request.user.is_superuser)
 
 
+class IsSuperUserOrWebinarMailer(permissions.BasePermission):
+    """Superusers, plus webinar staff who were granted 'send_emails'.
+
+    The Webinars & Workshops screen has a Send Emails tab that lists the
+    templates and the verified SES senders. Both endpoints were superuser-only,
+    so granting somebody "Send emails & certificates" in the Portal Access grid
+    gave them a tab whose template picker was permanently empty — and the
+    frontend swallows the 403 (`.catch(() => [])`), so it looked like there
+    were no templates rather than no access.
+
+    "Granted 'send_emails'" is deliberately the ONLY test, because
+    member_capabilities already resolves the whole hierarchy: a superuser, an
+    org admin (Admins/HR/Advisory), and the Webinar or Workshop department LEAD
+    all receive every capability automatically, while everyone else gets
+    exactly what the Portal Access grid gave them. Adding a separate "or is a
+    lead" branch here would duplicate that logic and let the two drift apart.
+
+    READ ONLY for the capability holder. Choosing a template to send is the
+    granted action; creating, editing or deleting the templates themselves is
+    still a superuser action, because these rows are shared by every send point
+    in the app and a bad edit affects far more than webinars.
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        if user.is_superuser:
+            return True
+        if request.method in permissions.SAFE_METHODS:
+            try:
+                from webinar_app.webinar_access import webinar_can
+                return webinar_can(user, 'send_emails')
+            except Exception:  # noqa: BLE001 — never widen access on an error
+                return False
+        return False
+
+
 class CanDelegate(permissions.BasePermission):
     """Superusers OR users with the can_delegate_permissions custom permission."""
     def has_permission(self, request, view):
@@ -363,9 +401,14 @@ class PasswordChangeConfirmView(views.APIView):
 
 
 class EmailTemplateViewSet(viewsets.ModelViewSet):
-    """Superuser-managed email templates for every send point in the app."""
+    """Email templates for every send point in the app.
+
+    Superusers manage them; webinar staff with 'send_emails' (which includes
+    the portal's department lead and org admins) may READ them, so the Send
+    Emails tab can list templates to choose from.
+    """
     serializer_class = EmailTemplateSerializer
-    permission_classes = [IsSuperUser]
+    permission_classes = [IsSuperUserOrWebinarMailer]
     queryset = EmailTemplate.objects.all()
     http_method_names = ['get', 'post', 'patch', 'put', 'delete', 'head', 'options']
 
@@ -947,8 +990,12 @@ class PublicEmailTemplateView(views.APIView):
 
 class SESSendersView(views.APIView):
     """List the SES-verified sender identities so the UI can offer valid 'from'
-    addresses. Any address under a verified domain also works."""
-    permission_classes = [IsSuperUser]
+    addresses. Any address under a verified domain also works.
+
+    Read-open to webinar staff with 'send_emails' for the same reason as the
+    templates: a Send Emails tab that cannot list valid senders cannot send.
+    The list is verified-identity metadata, not credentials."""
+    permission_classes = [IsSuperUserOrWebinarMailer]
 
     def get(self, request):
         from django.conf import settings as s
