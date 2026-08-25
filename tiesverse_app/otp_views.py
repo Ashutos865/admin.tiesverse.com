@@ -14,6 +14,7 @@ import secrets
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db.models import F
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, parser_classes
 from rest_framework.parsers import JSONParser, FormParser
@@ -370,32 +371,45 @@ def otp_verify(request):
     if len(code) != CODE_LENGTH:
         return _err('Enter the 6-digit code.', 422, field='code')
 
-    challenge = (OtpChallenge.objects
-                 .filter(destination=destination, purpose=purpose, consumed_at__isnull=True)
-                 .order_by('-sent_at').first())
-    if challenge is None:
+    # Every code still live for this address, newest first — not only the
+    # newest. Accepting any of them is what makes Resend safe: the first email
+    # routinely lands AFTER a second code has been requested, and rejecting the
+    # code it carries as "not right" was the most common way people gave up.
+    # The window is small (a few codes, each dead in ten minutes) and every
+    # wrong guess is charged to all of them, so the guess budget does not grow.
+    live = list(OtpChallenge.objects
+                .filter(destination=destination, purpose=purpose, consumed_at__isnull=True)
+                .order_by('-sent_at')[:5])
+    if not live:
         return _err('No code was requested for this address, or it has been used.', 404)
 
     now = timezone.now()
-    if challenge.expires_at <= now:
-        return _err('That code has expired. Ask for a new one.', 410)
-
-    if challenge.attempts >= challenge.max_attempts:
+    usable = [c for c in live if c.expires_at > now and c.attempts < c.max_attempts]
+    if not usable:
+        if live[0].expires_at <= now:
+            return _err('That code has expired. Ask for a new one.', 410)
         return _err('Too many incorrect attempts. Ask for a new code.', 429)
+    newest = usable[0]
 
     # Count the attempt before comparing, so a crash mid-check cannot be used
-    # to get a free guess.
-    OtpChallenge.objects.filter(pk=challenge.pk).update(attempts=challenge.attempts + 1)
+    # to get a free guess — against every live code, so trying an old one is
+    # not a way around the cap.
+    OtpChallenge.objects.filter(pk__in=[c.pk for c in usable]).update(attempts=F('attempts') + 1)
 
     # Constant-time: a timing difference would leak the code digit by digit.
-    if not hmac.compare_digest(challenge.code_hash, _hash(code, destination)):
+    digest = _hash(code, destination)
+    match = next((c for c in usable if hmac.compare_digest(c.code_hash, digest)), None)
+    if match is None:
         # Every allowed attempt is answered as a wrong code; the lockout is what
         # the NEXT request meets. Reporting 429 on the last permitted guess
         # would quietly cost the user one of the tries they were promised.
-        left = max(0, challenge.max_attempts - (challenge.attempts + 1))
+        left = max(0, newest.max_attempts - (newest.attempts + 1))
         return _err('That code is not right.', 422, field='code', attempts_left=left)
 
-    OtpChallenge.objects.filter(pk=challenge.pk).update(verified_at=now, consumed_at=now)
+    # Consume the code that matched and retire the rest, so no earlier code for
+    # this address can be replayed after a successful verification.
+    OtpChallenge.objects.filter(pk=match.pk).update(verified_at=now, consumed_at=now)
+    OtpChallenge.objects.filter(pk__in=[c.pk for c in live if c.pk != match.pk]).update(consumed_at=now)
 
     # A short-lived token proves the check happened, so the next request does
     # not have to trust a "verified: true" flag the browser could invent.
