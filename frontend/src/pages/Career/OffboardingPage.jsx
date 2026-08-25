@@ -35,6 +35,10 @@ export default function OffboardingPage() {
     const [toast, setToast] = useState(null);
 
     const [approveModal, setApproveModal] = useState(null);  // the request being approved
+    // The reason a member gave, opened in full. The cell only has room for one
+    // truncated line, and the decision to approve or reject depends on reading
+    // the whole thing, so the text needs somewhere it can be read in full.
+    const [reasonModal, setReasonModal] = useState(null);
     const [lastDay, setLastDay] = useState(addDays(30));
     const [note, setNote] = useState('');
 
@@ -174,7 +178,23 @@ export default function OffboardingPage() {
                                             </div>
                                         </td>
                                         <td style={td}>{TYPE_LABEL[r.offboard_type] || r.offboard_type}</td>
-                                        <td style={{ ...td, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.reason}>{r.reason || '—'}</td>
+                                        {/*
+                                          A button, not a div with onClick: this is the only way to
+                                          read the full reason, so it has to be reachable by keyboard
+                                          and announced as something that can be activated.
+                                        */}
+                                        <td style={{ ...td, width: 220, maxWidth: 220 }}>
+                                            {r.reason ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setReasonModal(r)}
+                                                    title="Click to read the full reason"
+                                                    style={reasonBtn}
+                                                >
+                                                    {r.reason}
+                                                </button>
+                                            ) : '—'}
+                                        </td>
                                         <td style={td}>{fmtDate(r.desired_last_day)}</td>
                                         <td style={td}><span style={{ padding: '2px 9px', borderRadius: 20, fontSize: 11, fontWeight: 700, background: st.bg, color: st.color }}>{r.status === 'approved' ? 'serving notice' : r.status === 'completed' ? 'former' : r.status}</span></td>
                                         <td style={td}>{fmtDate(r.last_working_day)}</td>
@@ -254,11 +274,51 @@ export default function OffboardingPage() {
                 </div>
             )}
 
+            {reasonModal && (
+                <div style={overlay} onClick={() => setReasonModal(null)}>
+                    <div style={modal} onClick={e => e.stopPropagation()}>
+                        <h3 style={{ margin: '0 0 4px', fontSize: 17 }}>Reason for leaving</h3>
+                        <p style={{ margin: '0 0 16px', color: 'var(--text-muted)', fontSize: 13 }}>
+                            {reasonModal.member_name} · {TYPE_LABEL[reasonModal.offboard_type] || reasonModal.offboard_type}
+                            {reasonModal.desired_last_day ? ` · requested ${fmtDate(reasonModal.desired_last_day)}` : ''}
+                        </p>
+                        {/*
+                          preserveWrap keeps the paragraph breaks the member typed. The text is
+                          whatever they wrote, so it can be long: the box scrolls rather than
+                          growing the dialog past the viewport.
+                        */}
+                        <div style={reasonBody}>{reasonModal.reason}</div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                            {canReview && reasonModal.status === 'pending' && (
+                                <button
+                                    onClick={() => { const r = reasonModal; setReasonModal(null); openApprove(r); }}
+                                    style={primaryBtn}
+                                >
+                                    Approve…
+                                </button>
+                            )}
+                            <button onClick={() => setReasonModal(null)} style={ghostBtn}>Close</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {approveModal && (
                 <div style={overlay} onClick={() => setApproveModal(null)}>
                     <div style={modal} onClick={e => e.stopPropagation()}>
                         <h3 style={{ margin: '0 0 4px', fontSize: 17 }}>Approve offboarding</h3>
                         <p style={{ margin: '0 0 16px', color: 'var(--text-muted)', fontSize: 13 }}>{approveModal.member_name} · set the notice period.</p>
+                        {/*
+                          The reason, restated here on purpose. This is the screen where the
+                          decision is actually taken, and approving without the reason in front
+                          of you is exactly what the truncated cell used to force.
+                        */}
+                        {approveModal.reason && (
+                            <>
+                                <label style={label}>Reason given</label>
+                                <div style={{ ...reasonBody, maxHeight: 140, marginBottom: 12 }}>{approveModal.reason}</div>
+                            </>
+                        )}
                         <label style={label}>Notice period</label>
                         <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
                             {[15, 30, 60, 90].map(d => (
@@ -301,3 +361,25 @@ const chipOn = { background: 'var(--primary)', borderColor: 'transparent', color
 const toastBox = { position: 'fixed', top: 20, right: 20, zIndex: 9999, color: '#fff', borderRadius: 10, padding: '10px 18px', fontSize: 13, boxShadow: '0 4px 16px rgba(0,0,0,.2)' };
 const overlay = { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'grid', placeItems: 'center', zIndex: 9998, padding: 20 };
 const modal = { background: 'var(--surface, #fff)', borderRadius: 16, padding: 24, width: 'min(460px, 100%)', boxShadow: '0 20px 60px rgba(0,0,0,.3)' };
+// The truncated reason in the table: looks like the text it replaces, but
+// underlined on hover so it reads as something you can open.
+// One clipped line that opens the full text.
+//
+// overflow/ellipsis sit on the button itself, which is what carries the width:
+// putting them on an inner span let the text spill across the neighbouring
+// columns, because nothing between the span and the cell ever clipped it.
+const reasonBtn = {
+    display: 'block', width: 200, maxWidth: '100%', padding: 0, border: 0,
+    background: 'transparent', font: 'inherit', color: 'var(--text-main)',
+    textAlign: 'left', cursor: 'pointer', textDecoration: 'underline',
+    textDecorationStyle: 'dotted', textUnderlineOffset: 3,
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+};
+// whiteSpace preserves the member's own line breaks; the box scrolls so a long
+// resignation letter cannot push the dialog buttons off screen.
+const reasonBody = {
+    whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13, lineHeight: 1.6,
+    color: 'var(--text-main)', background: 'var(--surface-variant, #f6f6f7)',
+    border: '1px solid var(--outline-variant)', borderRadius: 10,
+    padding: '12px 14px', maxHeight: 320, overflowY: 'auto',
+};
