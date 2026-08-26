@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { getWebinarRegistrationsFull, markAttended } from '../../apiClient';
 import './Registrations.css';
+import { fuzzyMatch } from '../../utils/fuzzySearch';
 
 const normalizeType = (value) => String(value || 'event').trim().toLowerCase();
 
@@ -139,9 +140,8 @@ export default function Registrations() {
         if (toDate && day > toDate) return false;
       }
       if (!needle) return true;
-      return [item.name, item.email, item.phone, item.city, item.event_title,
-              item.organization, item.role, item.country, item.source, item.coupon_code]
-        .some(v => String(v || '').toLowerCase().includes(needle));
+      return fuzzyMatch(needle, [item.name, item.email, item.phone, item.city, item.event_title,
+                                 item.organization, item.role, item.country, item.source, item.coupon_code]);
     });
   }, [query, registrations, type, attendFilter, eventFilter, paymentFilter, sourceFilter, fromDate, toDate]);
 

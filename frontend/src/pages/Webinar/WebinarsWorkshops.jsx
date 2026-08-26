@@ -1,6 +1,7 @@
 import './WebinarsWorkshops.css';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import SeoCoach from '../../components/SeoCoach';
+import { fuzzyMatch } from '../../utils/fuzzySearch';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft, Award, BarChart3, ChevronDown, ChevronUp, ClipboardList, Download, Edit2, FileQuestion,
@@ -664,9 +665,8 @@ function RegistrationsTab({ item }) {
         if (!day || (fromD && day < fromD) || (toD && day > toD)) return false;
       }
       if (!needle) return true;
-      return [r.name, r.email, r.phone, r.role, r.organization, r.city, r.country, r.coupon_code, r.source,
-              r.utm_source, r.utm_campaign, r.razorpay_payment_id]
-        .some((v) => String(v || '').toLowerCase().includes(needle));
+      return fuzzyMatch(needle, [r.name, r.email, r.phone, r.role, r.organization, r.city, r.country, r.coupon_code,
+                                 r.source, r.utm_source, r.utm_campaign, r.razorpay_payment_id]);
     });
   }, [rows, q, payF, attF, srcF, ctryF, fromD, toD]);
 
