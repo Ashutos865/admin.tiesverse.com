@@ -411,3 +411,29 @@ class MailContactEvent(models.Model):
 
     def __str__(self):
         return f"{self.contact.email} → {self.event_title or self.event_key}"
+
+
+class NewsletterNotice(models.Model):
+    """One publication the newsletter has seen: a blog post or a WordPress
+    article. Created the moment the notifier first sees it, so the same piece
+    is never announced twice; `sent_count` records how many subscribers were
+    told. Rows created by the first (seeding) run carry sent_count 0 — the
+    back catalogue is acknowledged, not mailed."""
+    KIND_CHOICES = [('blog', 'Blog post'), ('article', 'Article')]
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES)
+    ref = models.CharField(max_length=200)                 # slug (blog) or WP post id (article)
+    title = models.CharField(max_length=300)
+    url = models.URLField(max_length=500)
+    image = models.URLField(max_length=500, blank=True)
+    excerpt = models.TextField(blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    sent_count = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'newsletter_notices'
+        unique_together = [('kind', 'ref')]
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.kind}:{self.ref} ({self.sent_count} sent)"
