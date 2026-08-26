@@ -1,5 +1,5 @@
 import './WebinarsWorkshops.css';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import SeoCoach from '../../components/SeoCoach';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -428,7 +428,7 @@ function AnalyticsTab({ item }) {
  * are shown as "direct or untagged" rather than hidden, so the numbers always
  * add up to the total and a channel is never credited by omission.
  */
-function SourceBreakdown({ rows }) {
+function SourceBreakdown({ rows, active = 'all', onPick }) {
   if (!rows.length) return null;
   const tally = new Map();
   rows.forEach((r) => {
@@ -443,15 +443,22 @@ function SourceBreakdown({ rows }) {
       <span style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '.04em', color: 'var(--text-muted)', textTransform: 'uppercase' }}>
         Came from
       </span>
-      {sorted.map(([src, n]) => (
-        <span key={src} style={{
-          display: 'inline-flex', alignItems: 'baseline', gap: 6, padding: '4px 11px', borderRadius: 20,
-          border: '1px solid var(--outline-variant)', background: 'var(--surface)', fontSize: 12,
-        }}>
-          <strong style={{ color: 'var(--text-main)' }}>{src}</strong>
-          <span style={{ color: 'var(--text-muted)' }}>{n}</span>
-        </span>
-      ))}
+      {sorted.map(([src, n]) => {
+        const on = active === src;
+        return (
+          <button key={src} type="button" onClick={() => onPick && onPick(on ? 'all' : src)}
+            title={on ? 'Show everyone' : `Show only people who came from ${src}`}
+            style={{
+              display: 'inline-flex', alignItems: 'baseline', gap: 6, padding: '4px 11px', borderRadius: 20,
+              border: `1px solid ${on ? 'var(--primary)' : 'var(--outline-variant)'}`,
+              background: on ? 'var(--primary)' : 'var(--surface)', fontSize: 12, cursor: onPick ? 'pointer' : 'default',
+              fontFamily: 'inherit',
+            }}>
+            <strong style={{ color: on ? '#fff' : 'var(--text-main)' }}>{src}</strong>
+            <span style={{ color: on ? 'rgba(255,255,255,.8)' : 'var(--text-muted)' }}>{n}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -608,6 +615,14 @@ function RegistrationsTab({ item }) {
   const [expanded, setExpanded] = useState(new Set());
   const [marking,  setMarking]  = useState(false);
   const [msg,      setMsg]      = useState('');
+  // Filters. Everything is cut client-side: one event's list is small.
+  const [q,        setQ]        = useState('');
+  const [payF,     setPayF]     = useState('all');
+  const [attF,     setAttF]     = useState('all');
+  const [srcF,     setSrcF]     = useState('all');
+  const [ctryF,    setCtryF]    = useState('all');
+  const [fromD,    setFromD]    = useState('');
+  const [toD,      setToD]      = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -617,14 +632,52 @@ function RegistrationsTab({ item }) {
     setLoading(false);
   }, [eKey, item.id]);
 
+  // One label per row for the payment filter, matching how the row is drawn.
+  const payKind = (r) => {
+    const tookMoney = r.payment_required && r.payment_required !== '0' && r.payment_required !== 0;
+    const status = String(r.payment_status || '').toLowerCase();
+    if (tookMoney) return status.includes('refund') ? 'refunded' : (status || 'pending');
+    if (r.coupon_code === 'TIES-CREW') return 'crew';
+    if (r.coupon_code && Math.round(parseInt(r.discount_amount || 0) / 100) > 0) return 'free-coupon';
+    return 'free';
+  };
+  const PAY_LABELS = { paid: 'Paid', pending: 'Payment pending', failed: 'Payment failed', refunded: 'Refunded',
+                       free: 'Free', 'free-coupon': 'Free (coupon)', crew: 'Crew' };
+  const dayOf = (s) => { const d = new Date(s); return isNaN(d) ? '' : d.toISOString().slice(0, 10); };
+  const payOptions = useMemo(() => [...new Set(rows.map(payKind))].sort(), [rows]);
+  const countryOptions = useMemo(
+    () => [...new Set(rows.map((r) => String(r.country || '').trim()).filter(Boolean))].sort(), [rows]);
+  const filtering = q || payF !== 'all' || attF !== 'all' || srcF !== 'all' || ctryF !== 'all' || fromD || toD;
+  const clearFilters = () => { setQ(''); setPayF('all'); setAttF('all'); setSrcF('all'); setCtryF('all'); setFromD(''); setToD(''); };
+
+  const visible = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (payF !== 'all' && payKind(r) !== payF) return false;
+      const att = !!(r.attended && r.attended !== '0' && r.attended !== 0);
+      if (attF === 'yes' && !att) return false;
+      if (attF === 'no' && att) return false;
+      if (srcF !== 'all' && (String(r.utm_source || '').trim().toLowerCase() || 'direct or untagged') !== srcF) return false;
+      if (ctryF !== 'all' && String(r.country || '').trim() !== ctryF) return false;
+      if (fromD || toD) {
+        const day = dayOf(r.registered_at);
+        if (!day || (fromD && day < fromD) || (toD && day > toD)) return false;
+      }
+      if (!needle) return true;
+      return [r.name, r.email, r.phone, r.role, r.organization, r.city, r.country, r.coupon_code, r.source,
+              r.utm_source, r.utm_campaign, r.razorpay_payment_id]
+        .some((v) => String(v || '').toLowerCase().includes(needle));
+    });
+  }, [rows, q, payF, attF, srcF, ctryF, fromD, toD]);
+
   useEffect(() => { load(); }, [load]);
 
   const toggleSel = (id) => setSel(prev => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
   });
-  const allSel  = rows.length > 0 && sel.size === rows.length;
-  const someSel = sel.size > 0 && sel.size < rows.length;
-  const toggleAll = () => setSel(allSel ? new Set() : new Set(rows.map(r => r.id)));
+  const allSel  = visible.length > 0 && visible.every((r) => sel.has(r.id));
+  const someSel = sel.size > 0 && !allSel;
+  const toggleAll = () => setSel(allSel ? new Set() : new Set(visible.map(r => r.id)));
   const toggleExp = (id) => setExpanded(prev => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
   });
@@ -649,7 +702,9 @@ function RegistrationsTab({ item }) {
     <div className="ww-tab-body">
       <div className="ww-tab-header">
         <p className="ww-tab-hint">
-          {loading ? 'Loading…' : `${rows.length} registration${rows.length !== 1 ? 's' : ''}`}
+          {loading ? 'Loading…'
+            : filtering ? `${visible.length} of ${rows.length} registrations`
+            : `${rows.length} registration${rows.length !== 1 ? 's' : ''}`}
           {sel.size > 0 && <strong> · {sel.size} selected</strong>}
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -667,7 +722,36 @@ function RegistrationsTab({ item }) {
 
       {msg && <p className="ww-err" style={{ margin: '0 0 12px' }}>{msg}</p>}
 
-      <SourceBreakdown rows={rows} />
+      <SourceBreakdown rows={rows} active={srcF} onPick={setSrcF} />
+
+      {rows.length > 0 && (
+        <div className="ww-reg-filters" aria-label="Filter registrations">
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)}
+            placeholder="Search name, email, phone, organisation, coupon, payment ID…" className="ww-reg-filter-search" />
+          <select value={payF} onChange={(e) => setPayF(e.target.value)} aria-label="Payment">
+            <option value="all">Payment: any</option>
+            {payOptions.map((k) => <option key={k} value={k}>{PAY_LABELS[k] || k}</option>)}
+          </select>
+          <select value={attF} onChange={(e) => setAttF(e.target.value)} aria-label="Attendance">
+            <option value="all">Attended: any</option>
+            <option value="yes">Attended</option>
+            <option value="no">Not attended</option>
+          </select>
+          {countryOptions.length > 1 && (
+            <select value={ctryF} onChange={(e) => setCtryF(e.target.value)} aria-label="Country">
+              <option value="all">Country: any</option>
+              {countryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          )}
+          <label>From <input type="date" value={fromD} max={toD || undefined} onChange={(e) => setFromD(e.target.value)} /></label>
+          <label>to <input type="date" value={toD} min={fromD || undefined} onChange={(e) => setToD(e.target.value)} /></label>
+          {filtering && (
+            <button type="button" className="ww-btn ww-btn-ghost" onClick={clearFilters} style={{ padding: '6px 11px', fontSize: 12 }}>
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
 
       <p className="ww-tab-hint" style={{ margin: '0 0 12px' }}>
         Mark who attended here. To issue certificates, go to the <strong>Emails</strong> tab and turn on <strong>“Attach a certificate PDF.”</strong>
@@ -679,6 +763,12 @@ function RegistrationsTab({ item }) {
         <div className="ww-empty">
           <Users size={36} strokeWidth={1.3}/>
           <p>No registrations yet for this event.</p>
+        </div>
+      ) : visible.length === 0 ? (
+        <div className="ww-empty">
+          <Users size={36} strokeWidth={1.3}/>
+          <p>No registrations match these filters.</p>
+          <button type="button" className="ww-btn ww-btn-ghost" onClick={clearFilters}>Clear filters</button>
         </div>
       ) : (
         <div className="ww-reg-wrap">
@@ -697,7 +787,7 @@ function RegistrationsTab({ item }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map(r => {
+              {visible.map(r => {
                 const isExp = expanded.has(r.id);
                 const isSel = sel.has(r.id);
                 const paid   = r.payment_required && r.payment_required !== '0' && r.payment_required !== 0;
