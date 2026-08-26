@@ -226,6 +226,8 @@ def confirmed_attendees(ev):
             continue
         status = str(r.get('payment_status') or 'free').lower()
         required = str(r.get('payment_required') or '0') not in ('0', '', 'False', 'false')
+        if str(r.get('coupon_code') or '').upper().startswith('TEST'):
+            continue   # a dry-run seat, not an attendee
         paid_up = status == 'paid' or (status == 'free' and (not required or int(r.get('final_amount') or 0) == 0))
         if paid_up:
             out[em] = str(r.get('name') or '').strip()
