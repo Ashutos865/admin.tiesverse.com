@@ -66,6 +66,8 @@ class Command(BaseCommand):
         parser.add_argument('--invite', action='store_true')
         parser.add_argument('--reminder', action='store_true')
         parser.add_argument('--until', default='', help='ISO datetime with offset; --invite is a no-op after it')
+        parser.add_argument('--on', default='', help='YYYY-MM-DD (IST); --reminder is a no-op on any other day, '
+                                                     'so a date-specific cron line cannot fire again next year')
         parser.add_argument('--dry-run', action='store_true')
         parser.add_argument('--limit', type=int, default=0, help='Send to at most N people (testing)')
         parser.add_argument('--only', default='', help='Send only to this address (testing)')
@@ -248,6 +250,13 @@ class Command(BaseCommand):
         self.deliver('invite', tpl, [(p['email'], p['name']) for p in people], lambda n: ctx, opts)
 
     def reminder(self, people, opts):
+        on = opts['on'].strip()
+        if on:
+            from zoneinfo import ZoneInfo
+            today = timezone.now().astimezone(ZoneInfo('Asia/Kolkata')).date().isoformat()
+            if today != on:
+                self.stdout.write(f'reminder: scheduled for {on}, today is {today}; nothing to do')
+                return
         ev = self.webinar_event()
         base_ctx = {'topic': ev.title, 'event_title': ev.title, 'date': ev.date or '', 'time': ev.time_tz or ''}
         paid = self.paid_registrants()
