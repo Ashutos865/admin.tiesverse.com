@@ -52,6 +52,95 @@ WEBINAR_PAGE = ('https://www.tiesverse.com/webinars/'
 INVITE_TPL = 'custom_webinar_inviteprom'
 REMINDER_TPL = 'webinar_reminder'
 REMINDER_REGISTER_TPL = 'custom_iwt_webinar_reminder'   # same reminder, button says "Reserve your seat"
+JOIN_TPL = 'custom_webinar_joinlink'                    # confirmed attendees: the Meet link, on the brand layout
+JOIN_CONTEXT = 'iwt_outreach_join'                       # today's joining-link send, logged apart from the reminder
+JOIN_INTRO_TODAY = ('Thank you for registering. Your seat is confirmed, and here is your joining link for '
+                    'tomorrow\u2019s session. Keep this email handy \u2014 you will use the same link on the day.')
+JOIN_INTRO_REMINDER = ('We go live in about 30 minutes. Here is your joining link \u2014 the same one as before, '
+                       'in case it is easier to find here.')
+JOIN_HTML = r'''<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{headline}}</title>
+</head>
+<body style="margin: 0; padding: 30px 15px; background-color: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <div style="max-width: 520px; margin: 0 auto; background-color: #0d0f12; border-radius: 28px; padding: 32px 20px 24px 20px; box-sizing: border-box;">
+    <div style="text-align: center; margin-bottom: 24px;">
+      <span style="font-size: 24px; font-weight: 800; color: #ffffff; letter-spacing: -0.5px;">.ties</span><span style="font-size: 24px; font-weight: 800; color: #ea580c; letter-spacing: -0.5px;">verse</span>
+    </div>
+    <div style="background-color: #ffffff; border-radius: 20px; padding: 32px 28px; text-align: left; box-sizing: border-box;">
+      <p style="color: #ea580c; font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; margin: 0 0 14px 0;">
+        WEBINAR &middot; {{headline}}
+      </p>
+      <h1 style="color: #09090b; font-size: 20px; font-weight: 700; line-height: 1.35; margin: 0 0 18px 0;">
+        Water, War and Words: Pakistan&rsquo;s Indus Hydropolitics and Cognitive Warfare against India
+      </h1>
+      <p style="color: #3f3f46; font-size: 14px; line-height: 1.6; margin: 0 0 16px 0;">Dear {{name}},</p>
+      <p style="color: #52525b; font-size: 14px; line-height: 1.6; margin: 0 0 20px 0;">{{intro}}</p>
+
+      <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 14px; color: #3f3f46;">
+        <tr>
+          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; vertical-align: top; width: 85px;"><strong style="color: #18181b;">Date:</strong></td>
+          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; color: #52525b;">Wednesday, 27 August 2026</td>
+        </tr>
+        <tr>
+          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; vertical-align: top;"><strong style="color: #18181b;">Time:</strong></td>
+          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; color: #52525b;">11:00 AM IST (India Standard Time)</td>
+        </tr>
+        <tr>
+          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; vertical-align: top;"><strong style="color: #18181b;">Where:</strong></td>
+          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; color: #52525b;">Online, on Google Meet</td>
+        </tr>
+        <tr>
+          <td style="padding: 8px 0; vertical-align: top;"><strong style="color: #18181b;">Speakers:</strong></td>
+          <td style="padding: 8px 0; color: #52525b; line-height: 1.5;">
+            &bull; <strong>Prof. Jyoti M. Pathania</strong> (Professor of IR, O.P. Jindal Global University)<br>
+            &bull; <strong>Dr. Uttam Sinha</strong> (Senior Fellow, MP-IDSA)
+          </td>
+        </tr>
+      </table>
+
+      <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin-bottom: 14px;">
+        <tr>
+          <td style="border-radius: 10px; background-color: #09090b;">
+            <a href="{{join_link}}" target="_blank"
+               style="display: inline-block; padding: 13px 26px; font-size: 14px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 10px; text-align: center;">
+               Join on Google Meet
+            </a>
+          </td>
+        </tr>
+      </table>
+      <p style="color: #52525b; font-size: 13px; line-height: 1.6; margin: 0 0 24px 0;">
+        Or copy this link into your browser:<br>
+        <a href="{{join_link}}" style="color: #ea580c; font-family: Menlo, Consolas, monospace; font-size: 13px; word-break: break-all;">{{join_link}}</a>
+      </p>
+
+      <div style="background-color: #fff7ed; border-radius: 12px; padding: 14px 16px; margin-bottom: 24px;">
+        <p style="color: #9a3412; font-size: 12px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; margin: 0 0 8px 0;">Before you join</p>
+        <ul style="margin: 0; padding-left: 18px; color: #52525b; font-size: 13px; line-height: 1.7;">
+          <li>Join 5 minutes early so we can start on time.</li>
+          <li>Use the Google account you registered with, so the host recognises you.</li>
+          <li>Keep your microphone muted; put questions for the speakers in the chat.</li>
+          <li>This link is personal to your registration &mdash; please do not forward it.</li>
+        </ul>
+      </div>
+
+      <hr style="border: none; border-top: 1px solid #f4f4f5; margin: 24px 0 16px 0;">
+      <p style="margin: 0; font-size: 13px; color: #71717a;">See you there,</p>
+      <p style="margin: 3px 0 0 0; font-size: 14px; font-weight: 700; color: #18181b;">Tiesverse Team</p>
+    </div>
+    <div style="text-align: center; margin: 18px 0 0 0;">
+      <p style="font-size: 11px; color: #71717a; margin: 0 0 6px 0;">
+        Questions? Write to <a href="mailto:support@tiesverse.com" style="color: #ea580c; text-decoration: underline;">support@tiesverse.com</a>
+      </p>
+      <p style="font-size: 11px; color: #71717a; margin: 0;">This is an automated message. Please do not reply directly to this address.</p>
+    </div>
+  </div>
+</body>
+</html>
+'''
 
 CONTEXT = 'iwt_outreach'
 ACTOR = 'iwt_outreach'
@@ -65,6 +154,10 @@ class Command(BaseCommand):
         parser.add_argument('--sync', action='store_true')
         parser.add_argument('--invite', action='store_true')
         parser.add_argument('--reminder', action='store_true')
+        parser.add_argument('--joinlink', action='store_true',
+                            help='Send the joining-link email to confirmed attendees (paid + crew) now')
+        parser.add_argument('--test-to', default='',
+                            help='Render the job\'s email for ONE address only, without logging (a preview)')
         parser.add_argument('--until', default='', help='ISO datetime with offset; --invite is a no-op after it')
         parser.add_argument('--on', default='', help='YYYY-MM-DD (IST); --reminder is a no-op on any other day, '
                                                      'so a date-specific cron line cannot fire again next year')
@@ -131,9 +224,9 @@ class Command(BaseCommand):
         return set(MailContact.objects.exclude(status='active')
                    .values_list('email', flat=True))
 
-    def already_sent(self, template_key):
+    def already_sent(self, template_key, context=CONTEXT):
         return {e.strip().lower() for e in EmailSendLog.objects
-                .filter(template_key=template_key, context=CONTEXT, status='sent')
+                .filter(template_key=template_key, context=context, status='sent')
                 .values_list('recipient_email', flat=True)}
 
     # ── jobs ──────────────────────────────────────────────────────────────
@@ -175,7 +268,26 @@ class Command(BaseCommand):
             allow_attachment=False, is_custom=True, html_mode=True, variables=base.variables,
         )
 
-    def send_one(self, tpl, to_email, name, ctx, dry):
+    def join_template(self):
+        """The joining-link email. The code is its source of truth: the body
+        and subject are written back on every run so an edit here reaches the
+        next send without touching the admin."""
+        tpl, _ = EmailTemplate.objects.update_or_create(
+            key=JOIN_TPL,
+            defaults=dict(
+                name='Webinar \u2014 Joining link (Water, War and Words)',
+                description='Meet link for confirmed attendees, on the invitation\u2019s layout. Tokens: name, headline, intro, join_link.',
+                subject='{{headline}}: Water, War and Words \u00b7 27 Aug, 11:00 AM IST',
+                from_name='Tiesverse', from_email='webinar@tiesverse.com',
+                body_html=JOIN_HTML, is_enabled=True, allow_attachment=False, is_custom=True, html_mode=True,
+                variables=[{'name': 'name', 'label': 'Name', 'default': 'there'},
+                           {'name': 'headline', 'label': 'Headline', 'default': 'Your joining link'},
+                           {'name': 'intro', 'label': 'Intro', 'default': JOIN_INTRO_TODAY},
+                           {'name': 'join_link', 'label': 'Google Meet link', 'default': ''}],
+            ))
+        return tpl
+
+    def send_one(self, tpl, to_email, name, ctx, dry, context=CONTEXT, log=True):
         from config.email_templates import render_tokens, resolve_from, variable_defaults
         from config.email_utils import send_email
         from accounts_app.unsubscribe import get_or_create_contact, unsubscribe_headers, unsubscribe_link
@@ -188,34 +300,44 @@ class Command(BaseCommand):
         headers = unsubscribe_headers(contact) or None
         url = unsubscribe_link(contact)
         if url:
+            footer = ('<div style="margin-top:28px;padding-top:16px;border-top:1px solid #e5e7eb;'
+                      'font-family:Arial,sans-serif;font-size:12px;line-height:1.5;color:#6b7280;'
+                      'text-align:center">You are receiving this because you registered with TIESVERSE '
+                      f'or signed up for our updates.<br><a href="{url}" style="color:#6b7280;'
+                      'text-decoration:underline">Unsubscribe from these emails</a></div>')
             if '{{unsubscribe_url}}' in (tpl.body_html or ''):
                 body = body.replace('{{unsubscribe_url}}', url)
+            elif '</body>' in body:
+                body = body.replace('</body>', footer + '</body>', 1)   # inside the document, not after it
             else:
-                body += ('<div style="margin-top:28px;padding-top:16px;border-top:1px solid #e5e7eb;'
-                         'font-family:Arial,sans-serif;font-size:12px;line-height:1.5;color:#6b7280;'
-                         'text-align:center">You are receiving this because you registered with TIESVERSE '
-                         f'or signed up for our updates.<br><a href="{url}" style="color:#6b7280;'
-                         'text-decoration:underline">Unsubscribe from these emails</a></div>')
+                body += footer
         res = send_email(to_email, subject, body, from_email=resolve_from(tpl), enabled=True,
                          detailed=True, headers=headers)
         ok = bool(res.get('ok')) if isinstance(res, dict) else bool(res)
         msg_id = (res.get('message_id') if isinstance(res, dict) else '') or ''
         err = (res.get('error') if isinstance(res, dict) else '') or ''
-        EmailSendLog.objects.create(
-            recipient_email=to_email, recipient_name=name, template_key=tpl.key, template_name=tpl.name,
-            subject=subject[:300], context=CONTEXT, event_key=WEBINAR_KEY, event_type='webinar',
-            status='sent' if ok else 'failed', error=str(err)[:500], message_id=str(msg_id)[:200],
-            sent_by=ACTOR,
-        )
-        if ok:
-            MailContact.objects.filter(email=to_email).update(last_mailed_at=timezone.now())
+        if log:
+            EmailSendLog.objects.create(
+                recipient_email=to_email, recipient_name=name, template_key=tpl.key, template_name=tpl.name,
+                subject=subject[:300], context=context, event_key=WEBINAR_KEY, event_type='webinar',
+                status='sent' if ok else 'failed', error=str(err)[:500], message_id=str(msg_id)[:200],
+                sent_by=ACTOR,
+            )
+            if ok:
+                MailContact.objects.filter(email=to_email).update(last_mailed_at=timezone.now())
         return ok, subject, err
 
-    def deliver(self, label, tpl, recipients, ctx_for, opts):
+    def deliver(self, label, tpl, recipients, ctx_for, opts, context=CONTEXT):
         """recipients: list of (email, name). Skips suppressed and already-sent."""
         dry, limit, only = opts['dry_run'], opts['limit'], opts['only'].strip().lower()
+        test_to = (opts.get('test_to') or '').strip().lower()
+        if test_to:
+            # A preview: one copy to the given address, nothing logged, nobody else mailed.
+            ok, subject, err = self.send_one(tpl, test_to, 'Ashutosh', ctx_for('Ashutosh'), dry, context=context, log=False)
+            self.stdout.write(f'{label}: TEST copy to {test_to} \u2014 {"sent" if ok else "FAILED " + str(err)} \u2014 {subject}')
+            return
         suppressed = self.suppressed()
-        done = self.already_sent(tpl.key)
+        done = self.already_sent(tpl.key, context)
         todo = [(e, n) for e, n in recipients if e not in suppressed and e not in done]
         if only:
             todo = [(e, n) for e, n in todo if e == only]
@@ -226,7 +348,7 @@ class Command(BaseCommand):
                           + (' [DRY RUN]' if dry else ''))
         sent = failed = 0
         for email, name in todo:
-            ok, subject, err = self.send_one(tpl, email, name, ctx_for(name), dry)
+            ok, subject, err = self.send_one(tpl, email, name, ctx_for(name), dry, context=context)
             sent += 1 if ok else 0
             failed += 0 if ok else 1
             if not ok:
@@ -253,6 +375,16 @@ class Command(BaseCommand):
         ctx = {'topic': ev.title, 'event_title': ev.title, 'date': ev.date or '', 'time': ev.time_tz or ''}
         self.deliver('invite', tpl, [(p['email'], p['name']) for p in people], lambda n: ctx, opts)
 
+    def joinlink(self, opts):
+        """The Meet link to everyone confirmed (paid, or crew on the crew coupon), today."""
+        ev = self.webinar_event()
+        if not ev.meeting_link:
+            raise SystemExit('The event has no meeting link')
+        tpl = self.join_template()
+        ctx = {'headline': 'Your joining link', 'intro': JOIN_INTRO_TODAY, 'join_link': ev.meeting_link}
+        self.deliver('joining link (paid + crew)', tpl, sorted(self.paid_registrants().items()),
+                     lambda n: ctx, opts, context=JOIN_CONTEXT)
+
     def reminder(self, people, opts):
         on = opts['on'].strip()
         if on:
@@ -266,9 +398,10 @@ class Command(BaseCommand):
         paid = self.paid_registrants()
         # Paid people get the Meet link; everyone else from IWT gets the page.
         if ev.meeting_link:
-            tpl_meet = EmailTemplate.objects.filter(key=REMINDER_TPL).first()
+            tpl_meet = self.join_template()
             self.deliver('reminder (paid, Meet link)', tpl_meet, sorted(paid.items()),
-                         lambda n: {**base_ctx, 'join_link': ev.meeting_link}, opts)
+                         lambda n: {'headline': 'Starting in 30 minutes', 'intro': JOIN_INTRO_REMINDER,
+                                    'join_link': ev.meeting_link}, opts)
         else:
             self.stdout.write('reminder: the event has no meeting link; paid registrants skipped')
         tpl_reg = self.register_reminder_template()
@@ -278,13 +411,15 @@ class Command(BaseCommand):
 
     # ── entry ─────────────────────────────────────────────────────────────
     def handle(self, *args, **opts):
-        if not (opts['sync'] or opts['invite'] or opts['reminder']):
-            raise SystemExit('Nothing to do: pass --sync, --invite and/or --reminder')
+        if not (opts['sync'] or opts['invite'] or opts['reminder'] or opts['joinlink']):
+            raise SystemExit('Nothing to do: pass --sync, --invite, --joinlink and/or --reminder')
         self.stdout.write(f'--- {timezone.now().isoformat()} ---')
         people = self.iwt_people()
         if opts['sync']:
             self.sync(people, opts['dry_run'])
         if opts['invite']:
             self.invite(people, opts)
+        if opts['joinlink']:
+            self.joinlink(opts)
         if opts['reminder']:
             self.reminder(people, opts)
