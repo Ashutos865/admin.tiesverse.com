@@ -74,7 +74,10 @@ def _summary(p):
         'tags': p.tags or [], 'author_name': p.author_name, 'author_role': p.author_role,
         'published_at': p.published_at.isoformat() if p.published_at else None,
         'date': _date_label(p.published_at or p.created_at),
+        'updated_at': p.updated_at.isoformat() if p.updated_at else None,
         'read_minutes': _read_minutes(p.blocks),
+        # Old addresses, so crawler pages can send them on to the current one.
+        'former_slugs': p.former_slugs or [],
     }
 
 
