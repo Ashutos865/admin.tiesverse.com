@@ -41,6 +41,12 @@ export default function Registrations() {
   const [query, setQuery]       = useState('');
   const [type, setType]         = useState('all');
   const [attendFilter, setAttendFilter] = useState('all'); // 'all'|'attended'|'not-attended'
+  // Narrower cuts: one event, one payment state, one source, a sign-up window.
+  const [eventFilter, setEventFilter] = useState('all');
+  const [paymentFilter, setPaymentFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [toggling, setToggling] = useState(new Set());   // ids currently being toggled
 
   const loadRegistrations = useCallback(async () => {
@@ -88,6 +94,29 @@ export default function Registrations() {
   }).length;
   const attendedCount = registrations.filter(r => r.attended == 1 || r.attended === true).length;
 
+  const paymentOf = (item) => String(item.payment_status || 'free').trim().toLowerCase() || 'free';
+  const dayOf = (value) => {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+  };
+  const eventOptions = useMemo(
+    () => [...new Set(registrations.map(r => String(r.event_title || '').trim()).filter(Boolean))].sort(),
+    [registrations],
+  );
+  const sourceOptions = useMemo(
+    () => [...new Set(registrations.map(r => String(r.source || '').trim()).filter(Boolean))].sort(),
+    [registrations],
+  );
+  const paymentOptions = useMemo(
+    () => [...new Set(registrations.map(paymentOf))].sort(),
+    [registrations],
+  );
+  const hasNarrowFilters = eventFilter !== 'all' || paymentFilter !== 'all' || sourceFilter !== 'all' || fromDate || toDate;
+  const clearFilters = () => {
+    setQuery(''); setType('all'); setAttendFilter('all');
+    setEventFilter('all'); setPaymentFilter('all'); setSourceFilter('all'); setFromDate(''); setToDate('');
+  };
+
   const visibleRegistrations = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return registrations.filter(item => {
@@ -100,11 +129,21 @@ export default function Registrations() {
         || (attendFilter === 'attended'     && isAttended)
         || (attendFilter === 'not-attended' && !isAttended);
       if (!matchesType || !matchesAttend) return false;
+      if (eventFilter !== 'all' && String(item.event_title || '').trim() !== eventFilter) return false;
+      if (paymentFilter !== 'all' && paymentOf(item) !== paymentFilter) return false;
+      if (sourceFilter !== 'all' && String(item.source || '').trim() !== sourceFilter) return false;
+      if (fromDate || toDate) {
+        const day = dayOf(item.registered_at);
+        if (!day) return false;
+        if (fromDate && day < fromDate) return false;
+        if (toDate && day > toDate) return false;
+      }
       if (!needle) return true;
-      return [item.name, item.email, item.phone, item.city, item.event_title]
+      return [item.name, item.email, item.phone, item.city, item.event_title,
+              item.organization, item.role, item.country, item.source, item.coupon_code]
         .some(v => String(v || '').toLowerCase().includes(needle));
     });
-  }, [query, registrations, type, attendFilter]);
+  }, [query, registrations, type, attendFilter, eventFilter, paymentFilter, sourceFilter, fromDate, toDate]);
 
   const metrics = [
     { label: 'All registrations',  value: registrations.length, icon: Users,        tone: 'violet' },
@@ -145,7 +184,7 @@ export default function Registrations() {
               type="search"
               value={query}
               onChange={e => setQuery(e.target.value)}
-              placeholder="Search attendee, email, city, or event"
+              placeholder="Search name, email, phone, city, organisation, event, coupon…"
               aria-label="Search registrations"
             />
           </label>
@@ -163,6 +202,43 @@ export default function Registrations() {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="registration-advanced" aria-label="More filters">
+          <label>Event
+            <select value={eventFilter} onChange={e => setEventFilter(e.target.value)}>
+              <option value="all">All events</option>
+              {eventOptions.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+          </label>
+          <label>Payment
+            <select value={paymentFilter} onChange={e => setPaymentFilter(e.target.value)}>
+              <option value="all">Any</option>
+              {paymentOptions.map(p => <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>)}
+            </select>
+          </label>
+          {sourceOptions.length > 0 && (
+            <label>Source
+              <select value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}>
+                <option value="all">Any</option>
+                {sourceOptions.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+          )}
+          <label>Registered from
+            <input type="date" value={fromDate} max={toDate || undefined} onChange={e => setFromDate(e.target.value)} />
+          </label>
+          <label>to
+            <input type="date" value={toDate} min={fromDate || undefined} onChange={e => setToDate(e.target.value)} />
+          </label>
+          {(hasNarrowFilters || query || type !== 'all' || attendFilter !== 'all') && (
+            <button type="button" className="registration-clear" onClick={clearFilters}>Clear filters</button>
+          )}
+          <span className="registration-count">
+            {visibleRegistrations.length === registrations.length
+              ? `${registrations.length} registrations`
+              : `${visibleRegistrations.length} of ${registrations.length}`}
+          </span>
         </div>
 
         {error && <div className="registration-error">{error}</div>}
