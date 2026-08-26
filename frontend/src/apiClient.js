@@ -385,6 +385,12 @@ export const getWebinarRegistrationsFull = (event_key = '', event_pk = '') =>
     .catch(() => []);
 
 // WEBINAR — Master sheet: the same registrations grouped one row per person.
+// Newsletter subscribers (website "Subscribe free"); see accounts_app/newsletter.py.
+export const getSubscribers = (params = {}) => {
+  const qs = new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v)).toString();
+  return adminFetch(`/api/mail/subscribers/${qs ? `?${qs}` : ''}`);
+};
 export const getWebinarMasterSheet = (params = {}) => {
   const qs = new URLSearchParams(
     Object.entries(params).filter(([, v]) => v)).toString();

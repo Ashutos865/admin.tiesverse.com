@@ -165,12 +165,16 @@ class Command(BaseCommand):
             self.stdout.write(f'TEST to {contact.email}: {"sent" if ok else "FAILED"} — {subject}')
             return
 
-        first_run = not NewsletterNotice.objects.exists()
+        # A marker row records that seeding happened, so an empty back
+        # catalogue does not leave every later run believing it is the first.
+        first_run = not NewsletterNotice.objects.filter(kind='seed').exists()
         if opts['seed'] or first_run:
             for c in found:
                 NewsletterNotice.objects.get_or_create(kind=c['kind'], ref=c['ref'], defaults={
                     'title': c['title'][:300], 'url': c['url'], 'image': c['image'], 'excerpt': c['excerpt'],
                     'published_at': c['published_at'], 'sent_count': 0})
+            NewsletterNotice.objects.get_or_create(kind='seed', ref='done', defaults={
+                'title': 'Back catalogue acknowledged', 'url': SITE, 'sent_count': 0})
             self.stdout.write(f'seeded {len(found)} already-published pieces; nothing mailed')
             return
 
