@@ -39,12 +39,43 @@ def _member_name(m):
 
 
 def _member_role(m):
-    for attr in ('designation', 'position', 'job_title'):
+    for attr in ('role_offered', 'designation', 'position', 'job_title'):
         v = getattr(m, attr, '') or ''
         if v.strip():
             return v.strip()
     role = (getattr(m, 'portal_role', '') or '').replace('_', ' ').strip()
     return role.title() if role else ''
+
+
+def _account_avatar(m):
+    """The panel avatar of the member's account, if the account has one."""
+    try:
+        prof = getattr(getattr(getattr(m, 'account', None), 'user', None), 'profile', None)
+        return (prof.avatar_url or '') if prof else ''
+    except Exception:  # noqa: BLE001
+        return ''
+
+
+def _member_photo(m):
+    """A public URL for a member's headshot: the account's avatar when it has
+    one, otherwise the onboarding photo copied to Cloudinary (the same copy the
+    panel makes when it provisions an account, so nothing is stored twice)."""
+    if m is None:
+        return ''
+    url = _account_avatar(m)
+    if url or not getattr(m, 'photo_key', ''):
+        return url
+    try:
+        import cloudinary.uploader
+        from django.conf import settings as dj_settings
+        from career_app.providers import R2Storage
+        res = cloudinary.uploader.upload(
+            R2Storage().get_object(m.photo_key),
+            folder=getattr(dj_settings, 'CLOUDINARY_UPLOAD_FOLDER', ''),
+            public_id=f'avatar-{m.id}', overwrite=True, resource_type='image', format='webp')
+        return res.get('secure_url') or ''
+    except Exception:  # noqa: BLE001
+        return ''
 
 
 def _clean_tags(raw):
@@ -72,6 +103,7 @@ def _summary(p):
     return {
         'slug': p.slug, 'title': p.title, 'dek': p.dek, 'cover_url': p.cover_url,
         'tags': p.tags or [], 'author_name': p.author_name, 'author_role': p.author_role,
+        'author_photo_url': p.author_photo_url,
         'published_at': p.published_at.isoformat() if p.published_at else None,
         'date': _date_label(p.published_at or p.created_at),
         'updated_at': p.updated_at.isoformat() if p.updated_at else None,
@@ -207,6 +239,7 @@ def blog_posts(request):
         author_member=member,
         author_name=_member_name(member) if member else (request.user.get_full_name() or request.user.username),
         author_role=_member_role(member) if member else 'Tiesverse',
+        author_photo_url=_member_photo(member) if member else '',
         created_by_user=request.user,
     )
     return Response(_admin_row(p), status=201)
@@ -234,10 +267,28 @@ def blog_post_detail(request, pk):
 
     was_public = p.status == 'published'
     for field, limit in (('title', 300), ('dek', 600), ('cover_url', 500),
-                         ('author_name', 200), ('author_role', 200),
+                         ('author_name', 200), ('author_role', 200), ('author_photo_url', 500),
                          ('seo_title', 200), ('seo_description', 320)):
         if field in request.data:
             setattr(p, field, str(request.data.get(field) or '').strip()[:limit])
+    if 'author_member_id' in request.data:
+        # Attribute the post to a team member (name, role and photo come from
+        # the member record unless given), or to nobody on the team (null).
+        raw = request.data.get('author_member_id')
+        if raw in (None, '', 0, '0'):
+            p.author_member = None
+        else:
+            from career_app.models import OnboardingSubmission
+            m = OnboardingSubmission.objects.using(DB).filter(pk=raw).first()
+            if m is None:
+                return Response({'error': 'That team member was not found.'}, status=400)
+            p.author_member = m
+            if not str(request.data.get('author_name') or '').strip():
+                p.author_name = _member_name(m)
+            if not str(request.data.get('author_role') or '').strip():
+                p.author_role = _member_role(m)
+            if not str(request.data.get('author_photo_url') or '').strip():
+                p.author_photo_url = _member_photo(m)
     if 'tags' in request.data:
         p.tags = _clean_tags(request.data.get('tags'))
     if 'blocks' in request.data:
@@ -261,6 +312,28 @@ def blog_post_detail(request, pk):
     if was_public or p.status == 'published':
         _bust(p)
     return Response(_admin_row(p))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def blog_authors(request):
+    """Team members a post can be attributed to. ?q= searches name, email or crew ID."""
+    tier, _member = get_blog_access(request.user)
+    if tier == 'none':
+        return Response({'error': 'No blog access.'}, status=403)
+    from career_app.models import OnboardingSubmission
+    from django.db.models import Q
+    q = str(request.GET.get('q') or '').strip()
+    qs = (OnboardingSubmission.objects.using(DB)
+          .filter(Q(account_status__iexact='active') | Q(account_status='')))
+    if q:
+        qs = qs.filter(Q(candidate_name__icontains=q) | Q(candidate_email__icontains=q) | Q(crew_id__icontains=q))
+    rows = list(qs.order_by('candidate_name')[:12])
+    return Response({'authors': [{
+        'member_id': m.id, 'name': _member_name(m), 'email': m.candidate_email,
+        'role': _member_role(m), 'crew_id': m.crew_id,
+        'photo_url': _account_avatar(m), 'has_photo': bool(m.has_photo),
+    } for m in rows]})
 
 
 @api_view(['GET', 'POST', 'DELETE'])

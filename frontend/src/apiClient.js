@@ -314,6 +314,7 @@ export const createBlogPost = (data) => adminFetch('/api/landing/blog/posts/', '
 export const getBlogPost = (id) => adminFetch(`/api/landing/blog/posts/${id}/`);
 export const updateBlogPost = (id, data) => adminFetch(`/api/landing/blog/posts/${id}/`, 'PATCH', data);
 export const deleteBlogPost = (id) => adminFetch(`/api/landing/blog/posts/${id}/`, 'DELETE');
+export const searchBlogAuthors = (q = '') => adminFetch(`/api/landing/blog/authors/${q ? `?q=${encodeURIComponent(q)}` : ''}`);
 export const getBlogGrants = (q = '') => adminFetch(`/api/landing/blog/grants/${q ? `?q=${encodeURIComponent(q)}` : ''}`);
 export const addBlogGrant = (member_id) => adminFetch('/api/landing/blog/grants/', 'POST', { member_id });
 export const removeBlogGrant = (member_id) => adminFetch('/api/landing/blog/grants/', 'DELETE', { member_id });

@@ -826,6 +826,9 @@ class BlogPost(models.Model):
         related_name='blog_posts')
     author_name = models.CharField(max_length=200, blank=True)
     author_role = models.CharField(max_length=200, blank=True)
+    # Public URL of the author's headshot: a team member's panel avatar, or a
+    # photo uploaded for a writer who is not on the team.
+    author_photo_url = models.URLField(max_length=500, blank=True)
     created_by_user = models.ForeignKey(
         _dj_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
         db_constraint=False, related_name='+')

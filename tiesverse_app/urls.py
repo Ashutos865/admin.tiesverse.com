@@ -10,7 +10,7 @@ from .podcast_views import podcasts_admin, podcast_detail, podcast_audio_upload
 from .contact_views import contact_messages, contact_message_detail
 from .talent_views import talent_admin, talent_detail, talent_logo_upload
 from .research_views import research_page_admin, research_reports_admin, research_report_admin_detail
-from .blog_views import blog_access, blog_posts, blog_post_detail, blog_grants
+from .blog_views import blog_access, blog_posts, blog_post_detail, blog_grants, blog_authors
 from .data_api import (
     data_stores, data_store_detail, data_store_records, data_keys, data_key_detail,
 )
@@ -38,6 +38,7 @@ urlpatterns = [
     path('blog/posts/', blog_posts, name='blog-posts'),
     path('blog/posts/<int:pk>/', blog_post_detail, name='blog-post-detail'),
     path('blog/grants/', blog_grants, name='blog-grants'),
+    path('blog/authors/', blog_authors, name='blog-authors'),
     path('talent-pool/<int:pk>/', talent_detail, name='talent-detail'),
     path('talent-pool/<int:pk>/logo/', talent_logo_upload, name='talent-logo-upload'),
     path('contact-messages/', contact_messages, name='contact-messages'),

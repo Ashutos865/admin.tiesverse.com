@@ -3,7 +3,7 @@ import {
     ArrowLeft, Bold, Eye, EyeOff, Heading2, Heading3, Image as ImageIcon, Italic, Link2,
     List, ListOrdered, Pilcrow, Quote, Upload,
 } from 'lucide-react';
-import { getBlogPost, updateBlogPost, uploadImage } from '../../apiClient';
+import { getBlogPost, updateBlogPost, uploadImage, searchBlogAuthors } from '../../apiClient';
 
 /**
  * The blog writer: one page that reads like WordPress.
@@ -126,13 +126,105 @@ function sanitise(html) {
     return doc.body.innerHTML;
 }
 
+const initials = (name) => String(name || '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+
+/**
+ * Who wrote it: a team member found by name (their panel photo and role come
+ * with them), or someone not on the team, typed in with a photo uploaded.
+ */
+function AuthorPicker({ value, onChange, flash }) {
+    const [mode, setMode] = useState('view');      // view | search | custom
+    const [q, setQ] = useState('');
+    const [results, setResults] = useState(null);
+    const [busy, setBusy] = useState(false);
+
+    useEffect(() => {
+        if (mode !== 'search') return undefined;
+        const t = window.setTimeout(async () => {
+            const res = await searchBlogAuthors(q.trim());
+            setResults(res?.authors || []);
+        }, 220);
+        return () => window.clearTimeout(t);
+    }, [q, mode]);
+
+    const pick = (m) => {
+        onChange({ member_id: m.member_id, name: m.name, role: m.role || '', photo_url: m.photo_url || '' });
+        setMode('view'); setQ(''); setResults(null);
+    };
+    const uploadPhoto = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setBusy(true);
+        const res = await uploadImage(file);
+        setBusy(false);
+        const url = res?.secure_url || res?.url;
+        if (!url) return flash(res?.error || 'Upload failed.');
+        onChange({ ...value, member_id: null, photo_url: url });
+        e.target.value = '';
+    };
+    const avatar = (url, name, small) => (url
+        ? <img className={`bw-avatar${small ? ' sm' : ''}`} src={url} alt="" />
+        : <span className={`bw-avatar bw-initials${small ? ' sm' : ''}`}>{initials(name)}</span>);
+
+    if (mode === 'search') {
+        return (
+            <div className="bw-author">
+                <input className="bw-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the team by name or email…" />
+                <ul className="bw-results">
+                    {(results || []).map((m) => (
+                        <li key={m.member_id}>
+                            <button type="button" onClick={() => pick(m)}>
+                                {avatar(m.photo_url, m.name, true)}
+                                <span className="bw-author-txt"><strong>{m.name}</strong><span>{m.role || m.email}</span></span>
+                            </button>
+                        </li>
+                    ))}
+                    {results && !results.length && <li className="bw-hint">No team member matches “{q}”.</li>}
+                </ul>
+                <div className="bw-author-actions">
+                    <button type="button" className="bw-link" onClick={() => { onChange({ ...value, member_id: null }); setMode('custom'); }}>Someone not on the team</button>
+                    <button type="button" className="bw-link" onClick={() => setMode('view')}>Cancel</button>
+                </div>
+            </div>
+        );
+    }
+    if (mode === 'custom') {
+        return (
+            <div className="bw-author">
+                <input className="bw-in" value={value.name} onChange={(e) => onChange({ ...value, member_id: null, name: e.target.value })} placeholder="Name" />
+                <input className="bw-in" value={value.role} onChange={(e) => onChange({ ...value, member_id: null, role: e.target.value })} placeholder="Role, e.g. Guest writer" />
+                <div className="bw-author-card">
+                    {avatar(value.photo_url, value.name)}
+                    <label className="bw-btn bw-upload"><Upload size={14} /> {busy ? 'Uploading…' : (value.photo_url ? 'Replace photo' : 'Upload photo')}<input type="file" accept="image/*" hidden onChange={uploadPhoto} /></label>
+                </div>
+                <div className="bw-author-actions">
+                    <button type="button" className="bw-link" onClick={() => setMode('view')}>Done</button>
+                    <button type="button" className="bw-link" onClick={() => setMode('search')}>Pick a team member instead</button>
+                </div>
+            </div>
+        );
+    }
+    return (
+        <div className="bw-author">
+            <div className="bw-author-card">
+                {avatar(value.photo_url, value.name)}
+                <span className="bw-author-txt">
+                    <strong>{value.name || 'No author yet'}</strong>
+                    <span>{value.role || (value.member_id ? 'Team member' : 'Not on the team')}</span>
+                </span>
+                <button type="button" className="bw-link" onClick={() => setMode('search')}>Change</button>
+            </div>
+        </div>
+    );
+}
+
 const wc = (blocks) => blocks.reduce((n, b) => n + String(b.text || (b.items || []).join(' ')).split(/\s+/).filter(Boolean).length, 0);
 
 export default function BlogWriter({ postId, onBack }) {
     const [post, setPost] = useState(null);
     const [title, setTitle] = useState('');
     const [dek, setDek] = useState('');
-    const [meta, setMeta] = useState({ cover_url: '', tags: '', iwt: false, slug: '', seo_title: '', seo_description: '', author_name: '', author_role: '' });
+    const [meta, setMeta] = useState({ cover_url: '', tags: '', iwt: false, slug: '', seo_title: '', seo_description: '', author_name: '', author_role: '', author_member_id: null, author_photo_url: '' });
     const [status, setStatus] = useState('draft');
     const [words, setWords] = useState(0);
     const [saveState, setSaveState] = useState('');      // '', 'Saving…', 'Saved 12:03', 'Could not save'
@@ -161,6 +253,7 @@ export default function BlogWriter({ postId, onBack }) {
                 cover_url: res.cover_url || '', tags: (res.tags || []).filter((t) => t !== IWT_TAG).join(', '),
                 iwt: (res.tags || []).includes(IWT_TAG), slug: res.slug || '', seo_title: res.seo_title || '',
                 seo_description: res.seo_description || '', author_name: res.author_name || '', author_role: res.author_role || '',
+                author_member_id: res.author_member_id ?? null, author_photo_url: res.author_photo_url || '',
             });
             loadedHtml.current = blocksToHtml(res.blocks || []) || '<p></p>';
             hydrated.current = false;
@@ -188,6 +281,7 @@ export default function BlogWriter({ postId, onBack }) {
         const body = {
             title, dek, tags, cover_url: meta.cover_url, seo_title: meta.seo_title,
             seo_description: meta.seo_description, author_name: meta.author_name, author_role: meta.author_role,
+            author_member_id: meta.author_member_id ?? null, author_photo_url: meta.author_photo_url,
         };
         // Never send the body until the saved one is in the editor: a save
         // fired before that would replace the article with an empty box.
@@ -196,16 +290,25 @@ export default function BlogWriter({ postId, onBack }) {
         return body;
     }, [title, dek, meta, status]);
 
+    // The autosave timer must read the state as it is when it fires, not as it
+    // was when the keystroke scheduled it: a ref always holds the latest collect.
+    const collectRef = useRef(collect);
+    collectRef.current = collect;
+
     const save = useCallback(async (extra = {}) => {
         setSaveState('Saving…');
-        const res = await updateBlogPost(postId, { ...collect(), ...extra });
+        const res = await updateBlogPost(postId, { ...collectRef.current(), ...extra });
         if (res?.error) { setSaveState('Could not save'); flash(res.error); return null; }
         dirty.current = false;
         setSaveState('Saved ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
         if (res.slug) setMeta((m) => ({ ...m, slug: res.slug }));
         if (res.status) setStatus(res.status);
+        // A team member's photo is filled in by the server on first save.
+        if (typeof res.author_photo_url === 'string') {
+            setMeta((m) => (m.author_photo_url === res.author_photo_url ? m : { ...m, author_photo_url: res.author_photo_url }));
+        }
         return res;
-    }, [postId, collect]);
+    }, [postId]);
 
     // Autosave: 1.5s after the last change.
     const touch = useCallback(() => {
@@ -346,8 +449,14 @@ export default function BlogWriter({ postId, onBack }) {
                     <p className="bw-hint">{meta.iwt ? 'This post will appear only at iwtdialogue.tiesverse.com/blog, not on tiesverse.com.' : 'This post will appear on tiesverse.com/blog.'}</p>
 
                     <h3>Author</h3>
-                    <input className="bw-in" value={meta.author_name} onChange={setM('author_name')} placeholder="Name" />
-                    <input className="bw-in" value={meta.author_role} onChange={setM('author_role')} placeholder="Role" />
+                    <AuthorPicker
+                        value={{ member_id: meta.author_member_id, name: meta.author_name, role: meta.author_role, photo_url: meta.author_photo_url }}
+                        onChange={(a) => {
+                            setMeta((m) => ({ ...m, author_member_id: a.member_id ?? null, author_name: a.name || '', author_role: a.role || '', author_photo_url: a.photo_url || '' }));
+                            touch();
+                        }}
+                        flash={flash}
+                    />
 
                     <h3>Address</h3>
                     <input className="bw-in" value={meta.slug} onChange={(e) => { slugTouched.current = true; setM('slug')(e); }} />
@@ -408,4 +517,18 @@ const css = `
 .bw-upload{width:100%;box-sizing:border-box;justify-content:center;margin-bottom:8px}
 .bw-check{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--text-main)}
 .bw-hint{font-size:11.5px;color:var(--text-muted);margin:-2px 0 6px}
+.bw-author{margin-bottom:6px}
+.bw-author-card{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--outline-variant);border-radius:10px;background:var(--surface);margin-bottom:8px}
+.bw-avatar{width:40px;height:40px;border-radius:50%;object-fit:cover;flex:none;background:#e5e7eb}
+.bw-avatar.sm{width:30px;height:30px}
+.bw-initials{display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;color:#4b5563}
+.bw-author-txt{display:flex;flex-direction:column;min-width:0;flex:1}
+.bw-author-txt strong{font-size:13.5px;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bw-author-txt span{font-size:11.5px;color:var(--text-muted)}
+.bw-link{border:0;background:none;color:var(--primary,#fe7a00);font-weight:700;font-size:12px;cursor:pointer;padding:0}
+.bw-results{list-style:none;margin:0 0 8px;padding:0;max-height:240px;overflow:auto;border:1px solid var(--outline-variant);border-radius:10px;background:var(--surface)}
+.bw-results li button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;background:none;text-align:left;cursor:pointer;font-family:inherit}
+.bw-results li button:hover{background:var(--surface-container-low)}
+.bw-results li.bw-hint{padding:10px;margin:0}
+.bw-author-actions{display:flex;gap:14px;margin:4px 0 10px}
 `;
