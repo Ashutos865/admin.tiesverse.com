@@ -22,6 +22,14 @@ import { getBlogPost, updateBlogPost, uploadImage } from '../../apiClient';
 const SITE = 'https://www.tiesverse.com';
 const IWT_TAG = 'iwt';
 
+/** Address from a title: lowercase words joined by hyphens, cut at a word before 80 characters. */
+const autoSlug = (t) => {
+    let s = String(t || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (s.length > 80) s = s.slice(0, 80).replace(/-[^-]*$/, '');
+    return s;
+};
+
 // ── inline markers ↔ HTML ──────────────────────────────────────────────────
 // Stored text uses **bold**, *italic* and [text](url); the editor uses tags.
 const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -139,6 +147,8 @@ export default function BlogWriter({ postId, onBack }) {
     // done inside the fetch callback; it happens in the effect below.
     const loadedHtml = useRef('');
     const hydrated = useRef(false);
+    // Once the writer has typed in the address box, the title stops driving it.
+    const slugTouched = useRef(false);
 
     const flash = (m) => { setToast(m); window.setTimeout(() => setToast(''), 3000); };
 
@@ -158,6 +168,14 @@ export default function BlogWriter({ postId, onBack }) {
         });
     }, [postId]);
 
+    // A draft's address follows its title until the writer edits the address
+    // by hand. A live address never changes on its own.
+    useEffect(() => {
+        if (!post || status === 'published' || slugTouched.current) return;
+        const s = autoSlug(title);
+        if (s) setMeta((m) => (m.slug === s ? m : { ...m, slug: s }));
+    }, [post, title, status]);
+
     // Place the saved body into the editor once it exists on screen.
     useEffect(() => {
         if (!post || !editorRef.current || hydrated.current) return;
@@ -174,7 +192,7 @@ export default function BlogWriter({ postId, onBack }) {
         // Never send the body until the saved one is in the editor: a save
         // fired before that would replace the article with an empty box.
         if (hydrated.current && editorRef.current) body.blocks = htmlToBlocks(editorRef.current);
-        if (status !== 'published') body.slug = meta.slug;
+        if (meta.slug) body.slug = meta.slug;
         return body;
     }, [title, dek, meta, status]);
 
@@ -332,8 +350,11 @@ export default function BlogWriter({ postId, onBack }) {
                     <input className="bw-in" value={meta.author_role} onChange={setM('author_role')} placeholder="Role" />
 
                     <h3>Address</h3>
-                    <input className="bw-in" value={meta.slug} onChange={setM('slug')} disabled={live} />
-                    <p className="bw-hint">{live ? 'Fixed once published.' : `${meta.iwt ? 'iwtdialogue.tiesverse.com' : 'tiesverse.com'}/blog/${meta.slug || '…'}`}</p>
+                    <input className="bw-in" value={meta.slug} onChange={(e) => { slugTouched.current = true; setM('slug')(e); }} />
+                    <p className="bw-hint">
+                        {`${meta.iwt ? 'iwtdialogue.tiesverse.com' : 'tiesverse.com'}/blog/${meta.slug || '…'}`}
+                        {live ? ' · Changing it moves the post; the old address keeps redirecting here.' : ' · Follows the title until you edit it.'}
+                    </p>
 
                     <h3>Search (optional)</h3>
                     <input className="bw-in" value={meta.seo_title} onChange={setM('seo_title')} placeholder={title || 'Search title'} maxLength={200} />

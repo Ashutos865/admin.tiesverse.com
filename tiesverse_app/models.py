@@ -813,6 +813,9 @@ class BlogPost(models.Model):
     cover_url = models.URLField(max_length=500, blank=True)
     blocks = models.JSONField(default=list, blank=True)
     tags = models.JSONField(default=list, blank=True)         # ['iwt', 'geopolitics', ...]
+    # Addresses this post answered to before a rename; the public detail
+    # endpoint still resolves them so a link already shared keeps working.
+    former_slugs = models.JSONField(default=list, blank=True)
     status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='draft', db_index=True)
     published_at = models.DateTimeField(null=True, blank=True, db_index=True)
 

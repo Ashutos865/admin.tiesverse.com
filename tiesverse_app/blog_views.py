@@ -143,6 +143,11 @@ def public_blog_detail(request, slug):
     cached = cache.get(key)
     if cached is None:
         p = BlogPost.objects.using(DB).filter(slug=slug, status='published').first()
+        if p is None:
+            # A renamed post keeps answering to its old address; the payload
+            # carries the current slug so the reader can move to it.
+            p = next((x for x in BlogPost.objects.using(DB).filter(status='published')
+                      if slug in (x.former_slugs or [])), None)
         cached = dict(_summary(p), blocks=p.blocks or [], seo_title=p.seo_title,
                       seo_description=p.seo_description) if p else {}
         cache.set(key, cached, LIST_TTL)
@@ -235,9 +240,14 @@ def blog_post_detail(request, pk):
     if 'blocks' in request.data:
         p.blocks = _clean_blocks(request.data.get('blocks'))
     if 'slug' in request.data and str(request.data.get('slug') or '').strip():
-        # A published URL is a promise to search engines; only a draft may be renamed.
-        if p.status != 'published':
-            p.slug = _unique_slug(str(request.data.get('slug')), exclude_pk=p.pk)
+        new_slug = _unique_slug(str(request.data.get('slug')), exclude_pk=p.pk)
+        if new_slug != p.slug:
+            # A live post may be renamed: the old address is kept and still
+            # resolves (see public_blog_detail), so shared links do not break.
+            old = p.slug
+            p.former_slugs = [s for s in (p.former_slugs or []) if s != new_slug] + [old]
+            p.slug = new_slug
+            cache.delete(f'public_blog_post:{old}')
     if 'status' in request.data:
         status = str(request.data.get('status') or '').strip()
         if status in ('draft', 'published'):
