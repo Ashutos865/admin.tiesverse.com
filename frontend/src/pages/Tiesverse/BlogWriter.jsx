@@ -134,6 +134,11 @@ export default function BlogWriter({ postId, onBack }) {
     const dirty = useRef(false);
     const timer = useRef(null);
     const fileRef = useRef(null);
+    // The saved body as HTML, and whether it has been placed into the editor.
+    // The editor is only mounted once the post has loaded, so this cannot be
+    // done inside the fetch callback; it happens in the effect below.
+    const loadedHtml = useRef('');
+    const hydrated = useRef(false);
 
     const flash = (m) => { setToast(m); window.setTimeout(() => setToast(''), 3000); };
 
@@ -147,18 +152,28 @@ export default function BlogWriter({ postId, onBack }) {
                 iwt: (res.tags || []).includes(IWT_TAG), slug: res.slug || '', seo_title: res.seo_title || '',
                 seo_description: res.seo_description || '', author_name: res.author_name || '', author_role: res.author_role || '',
             });
-            if (editorRef.current) editorRef.current.innerHTML = blocksToHtml(res.blocks || []) || '<p></p>';
+            loadedHtml.current = blocksToHtml(res.blocks || []) || '<p></p>';
+            hydrated.current = false;
             setWords(wc(res.blocks || []));
         });
     }, [postId]);
 
+    // Place the saved body into the editor once it exists on screen.
+    useEffect(() => {
+        if (!post || !editorRef.current || hydrated.current) return;
+        editorRef.current.innerHTML = loadedHtml.current;
+        hydrated.current = true;
+    }, [post]);
+
     const collect = useCallback(() => {
-        const blocks = editorRef.current ? htmlToBlocks(editorRef.current) : [];
         const tags = meta.tags.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean).concat(meta.iwt ? [IWT_TAG] : []);
         const body = {
-            title, dek, blocks, tags, cover_url: meta.cover_url, seo_title: meta.seo_title,
+            title, dek, tags, cover_url: meta.cover_url, seo_title: meta.seo_title,
             seo_description: meta.seo_description, author_name: meta.author_name, author_role: meta.author_role,
         };
+        // Never send the body until the saved one is in the editor: a save
+        // fired before that would replace the article with an empty box.
+        if (hydrated.current && editorRef.current) body.blocks = htmlToBlocks(editorRef.current);
         if (status !== 'published') body.slug = meta.slug;
         return body;
     }, [title, dek, meta, status]);
