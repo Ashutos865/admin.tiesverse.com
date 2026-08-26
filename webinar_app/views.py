@@ -3191,9 +3191,24 @@ def payment_reminder(request):
     except Exception:
         name = ''
 
+    # Once per person per event. The site fires this on every abandoned or
+    # failed checkout, and someone who retries three times must not be nudged
+    # three times: the send log is the memory.
+    from accounts_app.models import EmailSendLog
+    event_key = slugify(event_title)[:200]
+    if EmailSendLog.objects.filter(recipient_email=email.lower(), context='payment_reminder',
+                                   event_key=event_key, status='sent').exists():
+        return Response({'status': 'already_sent', 'sent': False})
+
     website = getattr(dj_settings, 'WEBSITE_URL', 'https://tiesverse.com').rstrip('/')
     event_url = f"{website}/webinars/{slugify(event_title)}"
     sent = send_payment_reminder(email, name, event_title, event_url)
+    if sent:
+        EmailSendLog.objects.create(
+            recipient_email=email.lower(), recipient_name=name, template_key='payment_reminder',
+            template_name='Payment reminder', subject=f'Complete your payment: {event_title}'[:300],
+            context='payment_reminder', event_key=event_key, event_type='webinar',
+            status='sent', sent_by='website')
     return Response({'status': 'reminder_sent' if sent else 'skipped', 'sent': sent})
 
 
