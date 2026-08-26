@@ -795,3 +795,63 @@ class ResearchReport(models.Model):
 
     def __str__(self):
         return self.title
+
+
+# ── Blogs ─────────────────────────────────────────────────────────────────────
+# Written by members in the admin, published on tiesverse.com (and, when tagged
+# "iwt", on the IWT Dialogue site). Same block format as ResearchReport so the
+# website's reader renders both. Lives in turso_db like the rest of this app.
+from django.conf import settings as _dj_settings
+
+
+class BlogPost(models.Model):
+    STATUS_CHOICES = [('draft', 'Draft'), ('published', 'Published')]
+
+    slug = models.SlugField(max_length=220, unique=True)
+    title = models.CharField(max_length=300)
+    dek = models.TextField(blank=True)                        # one-line standfirst
+    cover_url = models.URLField(max_length=500, blank=True)
+    blocks = models.JSONField(default=list, blank=True)
+    tags = models.JSONField(default=list, blank=True)         # ['iwt', 'geopolitics', ...]
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='draft', db_index=True)
+    published_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    # The author is a member; the name and role are copied at creation so the
+    # public page never has to join across to the HR record.
+    author_member = models.ForeignKey(
+        'career_app.OnboardingSubmission', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='blog_posts')
+    author_name = models.CharField(max_length=200, blank=True)
+    author_role = models.CharField(max_length=200, blank=True)
+    created_by_user = models.ForeignKey(
+        _dj_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+')
+
+    seo_title = models.CharField(max_length=200, blank=True)
+    seo_description = models.CharField(max_length=320, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'blog_posts'
+        ordering = ['-published_at', '-created_at']
+
+    def __str__(self):
+        return f'{self.title} [{self.status}]'
+
+
+class BlogAccess(models.Model):
+    """A member, outside Advisory, whom a superuser has allowed to write blogs."""
+    member = models.OneToOneField(
+        'career_app.OnboardingSubmission', on_delete=models.CASCADE, related_name='blog_access')
+    granted_by_user = models.ForeignKey(
+        _dj_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'blog_access'
+
+    def __str__(self):
+        return f'blog access: member {self.member_id}'

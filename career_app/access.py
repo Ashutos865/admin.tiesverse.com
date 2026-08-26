@@ -345,3 +345,25 @@ def scope_member_queryset(qs, user, field='member'):
     if scope == 'self' and member:
         return qs.filter(**{f'{field}_id': member.id})
     return qs.none()
+
+
+def get_blog_access(user):
+    """Who may write and publish blogs on tiesverse.com.
+
+      'admin'     superuser — everything, and the only role that grants access
+      'advisory'  Advisory member — writes and publishes, sees every post
+      'granted'   a member a superuser has added (tiesverse_app.BlogAccess) —
+                  writes and publishes their own posts
+      'none'      everyone else; the section is hidden
+    """
+    if getattr(user, 'is_superuser', False):
+        return ('admin', None)
+    member = get_member_for_user(user)
+    if member is None:
+        return ('none', None)
+    if (member.portal_role or '') == 'advisory':
+        return ('advisory', member)
+    from tiesverse_app.models import BlogAccess
+    if BlogAccess.objects.using('turso_db').filter(member=member).exists():
+        return ('granted', member)
+    return ('none', member)

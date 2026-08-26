@@ -120,6 +120,8 @@ export const portals = [
       { name: 'Team Members',       path: '/tiesverse/team_members', icon: Users,           perms: ['view_teammember', 'add_teammember', 'change_teammember', 'delete_teammember'] },
       { name: 'Media Showcase',     path: '/tiesverse/media-showcase', icon: ImageIcon,    perms: [] },
       { name: 'Research Page',      path: '/tiesverse/research-page', icon: BookOpen,      perms: [] },
+      // Advisory members and admin-granted members only (blogAccess !== 'none').
+      { name: 'Blogs',              path: '/tiesverse/blogs',         icon: BookOpen,      perms: [], blog: true },
       { name: 'Tech Products',      path: '/tiesverse/tech-products', icon: LayoutGrid,     perms: [] },
       { name: 'Brands / Mastheads', path: '/tiesverse/brands',       icon: LayoutGrid,     perms: [] },
       { name: 'Website Images',     path: '/tiesverse/website-images', icon: ImageIcon,     perms: [] },
@@ -397,7 +399,7 @@ function ProfileCard({ collapsed, onNavigate }) {
 
 const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
   const { hasAnyPermission, isSuperuser } = usePermissions();
-  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleAccess, nimbleAccess, mailAccess, contentAccess, financeAccess } = useMe();
+  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleAccess, nimbleAccess, mailAccess, contentAccess, financeAccess, blogAccess } = useMe();
   // Content writers/leads (or superusers) may see Articles & Reports.
   const hasArticleAccess = isSuperuser || articleAccess === 'full' || articleAccess === 'draft';
   // Nimble-department members (or superusers/org-wide staff) may see Nimble Monitor.
@@ -469,6 +471,8 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
     if (link.calendarAccess) return hasCalendarAccess;
     if (link.financeAccess) return hasFinanceAccess;
     if (link.superuserOnly) return isSuperuser;
+    // Blogs: Advisory, or a member an admin has granted (server-decided tier).
+    if (link.blog) return isSuperuser || (blogAccess && blogAccess !== 'none');
     if (link.advisoryOnly) return isSuperuser || isAdvisory;
     if (link.advisoryOrLead) return isSuperuser || isAdvisory || isLead;
     if (link.scopeAll) return isSuperuser || scope === 'all';

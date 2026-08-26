@@ -307,6 +307,17 @@ export const getResearchReport = (id) => adminFetch(`/api/landing/research-repor
 export const updateResearchReport = (id, data) => adminFetch(`/api/landing/research-reports/${id}`, 'PATCH', data);
 export const deleteResearchReport = (id) => adminFetch(`/api/landing/research-reports/${id}`, 'DELETE');
 
+// Blogs — Advisory members and admin-granted members write; see blog_views.py.
+export const getBlogAccess = () => adminFetch('/api/landing/blog/access/');
+export const getBlogPosts = () => adminFetch('/api/landing/blog/posts/');
+export const createBlogPost = (data) => adminFetch('/api/landing/blog/posts/', 'POST', data);
+export const getBlogPost = (id) => adminFetch(`/api/landing/blog/posts/${id}/`);
+export const updateBlogPost = (id, data) => adminFetch(`/api/landing/blog/posts/${id}/`, 'PATCH', data);
+export const deleteBlogPost = (id) => adminFetch(`/api/landing/blog/posts/${id}/`, 'DELETE');
+export const getBlogGrants = (q = '') => adminFetch(`/api/landing/blog/grants/${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+export const addBlogGrant = (member_id) => adminFetch('/api/landing/blog/grants/', 'POST', { member_id });
+export const removeBlogGrant = (member_id) => adminFetch('/api/landing/blog/grants/', 'DELETE', { member_id });
+
 // EVENT REGISTRATIONS
 export const getEventRegistrations = () => adminFetch('/api/landing/event_registrations');
 export const createEventRegistration = (data) => adminFetch('/api/landing/event_registrations', 'POST', data);

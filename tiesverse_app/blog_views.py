@@ -1,0 +1,278 @@
+"""Blogs: written by TIES members in the admin, published on tiesverse.com.
+
+Who may write and publish is deliberately narrow: Advisory members, plus any
+member a superuser has granted access to (a BlogAccess row). Nobody else sees
+the section. Advisory and admins see every post; a granted member sees their
+own. There is no draft-review step because the people allowed in are the
+reviewers — a post is live the moment its author presses Publish.
+
+Posts reuse the research-report block format and editor, so the reader on the
+website renders both the same way. Posts tagged "iwt" are also served to the
+IWT Dialogue site, which reads the same public feed with ?tag=iwt.
+"""
+from django.core.cache import cache
+from django.http import JsonResponse
+from django.utils import timezone
+from django.utils.text import slugify
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+
+from career_app.access import get_blog_access
+from .models import BlogAccess, BlogPost
+from .research_views import _clean_blocks
+
+DB = 'turso_db'
+LIST_TTL = 120
+MAX_TAGS = 8
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+def _member_name(m):
+    for attr in ('candidate_name', 'full_name', 'name'):
+        v = getattr(m, attr, '') or ''
+        if v.strip():
+            return v.strip()
+    return getattr(m, 'candidate_email', '') or ''
+
+
+def _member_role(m):
+    for attr in ('designation', 'position', 'job_title'):
+        v = getattr(m, attr, '') or ''
+        if v.strip():
+            return v.strip()
+    role = (getattr(m, 'portal_role', '') or '').replace('_', ' ').strip()
+    return role.title() if role else ''
+
+
+def _clean_tags(raw):
+    out = []
+    for t in (raw if isinstance(raw, list) else []):
+        s = slugify(str(t))[:40]
+        if s and s not in out:
+            out.append(s)
+    return out[:MAX_TAGS]
+
+
+def _read_minutes(blocks):
+    words = 0
+    for b in blocks or []:
+        if isinstance(b, dict):
+            words += len(str(b.get('text') or '').split())
+    return max(1, round(words / 200)) if words else 0
+
+
+def _date_label(dt):
+    return dt.astimezone(timezone.get_fixed_timezone(330)).strftime('%d %B %Y').lstrip('0') if dt else ''
+
+
+def _summary(p):
+    return {
+        'slug': p.slug, 'title': p.title, 'dek': p.dek, 'cover_url': p.cover_url,
+        'tags': p.tags or [], 'author_name': p.author_name, 'author_role': p.author_role,
+        'published_at': p.published_at.isoformat() if p.published_at else None,
+        'date': _date_label(p.published_at or p.created_at),
+        'read_minutes': _read_minutes(p.blocks),
+    }
+
+
+def _admin_row(p):
+    return dict(_summary(p), id=p.id, status=p.status, updated_at=p.updated_at.isoformat(),
+                seo_title=p.seo_title, seo_description=p.seo_description,
+                author_member_id=p.author_member_id, blocks_count=len(p.blocks or []))
+
+
+def _bust(post=None):
+    tags = set(['']) | set((post.tags or []) if post else [])
+    cache.delete_many([f'public_blog_list:{t}' for t in tags])
+    if post:
+        cache.delete(f'public_blog_post:{post.slug}')
+
+
+def _unique_slug(base, exclude_pk=None):
+    base = slugify(base)[:200] or 'post'
+    slug, n = base, 2
+    qs = BlogPost.objects.using(DB)
+    while qs.filter(slug=slug).exclude(pk=exclude_pk).exists():
+        slug, n = f'{base}-{n}', n + 1
+    return slug
+
+
+def _can_edit(tier, member, post):
+    if tier in ('admin', 'advisory'):
+        return True
+    return tier == 'granted' and member is not None and post.author_member_id == member.id
+
+
+# ── public ───────────────────────────────────────────────────────────────────
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def public_blog_list(request):
+    """Published posts, newest first. ?tag=iwt narrows to one tag. Cached ~2 min."""
+    tag = slugify(str(request.GET.get('tag') or ''))[:40]
+    key = f'public_blog_list:{tag}'
+    cached = cache.get(key)
+    if cached is None:
+        try:
+            posts = BlogPost.objects.using(DB).filter(status='published').order_by('-published_at')
+            # JSONField `contains` is not available on SQLite/libSQL, so the
+            # tag filter runs in Python; the table is small.
+            cached = [_summary(p) for p in posts if not tag or tag in (p.tags or [])]
+        except Exception:  # noqa: BLE001
+            cached = []
+        cache.set(key, cached, LIST_TTL)
+    return JsonResponse({'posts': cached})
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def public_blog_detail(request, slug):
+    key = f'public_blog_post:{slug}'
+    cached = cache.get(key)
+    if cached is None:
+        p = BlogPost.objects.using(DB).filter(slug=slug, status='published').first()
+        cached = dict(_summary(p), blocks=p.blocks or [], seo_title=p.seo_title,
+                      seo_description=p.seo_description) if p else {}
+        cache.set(key, cached, LIST_TTL)
+    if not cached:
+        return JsonResponse({'error': 'Not found.'}, status=404)
+    return JsonResponse({'post': cached})
+
+
+# ── admin ────────────────────────────────────────────────────────────────────
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def blog_access(request):
+    tier, member = get_blog_access(request.user)
+    return Response({'access': tier, 'member_id': member.id if member else None,
+                     'author_name': _member_name(member) if member else (request.user.get_full_name() or request.user.username)})
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def blog_posts(request):
+    tier, member = get_blog_access(request.user)
+    if tier == 'none':
+        return Response({'error': 'Blogs are written by Advisory members and people an admin has added.'}, status=403)
+
+    qs = BlogPost.objects.using(DB).all()
+    if tier == 'granted':
+        qs = qs.filter(author_member=member)
+
+    if request.method == 'GET':
+        return Response({'posts': [_admin_row(p) for p in qs.order_by('-updated_at')],
+                         'access': tier})
+
+    title = str(request.data.get('title') or '').strip()
+    url = str(request.data.get('url') or '').strip()
+    blocks, eyebrow = [], ''
+    if url:
+        from .gdoc_import import import_doc
+        try:
+            eyebrow, doc_title, blocks = import_doc(url)
+            title = title or doc_title
+        except ValueError as e:
+            return Response({'error': str(e)}, status=400)
+        except Exception:  # noqa: BLE001
+            return Response({'error': 'Import failed while reading the document.'}, status=502)
+    if not title:
+        return Response({'error': 'Give the post a title.'}, status=400)
+
+    p = BlogPost.objects.using(DB).create(
+        slug=_unique_slug(title), title=title[:300],
+        dek=str(request.data.get('dek') or '').strip()[:600],
+        cover_url=str(request.data.get('cover_url') or '').strip()[:500],
+        blocks=_clean_blocks(blocks) if blocks else [],
+        tags=_clean_tags(request.data.get('tags')),
+        author_member=member,
+        author_name=_member_name(member) if member else (request.user.get_full_name() or request.user.username),
+        author_role=_member_role(member) if member else 'Tiesverse',
+        created_by_user=request.user,
+    )
+    return Response(_admin_row(p), status=201)
+
+
+@api_view(['GET', 'PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def blog_post_detail(request, pk):
+    tier, member = get_blog_access(request.user)
+    if tier == 'none':
+        return Response({'error': 'No blog access.'}, status=403)
+    p = BlogPost.objects.using(DB).filter(pk=pk).first()
+    if p is None:
+        return Response({'error': 'Not found.'}, status=404)
+    if not _can_edit(tier, member, p):
+        return Response({'error': 'You can only edit your own posts.'}, status=403)
+
+    if request.method == 'GET':
+        return Response(dict(_admin_row(p), blocks=p.blocks or []))
+
+    if request.method == 'DELETE':
+        _bust(p)
+        p.delete(using=DB)
+        return Response({'success': True})
+
+    was_public = p.status == 'published'
+    for field, limit in (('title', 300), ('dek', 600), ('cover_url', 500),
+                         ('author_name', 200), ('author_role', 200),
+                         ('seo_title', 200), ('seo_description', 320)):
+        if field in request.data:
+            setattr(p, field, str(request.data.get(field) or '').strip()[:limit])
+    if 'tags' in request.data:
+        p.tags = _clean_tags(request.data.get('tags'))
+    if 'blocks' in request.data:
+        p.blocks = _clean_blocks(request.data.get('blocks'))
+    if 'slug' in request.data and str(request.data.get('slug') or '').strip():
+        # A published URL is a promise to search engines; only a draft may be renamed.
+        if p.status != 'published':
+            p.slug = _unique_slug(str(request.data.get('slug')), exclude_pk=p.pk)
+    if 'status' in request.data:
+        status = str(request.data.get('status') or '').strip()
+        if status in ('draft', 'published'):
+            p.status = status
+            if status == 'published' and p.published_at is None:
+                p.published_at = timezone.now()
+    p.save(using=DB)
+    if was_public or p.status == 'published':
+        _bust(p)
+    return Response(_admin_row(p))
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def blog_grants(request):
+    """Superuser only: who, beyond Advisory, may write blogs. ?q= searches members."""
+    if not getattr(request.user, 'is_superuser', False):
+        return Response({'error': 'Only an admin can grant blog access.'}, status=403)
+    from career_app.models import OnboardingSubmission
+    from django.db.models import Q
+
+    if request.method == 'GET':
+        q = str(request.GET.get('q') or '').strip()
+        matches = []
+        if q:
+            found = (OnboardingSubmission.objects.using(DB)
+                     .filter(Q(candidate_email__icontains=q) | Q(candidate_name__icontains=q))
+                     .order_by('candidate_name')[:10])
+            matches = [{'member_id': m.id, 'name': _member_name(m), 'email': m.candidate_email,
+                        'role': _member_role(m), 'is_advisory': (m.portal_role or '') == 'advisory'}
+                       for m in found]
+        grants = [{'member_id': g.member_id, 'name': _member_name(g.member),
+                   'email': g.member.candidate_email, 'granted_at': g.created_at.isoformat()}
+                  for g in BlogAccess.objects.using(DB).select_related('member').order_by('-created_at')]
+        return Response({'grants': grants, 'matches': matches})
+
+    try:
+        member_id = int(request.data.get('member_id'))
+    except (TypeError, ValueError):
+        return Response({'error': 'member_id is required.'}, status=400)
+    member = OnboardingSubmission.objects.using(DB).filter(pk=member_id).first()
+    if member is None:
+        return Response({'error': 'No such member.'}, status=404)
+
+    if request.method == 'POST':
+        BlogAccess.objects.using(DB).get_or_create(member=member, defaults={'granted_by_user': request.user})
+        return Response({'success': True, 'member_id': member.id, 'name': _member_name(member)}, status=201)
+
+    BlogAccess.objects.using(DB).filter(member=member).delete()
+    return Response({'success': True})

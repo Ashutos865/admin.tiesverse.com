@@ -53,6 +53,7 @@ from tiesverse_app.podcast_views import public_podcasts, public_podcast_audio
 from tiesverse_app.contact_views import contact_submit
 from tiesverse_app.talent_views import public_talent_pool, public_talent_logo
 from tiesverse_app.otp_views import otp_send, otp_verify, otp_verify_token
+from tiesverse_app.blog_views import public_blog_list, public_blog_detail
 from tiesverse_app.data_api import (
     data_schema, data_records, data_record_detail, data_sequence, data_upload,
 )
@@ -75,6 +76,8 @@ urlpatterns = [
     path('api/public/research-page/', public_research_page, name='public-research-page'),
     path('api/public/research-reports/', public_research_reports, name='public-research-reports'),
     path('api/public/research-reports/<slug:slug>/', public_research_report_detail, name='public-research-report'),
+    path('api/public/blog/', public_blog_list, name='public-blog-list'),
+    path('api/public/blog/<slug:slug>/', public_blog_detail, name='public-blog-detail'),
     path('api/public/brands/', public_brands, name='public-brands'),
     path('api/public/verify-certificate/', verify_certificate, name='verify-certificate'),
     path('api/public/verify-certificate/photo/', verify_certificate_photo, name='verify-certificate-photo'),

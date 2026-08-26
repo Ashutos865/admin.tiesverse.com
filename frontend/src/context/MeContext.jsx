@@ -39,6 +39,7 @@ export const MeProvider = ({ children }) => {
     articleAccess: me?.article_access || 'none',
     // Nimble Monitor portal access tier: 'full' | 'none'.
     nimbleAccess: me?.nimble_access || 'none',
+    blogAccess: me?.blog_access || 'none',        // 'admin' | 'advisory' | 'granted' | 'none'
     mailAccess: me?.mail_access || 'none',        // 'admin' | 'user' | 'none'
     contentAccess: me?.content_access || 'none',  // 'full' | 'member' | 'none'
     financeAccess: me?.finance_access || 'none',  // 'admin' | 'finance' | 'advisory' | 'none'

@@ -1311,6 +1311,7 @@ class MeView(APIView):
         article_tier, _ = access.get_article_access(request.user)
         # Nimble Monitor portal access tier: 'full' | 'none'.
         nimble_tier, _ = access.get_nimble_access(request.user)
+        blog_tier, _ = access.get_blog_access(request.user)
         # TIES Mail: 'admin' | 'user' | 'none', plus the addresses they can open.
         mail_tier, mailboxes = access.get_mail_access(request.user)
         content_tier, _ = access.get_content_calendar_access(request.user)
@@ -1336,6 +1337,7 @@ class MeView(APIView):
             'is_member': member is not None,
             'article_access': article_tier,       # 'full' | 'draft' | 'none'
             'nimble_access': nimble_tier,          # 'full' | 'none'
+            'blog_access': blog_tier,              # 'admin' | 'advisory' | 'granted' | 'none'
             'mail_access': mail_tier,              # 'admin' | 'user' | 'none'
             'content_access': content_tier,        # 'full' | 'member' | 'none'
             'finance_access': finance_tier,        # 'admin' | 'finance' | 'advisory' | 'none'
