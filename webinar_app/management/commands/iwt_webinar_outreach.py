@@ -111,10 +111,14 @@ class Command(BaseCommand):
         return ev
 
     def paid_registrants(self):
+        """Confirmed attendees: everyone who paid, plus TIES crew admitted on the
+        crew coupon (nothing due). Pending, failed, refunded and test-coupon
+        rows are not attendees and never get the joining link."""
         from webinar_app import turso_client
         rows = turso_client.execute(
             "SELECT LOWER(email) AS email, name FROM registrations "
-            "WHERE event_title LIKE :t AND payment_status = 'paid'",
+            "WHERE event_title LIKE :t AND (payment_status = 'paid' "
+            "OR (payment_status = 'free' AND coupon_code = 'TIES-CREW'))",
             {'t': f'%{WEBINAR_TITLE_MATCH}%'})
         out = {}
         for r in rows:
