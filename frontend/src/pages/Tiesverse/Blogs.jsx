@@ -14,8 +14,9 @@ import BlogWriter from './BlogWriter';
  * superuser adds below); this page only shapes what those people see. A post
  * opens in the writer — one flowing document with a toolbar, WordPress-style —
  * and goes live the moment its author presses Publish: the people allowed to
- * write are the reviewers. A post tagged "iwt" also appears on the IWT
- * Dialogue site, which reads the same feed filtered by that tag.
+ * write are the reviewers. A post tagged "iwt" belongs to the IWT Dialogue
+ * site only: that site reads the feed filtered by the tag and tiesverse.com
+ * reads it with the tag excluded.
  */
 
 const SITE = 'https://www.tiesverse.com';
@@ -68,7 +69,7 @@ export default function Blogs() {
             </h1>
             <p style={{ ...hint, marginBottom: 18 }}>
                 Published posts appear at <a href={`${SITE}/blog`} target="_blank" rel="noreferrer">tiesverse.com/blog</a>.
-                Tick “Also show on the IWT site” in the writer and a post appears on the IWT Dialogue site too.
+                Tick “Publish on the IWT Dialogue site” in the writer and the post appears at iwtdialogue.tiesverse.com/blog instead — never on tiesverse.com.
                 {access === 'granted' ? ' You see your own posts.' : ' You see every post.'}
             </p>
 

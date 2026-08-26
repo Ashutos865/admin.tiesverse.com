@@ -205,10 +205,12 @@ export default function BlogWriter({ postId, onBack }) {
         setUploading(true);
         const res = await uploadImage(file);
         setUploading(false);
-        if (!res?.url) return flash(res?.error || 'Upload failed.');
+        // The upload endpoint re-encodes to WebP and answers { secure_url, public_id, format }.
+        const url = res?.secure_url || res?.url;
+        if (!url) return flash(res?.error || 'Upload failed.');
         editorRef.current?.focus();
         document.execCommand('insertHTML', false,
-            `<figure contenteditable="false"><img src="${escapeHtml(res.url)}" alt=""><figcaption contenteditable="true">Caption (optional)</figcaption></figure><p></p>`);
+            `<figure contenteditable="false"><img src="${escapeHtml(url)}" alt=""><figcaption contenteditable="true">Caption (optional)</figcaption></figure><p></p>`);
         touch();
         e.target.value = '';
     };
@@ -218,7 +220,8 @@ export default function BlogWriter({ postId, onBack }) {
         setUploading(true);
         const res = await uploadImage(file);
         setUploading(false);
-        if (res?.url) { setMeta((m) => ({ ...m, cover_url: res.url })); touch(); } else flash(res?.error || 'Upload failed.');
+        const url = res?.secure_url || res?.url;   // WebP, from Cloudinary
+        if (url) { setMeta((m) => ({ ...m, cover_url: url })); touch(); } else flash(res?.error || 'Upload failed.');
     };
     const onPaste = (e) => {
         e.preventDefault();
@@ -306,7 +309,8 @@ export default function BlogWriter({ postId, onBack }) {
 
                     <h3>Tags</h3>
                     <input className="bw-in" value={meta.tags} onChange={setM('tags')} placeholder="geopolitics, water, treaty" />
-                    <label className="bw-check"><input type="checkbox" checked={meta.iwt} onChange={setM('iwt')} /> Also show on the IWT Dialogue site</label>
+                    <label className="bw-check"><input type="checkbox" checked={meta.iwt} onChange={setM('iwt')} /> Publish on the IWT Dialogue site</label>
+                    <p className="bw-hint">{meta.iwt ? 'This post will appear only at iwtdialogue.tiesverse.com/blog, not on tiesverse.com.' : 'This post will appear on tiesverse.com/blog.'}</p>
 
                     <h3>Author</h3>
                     <input className="bw-in" value={meta.author_name} onChange={setM('author_name')} placeholder="Name" />
@@ -314,7 +318,7 @@ export default function BlogWriter({ postId, onBack }) {
 
                     <h3>Address</h3>
                     <input className="bw-in" value={meta.slug} onChange={setM('slug')} disabled={live} />
-                    <p className="bw-hint">{live ? 'Fixed once published.' : `tiesverse.com/blog/${meta.slug || '…'}`}</p>
+                    <p className="bw-hint">{live ? 'Fixed once published.' : `${meta.iwt ? 'iwtdialogue.tiesverse.com' : 'tiesverse.com'}/blog/${meta.slug || '…'}`}</p>
 
                     <h3>Search (optional)</h3>
                     <input className="bw-in" value={meta.seo_title} onChange={setM('seo_title')} placeholder={title || 'Search title'} maxLength={200} />

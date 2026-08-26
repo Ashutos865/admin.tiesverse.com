@@ -7,8 +7,10 @@ own. There is no draft-review step because the people allowed in are the
 reviewers — a post is live the moment its author presses Publish.
 
 Posts reuse the research-report block format and editor, so the reader on the
-website renders both the same way. Posts tagged "iwt" are also served to the
-IWT Dialogue site, which reads the same public feed with ?tag=iwt.
+website renders both the same way. Posts tagged "iwt" belong to the IWT
+Dialogue site ONLY: that site reads the public feed with ?tag=iwt, and
+tiesverse.com reads it with ?exclude=iwt, so a post is published to one site
+or the other, never both.
 """
 from django.core.cache import cache
 from django.http import JsonResponse
@@ -82,9 +84,14 @@ def _admin_row(p):
                 author_member_id=p.author_member_id, blocks_count=len(p.blocks or []))
 
 
+def _list_version():
+    return int(cache.get('public_blog_list:v') or 0)
+
+
 def _bust(post=None):
-    tags = set(['']) | set((post.tags or []) if post else [])
-    cache.delete_many([f'public_blog_list:{t}' for t in tags])
+    # The list is cached per (tag, exclude) pair, so rather than guessing every
+    # key a caller might have used, bump a version that is part of every key.
+    cache.set('public_blog_list:v', _list_version() + 1, None)
     if post:
         cache.delete(f'public_blog_post:{post.slug}')
 
@@ -108,16 +115,21 @@ def _can_edit(tier, member, post):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def public_blog_list(request):
-    """Published posts, newest first. ?tag=iwt narrows to one tag. Cached ~2 min."""
+    """Published posts, newest first. ?tag=iwt narrows to one tag; ?exclude=iwt
+    drops every post carrying that tag (tiesverse.com uses it so IWT posts show
+    only on the IWT site). Cached ~2 min."""
     tag = slugify(str(request.GET.get('tag') or ''))[:40]
-    key = f'public_blog_list:{tag}'
+    exclude = slugify(str(request.GET.get('exclude') or ''))[:40]
+    key = f'public_blog_list:{_list_version()}:{tag}:{exclude}'
     cached = cache.get(key)
     if cached is None:
         try:
             posts = BlogPost.objects.using(DB).filter(status='published').order_by('-published_at')
             # JSONField `contains` is not available on SQLite/libSQL, so the
             # tag filter runs in Python; the table is small.
-            cached = [_summary(p) for p in posts if not tag or tag in (p.tags or [])]
+            cached = [_summary(p) for p in posts
+                      if (not tag or tag in (p.tags or []))
+                      and (not exclude or exclude not in (p.tags or []))]
         except Exception:  # noqa: BLE001
             cached = []
         cache.set(key, cached, LIST_TTL)
