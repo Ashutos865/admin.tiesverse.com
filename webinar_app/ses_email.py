@@ -71,7 +71,28 @@ def send_registration_confirmation(to_email, name, event_title, event_type, even
     """
     Send a confirmation email via AWS SES.
     Silently logs a warning if SES is not configured — never raises.
+
+    A confirmation that carries the Meet link goes out on the joining-link
+    design (webinar_app.joining_email) — the same email the reminders use, so
+    a registrant sees one consistent message three times. The ticket below
+    remains for confirmations without a link (a paid webinar before payment).
     """
+    if meeting_link:
+        try:
+            from .joining_email import send as _send_joining
+            from .views import _find_event_registration
+            ev = _find_event_registration(event_key=event_title)
+            if ev is not None and (ev.meeting_link or '').strip():
+                ok, _subject, err = _send_joining(
+                    ev, to_email, name, 'Your seat is confirmed', None or
+                    ('Thank you for registering. Your seat is confirmed, and here is your joining link. '
+                     'Keep this email handy \u2014 you will use the same link on the day.'),
+                    context='webinar_confirmation', marketing=False, sent_by='registration')
+                if ok:
+                    return True
+                logger.warning('Joining-link confirmation failed for %s (%s); falling back to the ticket', to_email, err)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('Joining-link confirmation unavailable for %s: %s; falling back to the ticket', to_email, exc)
     key_id = getattr(settings, 'AWS_SES_ACCESS_KEY_ID', '') or getattr(settings, 'AWS_ACCESS_KEY_ID', '')
     secret = getattr(settings, 'AWS_SES_SECRET_ACCESS_KEY', '') or getattr(settings, 'AWS_SECRET_ACCESS_KEY', '')
     region = getattr(settings, 'AWS_SES_REGION', 'ap-south-1')

@@ -397,13 +397,9 @@ class Command(BaseCommand):
         base_ctx = {'topic': ev.title, 'event_title': ev.title, 'date': ev.date or '', 'time': ev.time_tz or ''}
         paid = self.paid_registrants()
         # Paid people get the Meet link; everyone else from IWT gets the page.
-        if ev.meeting_link:
-            tpl_meet = self.join_template()
-            self.deliver('reminder (paid, Meet link)', tpl_meet, sorted(paid.items()),
-                         lambda n: {'headline': 'Starting in 30 minutes', 'intro': JOIN_INTRO_REMINDER,
-                                    'join_link': ev.meeting_link}, opts)
-        else:
-            self.stdout.write('reminder: the event has no meeting link; paid registrants skipped')
+        # Confirmed attendees are reminded by `send_webinar_reminders` (24 h and
+        # 1 h before every webinar), so this job no longer mails the paid group.
+        self.stdout.write(f'reminder: {len(paid)} confirmed attendees are covered by send_webinar_reminders; not mailed here')
         tpl_reg = self.register_reminder_template()
         iwt_only = [(p['email'], p['name']) for p in people if p['email'] not in paid]
         self.deliver('reminder (IWT, webinar page)', tpl_reg, iwt_only,
