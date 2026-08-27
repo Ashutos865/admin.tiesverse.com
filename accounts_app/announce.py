@@ -1,8 +1,15 @@
 """Announce ONE published item to the newsletter, on the sender's command.
 
 The automatic digest is off: nothing reaches a subscriber unless somebody in
-the admin presses Broadcast on a particular post or report. That press sends
+the admin presses Broadcast on a particular post or report. That press queues
 this email, about that item alone.
+
+The sending itself is handed to the always-on campaign worker, not done in the
+web request: a list of several thousand takes half an hour to send politely,
+and a browser request is cut off after two minutes. Pressing Broadcast is
+therefore a decision, not a wait — close the tab, sign out, restart the server,
+and the send still finishes. Progress and cancellation live on the campaign
+row, in the admin's Emails screen, like every other bulk send.
 
 The email carries up to two buttons. When the item has its own link (a YouTube
 film, an Instagram post, a product site) that comes first, because it is where
@@ -39,6 +46,8 @@ SEND_GAP_SECONDS = 0.12
 # so it goes out in batches with a pause between them rather than as one burst:
 # the same reach, spread over an hour or two, which is what protects delivery
 # for everything else (webinar joining links included).
+# The worker paces itself against the live SES rate; these remain as the shape
+# of a polite send for anything that sends here directly (the test copy).
 BATCH_SIZE = 200
 BATCH_PAUSE_SECONDS = 90
 
@@ -244,12 +253,36 @@ def announce(request):
     todo = [c for c in people if c.email.lower() not in done]
 
     if request.method == 'GET':
+        # A send already under way is the thing somebody most wants to see, so
+        # the same call that previews an item also reports its progress.
+        from .models import EmailCampaign
+        camp = (EmailCampaign.objects
+                .filter(job_config__event_key=f'{kind}:{ref}')
+                .order_by('-id').first())
+        if camp is None:
+            # Older campaigns, queued before job_config carried the key.
+            camp = (EmailCampaign.objects
+                    .filter(subject__startswith=f'New on Tiesverse: {item["title"]}'[:80])
+                    .order_by('-id').first())
+        progress = None
+        if camp is not None:
+            progress = {
+                'campaign_id': camp.id,
+                'status': camp.status,                     # queued | running | done | error | canceled
+                'total': camp.recipient_count or 0,
+                'sent': camp.sent_count or 0,
+                'failed': camp.failed_count or 0,
+                'skipped': camp.skipped_count or 0,
+                'processed': camp.processed_count or 0,
+                'updated_at': camp.updated_at.isoformat() if camp.updated_at else '',
+            }
         return Response({'item': {k: item[k] for k in ('label', 'title', 'excerpt', 'image',
                                                        'site_url', 'site_cta', 'direct_url', 'direct_cta')},
                          'subscribers': len(people), 'already_sent': len(done), 'to_send': len(todo),
                          'opted_in': len(opted_in_emails()),
                          'batches': (len(todo) + BATCH_SIZE - 1) // BATCH_SIZE,
-                         'batch_size': BATCH_SIZE})
+                         'batch_size': BATCH_SIZE,
+                         'progress': progress})
 
     tpl = template()
     subject = f'New on Tiesverse: {item["title"]}'[:300]
@@ -267,28 +300,48 @@ def announce(request):
 
     if not todo:
         return Response({'sent': 0, 'already_sent': len(done),
-                         'message': ('Every subscriber has already had this one.' if done
-                                     else 'There are no subscribers to send to yet.')})
+                         'message': ('Everybody on the list has already had this one.' if done
+                                     else 'There is nobody to send to yet.')})
 
-    sent = failed = 0
-    for i, contact in enumerate(todo):
-        ok = _send_with_unsubscribe(contact, tpl, subject, render(item, contact.name or 'there'),
-                                    CONTEXT, event_key=f'{kind}:{ref}')
-        sent += 1 if ok else 0
-        failed += 0 if ok else 1
-        time.sleep(SEND_GAP_SECONDS)
-        # Breathe between batches. Every address already mailed is in the log,
-        # so a run cut short here resumes from where it stopped, never resends.
-        if (i + 1) % BATCH_SIZE == 0 and (i + 1) < len(todo):
-            logger.info('Announce %s:%s paused after %d of %d', kind, ref, i + 1, len(todo))
-            time.sleep(BATCH_PAUSE_SECONDS)
+    # The body is the same for everybody, so it is rendered once and the
+    # worker only fills in the name.
+    from config.email_templates import resolve_from
+    from .campaign_jobs import enqueue_campaign
+    from .models import EmailCampaign
+
+    campaign = EmailCampaign.objects.create(
+        name=f'{item["label"]}: {item["title"]}'[:200],
+        template_key=tpl.key, template_name=tpl.name, subject=subject,
+        from_name=getattr(tpl, 'from_name', '') or '', from_email=resolve_from(tpl),
+        body_html=render(item, '{{name}}'),
+        recipient_count=len(todo), status='queued',
+        created_by=(request.user.get_full_name() or request.user.get_username() or '')[:200],
+    )
+    enqueue_campaign(campaign.id, {
+        'recipients': [{'email': c.email, 'name': c.name or 'there'} for c in todo],
+        'defaults': {},
+        'subject_src': subject,
+        'body_src': render(item, '{{name}}'),
+        'source': resolve_from(tpl),
+        'email_field': 'email',
+        'actor': (request.user.get_username() or '')[:200],
+        'tpl_key': tpl.key, 'tpl_name': tpl.name,
+        'certificate': None,
+        'event_key': f'{kind}:{ref}',
+        'event_type': 'newsletter',
+    })
 
     # Remember it, so the digest job can never announce the same thing again.
     NewsletterNotice.objects.update_or_create(
         kind=kind, ref=str(ref), defaults={
             'title': item['title'][:300], 'url': item['direct_url'] or item['site_url'],
             'image': item['image'], 'excerpt': item['excerpt'],
-            'published_at': timezone.now(), 'sent_count': sent})
-    logger.info('Announced %s:%s to %d subscribers (%d failed)', kind, ref, sent, failed)
-    return Response({'sent': sent, 'failed': failed, 'subscribers': len(people),
-                     'already_sent': len(done), 'subject': subject})
+            'published_at': timezone.now(), 'sent_count': len(todo)})
+    logger.info('Queued announce %s:%s for %d recipients (campaign %s)', kind, ref, len(todo), campaign.id)
+    return Response({
+        'queued': True, 'campaign_id': campaign.id, 'total': len(todo),
+        'subscribers': len(people), 'already_sent': len(done), 'subject': subject,
+        'message': (f'Sending to {len(todo)} people in the background. '
+                    'You can close this page: the send continues on the server, '
+                    'and progress is on the Emails screen.'),
+    })

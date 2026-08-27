@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, Send } from 'lucide-react';
 import { announcePreview, announceSend } from '../apiClient';
 
@@ -18,8 +18,29 @@ import { announcePreview, announceSend } from '../apiClient';
 export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = false }) {
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
+  const [progress, setProgress] = useState(null);
+  const timer = useRef(null);
 
   const say = (m) => { setNote(m); window.setTimeout(() => setNote(''), 6000); };
+
+  // While a send is in flight the row shows how far it has got. The worker
+  // does the sending on the server, so this is only a window onto it: closing
+  // the page stops the watching, never the send.
+  const check = useCallback(async () => {
+    const res = await announcePreview({ kind, ref: itemRef });
+    if (res?.error) return null;
+    setProgress(res.progress || null);
+    return res.progress || null;
+  }, [kind, itemRef]);
+
+  useEffect(() => { check(); }, [check]);
+
+  useEffect(() => {
+    const live = progress && (progress.status === 'queued' || progress.status === 'running');
+    window.clearTimeout(timer.current);
+    if (live) timer.current = window.setTimeout(check, 5000);
+    return () => window.clearTimeout(timer.current);
+  }, [progress, check]);
 
   const test = async () => {
     const to = testTo || window.prompt('Send the test copy to which address?', '');
@@ -44,7 +65,8 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     const res = await announceSend({ kind, ref: itemRef });
     setBusy('');
     if (res?.error) return say(res.error);
-    say(`Sent to ${res.sent} subscriber${res.sent === 1 ? '' : 's'}${res.failed ? `, ${res.failed} failed` : ''}.`);
+    say(res.message || `Sending to ${res.total} people in the background.`);
+    check();
   };
 
   const btn = {
@@ -53,6 +75,36 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     border: '1px solid var(--outline-variant)', borderRadius: 8, background: 'var(--surface)',
     color: 'var(--text-main)', font: 'inherit', fontSize: compact ? 11.5 : 12.5, fontWeight: 700,
     cursor: 'pointer', whiteSpace: 'nowrap',
+  };
+
+  const bar = () => {
+    if (!progress || !progress.total) return null;
+    const done = (progress.sent || 0) + (progress.failed || 0) + (progress.skipped || 0);
+    const pct = Math.min(100, Math.round((done / progress.total) * 100));
+    const live = progress.status === 'queued' || progress.status === 'running';
+    const label = progress.status === 'done'
+      ? `Sent to ${(progress.sent || 0).toLocaleString()} of ${progress.total.toLocaleString()}`
+      : progress.status === 'queued'
+        ? `Queued: 0 / ${progress.total.toLocaleString()}`
+        : progress.status === 'running'
+          ? `Sending ${done.toLocaleString()} / ${progress.total.toLocaleString()}`
+          : `${progress.status}: ${done.toLocaleString()} / ${progress.total.toLocaleString()}`;
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+            title={progress.failed ? `${progress.failed} could not be delivered` : ''}>
+        <span style={{ width: 78, height: 6, borderRadius: 4, background: 'var(--outline-variant)', overflow: 'hidden' }}>
+          <span style={{ display: 'block', width: `${pct}%`, height: '100%',
+                         background: live ? 'var(--primary, #fe7a00)' : '#16a34a',
+                         transition: 'width .4s ease' }} />
+        </span>
+        <span style={{ fontSize: 11.5, fontWeight: 700, color: live ? 'var(--primary, #fe7a00)' : 'var(--text-muted)' }}>
+          {label}
+        </span>
+        {progress.failed > 0 && (
+          <span style={{ fontSize: 11, color: '#b91c1c', fontWeight: 700 }}>{progress.failed} failed</span>
+        )}
+      </span>
+    );
   };
 
   return (
@@ -65,6 +117,7 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
               title="Email this item to every newsletter subscriber">
         <Send size={13} /> {busy === 'send' ? 'Sending…' : busy === 'peek' ? 'Checking…' : 'Broadcast'}
       </button>
+      {bar()}
       {note && <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{note}</span>}
     </span>
   );
