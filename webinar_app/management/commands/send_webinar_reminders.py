@@ -1,31 +1,61 @@
-"""Reminders with the joining link, for every upcoming webinar: 24 hours before
-and 1 hour before, to confirmed attendees only.
+"""Reminders with the joining link, for every upcoming webinar and workshop.
 
-Meant for cron every 10 minutes. Each (event, window) is sent once per person
-— the send log is the memory — so a missed or repeated tick never doubles up.
-A window is two hours wide for the day-before reminder and twenty minutes for
-the last-hour one, so a cron gap does not lose the send.
+Two reminders per event, to confirmed attendees only (paid, or a genuine free
+seat), each sent once per person:
+
+  day-before   eligible from 24 h before the start until 2 h before it.
+               Says "Tomorrow at 11:00 AM IST" or "Today at …", whichever is
+               true at the moment it goes out.
+  last-hour    eligible from 60 minutes before the start until 5 minutes before.
+
+The windows are deliberately wide: a missed cron tick, a locked database or a
+Meet link generated late in the day cannot lose a reminder — the next tick
+inside the window sends it, and the send log stops it going twice.
+
+No meeting link means no attendee mail. Instead the organiser is told, once per
+event, as soon as an event is inside its day-before window without a link, so
+it can be generated in time. Runs from cron every 10 minutes.
 
     */10 * * * *  manage.py send_webinar_reminders
     manage.py send_webinar_reminders --dry-run
     manage.py send_webinar_reminders --event 19 --window 1h --test-to you@example.com
 """
+import time as _time
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import OperationalError
 from django.utils import timezone
 
 from webinar_app import joining_email as J
 
+# name: (opens before start, closes before start)
 WINDOWS = {
-    # name: (lead time, width, headline, intro)
-    '24h': (timedelta(hours=24), timedelta(hours=2), 'Tomorrow at {time}', J.INTRO_24H),
-    '1h': (timedelta(hours=1), timedelta(minutes=20), 'Starting in 1 hour', J.INTRO_1H),
+    '24h': (timedelta(hours=24), timedelta(hours=2)),
+    '1h': (timedelta(minutes=60), timedelta(minutes=5)),
 }
+ALERT_CONTEXT = 'reminder_nolink_alert'
+
+
+def alert_recipients():
+    configured = getattr(settings, 'WEBINAR_ALERT_EMAILS', None)
+    if configured:
+        return [e.strip() for e in (configured.split(',') if isinstance(configured, str) else configured) if e.strip()]
+    return ['website.ties@gmail.com', 'hello@tiesverse.com']
+
+
+def headline_for(window, start, now):
+    _date, time_label, _short = J.event_labels_at(start)
+    if window == '24h':
+        same_day = start.astimezone(J.IST).date() == now.astimezone(J.IST).date()
+        return (f'Today at {time_label}' if same_day else f'Tomorrow at {time_label}'), J.INTRO_24H
+    mins = max(5, int((start - now).total_seconds() // 60))
+    return ('Starting in 1 hour' if mins >= 45 else f'Starting in {mins} minutes'), J.INTRO_1H
 
 
 class Command(BaseCommand):
-    help = 'Send 24-hour and 1-hour joining-link reminders for upcoming webinars.'
+    help = 'Send the day-before and last-hour joining-link reminders for upcoming webinars.'
 
     def add_arguments(self, parser):
         parser.add_argument('--dry-run', action='store_true')
@@ -37,9 +67,7 @@ class Command(BaseCommand):
     def handle(self, *args, **opts):
         # Cron jobs share one SQLite file; a busy minute can hand this run a
         # "database is locked" instead of a row. A reminder is worth a few
-        # retries — the window is twenty minutes wide, the lock lasts seconds.
-        from django.db import OperationalError
-        import time as _time
+        # retries — the windows are hours wide, the lock lasts seconds.
         for attempt in range(1, 6):
             try:
                 return self._run(**opts)
@@ -57,33 +85,79 @@ class Command(BaseCommand):
         qs = EventRegistration.objects.using(J.DB).exclude(status='past')
         if opts['event']:
             qs = qs.filter(id=opts['event'])
-        events = [e for e in qs if (e.meeting_link or '').strip()]
+        events = list(qs)
         if not events:
-            self.stdout.write('no upcoming events with a meeting link')
+            self.stdout.write('no upcoming events')
             return
-
-        test_to = opts['test_to'].strip().lower()
         for ev in events:
-            start = J.event_start(ev)
-            if start is None:
-                self.stdout.write(f'{ev.title[:50]}: no readable date/time ({ev.date!r} {ev.time_tz!r}); skipped')
+            try:
+                self.one_event(ev, now, opts)
+            except OperationalError:
+                raise                                 # let the retry wrapper handle a lock
+            except Exception as exc:  # noqa: BLE001 — one broken listing must not stop the rest
+                self.stdout.write(f'{ev.title[:50]}: ERROR {exc}')
+
+    def one_event(self, ev, now, opts):
+        title = ev.title[:50]
+        start = J.event_start(ev)
+        if start is None:
+            self.stdout.write(f'{title}: no readable date/time ({ev.date!r} {ev.time_tz!r}); skipped')
+            return
+        if start < now:
+            return                                    # already begun; flip_past_events will mark it
+        has_link = bool((ev.meeting_link or '').strip())
+        test_to = opts['test_to'].strip().lower()
+
+        for name, (lead, tail) in WINDOWS.items():
+            if opts['window'] and name != opts['window']:
                 continue
-            _date_long, time_label, _short = J.event_labels(ev)
-            for name, (lead, width, headline, intro) in WINDOWS.items():
-                if opts['window'] and name != opts['window']:
+            opens, closes = start - lead, start - tail
+            due = opens <= now < closes
+            headline, intro = headline_for(name, start, now)
+
+            if test_to:
+                if not has_link:
+                    self.stdout.write(f'{title} | {name}: cannot preview — the event has no meeting link')
                     continue
-                opens, closes = start - lead, start - lead + width
-                due = opens <= now < closes
-                headline = headline.format(time=time_label)
-                if test_to:
-                    ok, subject, err = J.send(ev, test_to, 'Ashutosh', headline, intro,
-                                              context=f'reminder_{name}', log=False)
-                    self.stdout.write(f'{ev.title[:50]} | {name}: TEST to {test_to} — '
-                                      f'{"sent" if ok else "FAILED " + str(err)} — {subject}')
-                    continue
-                if not due and not opts['window']:
-                    self.stdout.write(f'{ev.title[:50]} | {name}: not due (window '
-                                      f'{opens.astimezone(J.IST):%d %b %H:%M}–{closes.astimezone(J.IST):%H:%M} IST)')
-                    continue
-                J.send_to_confirmed(ev, headline, intro, context=f'reminder_{name}',
-                                    dry_run=opts['dry_run'], out=self.stdout.write)
+                ok, subject, err = J.send(ev, test_to, 'Ashutosh', headline, intro, context=f'reminder_{name}', log=False)
+                self.stdout.write(f'{title} | {name}: TEST to {test_to} — {"sent" if ok else "FAILED " + str(err)} — {subject}')
+                continue
+
+            if not due and not opts['window']:
+                self.stdout.write(f'{title} | {name}: not due (window '
+                                  f'{opens.astimezone(J.IST):%d %b %H:%M}–{closes.astimezone(J.IST):%d %b %H:%M} IST)')
+                continue
+
+            if not has_link:
+                self.no_link(ev, start, now, opts)
+                self.stdout.write(f'{title} | {name}: due but the event has NO meeting link — attendees not mailed')
+                continue
+
+            J.send_to_confirmed(ev, headline, intro, context=f'reminder_{name}',
+                                dry_run=opts['dry_run'], out=self.stdout.write)
+
+    def no_link(self, ev, start, now, opts):
+        """Tell the organiser once that a reminder is being held for want of a link."""
+        from accounts_app.models import EmailSendLog
+        from config.email_utils import send_email
+        from django.utils.text import slugify
+        key = slugify(ev.title)[:200]
+        if opts['dry_run'] or EmailSendLog.objects.filter(context=ALERT_CONTEXT, event_key=key, status='sent').exists():
+            return
+        when = start.astimezone(J.IST).strftime('%A %d %B, %I:%M %p IST').replace(' 0', ' ')
+        subject = f'No meeting link yet: {ev.title}'
+        body = (f'<p>The webinar <strong>{ev.title}</strong> starts on <strong>{when}</strong> and has no Google Meet link, '
+                f'so attendee reminders are being held.</p>'
+                f'<p>Open the event in the admin, go to the <strong>Meeting</strong> tab and generate the meeting. '
+                f'The day-before and last-hour reminders will then go out automatically on the next check '
+                f'(every 10 minutes), as long as there is still time before the start.</p>'
+                f'<p style="color:#6b7280;font-size:12px">Sent once per event by send_webinar_reminders.</p>')
+        for to in alert_recipients():
+            res = send_email(to, subject, body, enabled=True, detailed=True)
+            ok = bool(res.get('ok')) if isinstance(res, dict) else bool(res)
+            EmailSendLog.objects.create(
+                recipient_email=to, recipient_name='', template_key='reminder_nolink_alert',
+                template_name='Reminder held: no meeting link', subject=subject[:300], context=ALERT_CONTEXT,
+                event_key=key, event_type='webinar', status='sent' if ok else 'failed',
+                error=str((res.get('error') if isinstance(res, dict) else '') or '')[:500], sent_by='webinar_auto')
+        self.stdout.write(f'{ev.title[:50]}: organiser alerted — no meeting link')

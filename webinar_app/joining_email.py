@@ -177,12 +177,17 @@ def event_start(ev):
     return None
 
 
+def event_labels_at(start):
+    """('Wednesday, 27 August 2026', '11:00 AM IST', '27 Aug') for an aware start."""
+    return (start.strftime('%A, %d %B %Y'), start.strftime('%I:%M %p').lstrip('0') + ' IST', start.strftime('%d %b'))
+
+
 def event_labels(ev):
-    """('Wednesday, 27 August 2026', '11:00 AM IST', '27 Aug') — or the raw strings when unparsable."""
+    """As above, from the event; the raw strings when the date/time are unparsable."""
     start = event_start(ev)
     if start is None:
         return (str(ev.date or ''), str(ev.time_tz or ''), str(ev.date or ''))
-    return (start.strftime('%A, %d %B %Y'), start.strftime('%I:%M %p').lstrip('0') + ' IST', start.strftime('%d %b'))
+    return event_labels_at(start)
 
 
 def speakers_html(ev):
