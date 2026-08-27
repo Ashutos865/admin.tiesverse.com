@@ -66,6 +66,12 @@ const adminFetch = async (path, method = 'GET', body = null) => {
     }
 
     // For DELETE or 204 No Content
+    if (res.status === 403) {
+        // Signed in, but not allowed. Say so plainly: the screens that call
+        // this show the message, and "forbidden" sends people to the right
+        // person instead of to a support ticket about missing data.
+        return { error: 'You do not have permission to view this. Ask an admin to give your account access.' };
+    }
     if (res.status === 204) return { success: true };
 
     const text = await res.text();

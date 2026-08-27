@@ -30,13 +30,23 @@ export default function MediaPosts() {
     const [uploading, setUploading] = useState(false);
     const [toast, setToast] = useState('');
     const [tagInput, setTagInput] = useState('');
+    const [loadError, setLoadError] = useState('');
     const fileRef = useRef(null);
     const dragFrom = useRef(null);
 
     const load = useCallback(async () => {
         setLoading(true);
+        setLoadError('');
         const res = await getMediaPosts();
-        setPosts(Array.isArray(res) ? res : (res?.results || []));
+        // A refused request is not an empty shelf. Saying "no posts yet" when
+        // the server actually said no would send somebody hunting for lost
+        // work that was never lost.
+        if (res && !Array.isArray(res) && res.error) {
+            setLoadError(res.error);
+            setPosts([]);
+        } else {
+            setPosts(Array.isArray(res) ? res : (res?.results || []));
+        }
         setLoading(false);
     }, []);
     useEffect(() => { load(); }, [load]);
@@ -216,6 +226,15 @@ export default function MediaPosts() {
             <h2 style={{ fontSize: 16, margin: '0 0 12px' }}>On the site ({posts.length})</h2>
             {loading ? (
                 <p style={{ color: 'var(--text-muted)' }}>Loading…</p>
+            ) : loadError ? (
+                <div style={{ ...card, textAlign: 'center', borderColor: '#fca5a5' }}>
+                    <p style={{ fontWeight: 600, margin: '0 0 4px', color: '#b91c1c' }}>These posts could not be loaded.</p>
+                    <p style={{ color: 'var(--text-muted)', fontSize: 14, margin: '0 0 10px' }}>{loadError}</p>
+                    <p style={{ color: 'var(--text-muted)', fontSize: 13, margin: '0 0 10px' }}>
+                        Nothing has been deleted. If this says you are not allowed, ask an admin for access to the Tiesverse Portal.
+                    </p>
+                    <button type="button" style={btn()} onClick={load}>Try again</button>
+                </div>
             ) : posts.length === 0 ? (
                 <div style={{ ...card, textAlign: 'center' }}>
                     <p style={{ fontWeight: 600, margin: '0 0 4px' }}>No media posts yet.</p>
