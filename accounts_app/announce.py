@@ -34,6 +34,13 @@ DB = 'turso_db'
 TPL_KEY = 'custom_newsletter_announce'
 CONTEXT = 'newsletter_announce'
 SEND_GAP_SECONDS = 0.12
+# A list this size is mostly people who registered for an event rather than
+# asking for a newsletter. Mail servers judge a sender by how a send *arrives*,
+# so it goes out in batches with a pause between them rather than as one burst:
+# the same reach, spread over an hour or two, which is what protects delivery
+# for everything else (webinar joining links included).
+BATCH_SIZE = 200
+BATCH_PAUSE_SECONDS = 90
 
 
 def _url(raw):
@@ -195,9 +202,21 @@ def template():
 
 
 def subscribers():
-    return [e.contact for e in MailContactEvent.objects
-            .filter(event_key=NEWSLETTER_EVENT, contact__status=MailContact.ACTIVE)
-            .select_related('contact')]
+    """Everyone the list may write to.
+
+    There is one list, not two: the master sheet IS the audience. A person who
+    registered for a webinar, applied to the Dialogue or pressed Subscribe free
+    all sit in the same table, and a contact is mailable unless they said
+    otherwise (unsubscribed, bounced, junk).
+    """
+    return list(MailContact.objects.filter(status=MailContact.ACTIVE).order_by('id'))
+
+
+def opted_in_emails():
+    """Addresses that arrived through Subscribe free, for the admin's own view."""
+    return set(MailContactEvent.objects
+               .filter(event_key=NEWSLETTER_EVENT)
+               .values_list('contact__email', flat=True))
 
 
 def already_sent(kind, ref):
@@ -227,7 +246,10 @@ def announce(request):
     if request.method == 'GET':
         return Response({'item': {k: item[k] for k in ('label', 'title', 'excerpt', 'image',
                                                        'site_url', 'site_cta', 'direct_url', 'direct_cta')},
-                         'subscribers': len(people), 'already_sent': len(done), 'to_send': len(todo)})
+                         'subscribers': len(people), 'already_sent': len(done), 'to_send': len(todo),
+                         'opted_in': len(opted_in_emails()),
+                         'batches': (len(todo) + BATCH_SIZE - 1) // BATCH_SIZE,
+                         'batch_size': BATCH_SIZE})
 
     tpl = template()
     subject = f'New on Tiesverse: {item["title"]}'[:300]
@@ -249,12 +271,17 @@ def announce(request):
                                      else 'There are no subscribers to send to yet.')})
 
     sent = failed = 0
-    for contact in todo:
+    for i, contact in enumerate(todo):
         ok = _send_with_unsubscribe(contact, tpl, subject, render(item, contact.name or 'there'),
                                     CONTEXT, event_key=f'{kind}:{ref}')
         sent += 1 if ok else 0
         failed += 0 if ok else 1
         time.sleep(SEND_GAP_SECONDS)
+        # Breathe between batches. Every address already mailed is in the log,
+        # so a run cut short here resumes from where it stopped, never resends.
+        if (i + 1) % BATCH_SIZE == 0 and (i + 1) < len(todo):
+            logger.info('Announce %s:%s paused after %d of %d', kind, ref, i + 1, len(todo))
+            time.sleep(BATCH_PAUSE_SECONDS)
 
     # Remember it, so the digest job can never announce the same thing again.
     NewsletterNotice.objects.update_or_create(

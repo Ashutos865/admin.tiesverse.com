@@ -168,28 +168,72 @@ def subscribe(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def subscribers(request):
-    """Everyone who subscribed on the website, newest first."""
+    """The mailing list: every contact, however they arrived.
+
+    There is one list, not two. Somebody who pressed Subscribe free, somebody
+    who registered for a webinar and somebody imported from a spreadsheet are
+    the same kind of row here, because they are the same kind of person to the
+    mail that goes out. `via` says how each one came in, and `opted_in` marks
+    the ones who asked for the newsletter by name.
+
+    ?q=      search name or email          ?status=active|unsubscribed|bounced|junk
+    ?via=newsletter|webinar|iwt            ?all=1 for the whole list (export)
+    """
     q = str(request.GET.get('q') or '').strip().lower()
-    qs = (MailContactEvent.objects.filter(event_key=NEWSLETTER_EVENT)
-          .select_related('contact').order_by('-registered_at', '-id'))
+    status = str(request.GET.get('status') or '').strip().lower()
+    via = str(request.GET.get('via') or '').strip().lower()
+
+    qs = MailContact.objects.all().order_by('-created_at', '-id')
+    if status and status != 'all':
+        qs = qs.filter(status=status)
     if q:
         from django.db.models import Q
-        qs = qs.filter(Q(contact__email__icontains=q) | Q(contact__name__icontains=q))
-    total = MailContactEvent.objects.filter(event_key=NEWSLETTER_EVENT).count()
-    active = MailContactEvent.objects.filter(event_key=NEWSLETTER_EVENT, contact__status=MailContact.ACTIVE).count()
+        qs = qs.filter(Q(email__icontains=q) | Q(name__icontains=q))
+    if via == 'newsletter':
+        qs = qs.filter(events__event_key=NEWSLETTER_EVENT)
+    elif via == 'iwt':
+        qs = qs.filter(events__event_key__startswith='iwt-')
+    elif via == 'webinar':
+        qs = qs.exclude(events__event_key=NEWSLETTER_EVENT).filter(events__isnull=False)
+    qs = qs.distinct()
+
+    total = MailContact.objects.count()
+    active = MailContact.objects.filter(status=MailContact.ACTIVE).count()
+    opted = MailContactEvent.objects.filter(event_key=NEWSLETTER_EVENT).count()
     count = qs.count()
+
     if str(request.GET.get('all') or '') in ('1', 'true'):
         page, per_page = 1, max(count, 1)
     else:
         per_page = min(max(int(request.GET.get('per_page') or 100), 1), 500)
         page = max(int(request.GET.get('page') or 1), 1)
     start = (page - 1) * per_page
-    rows = [{
-        'email': e.contact.email, 'name': e.contact.name or '',
-        'status': e.contact.status, 'status_reason': e.contact.status_reason or '',
-        'subscribed_at': e.registered_at.isoformat() if e.registered_at else '',
-        'last_mailed_at': e.contact.last_mailed_at.isoformat() if e.contact.last_mailed_at else '',
-        'source': e.contact.referrer or e.contact.utm_source or '',
-    } for e in qs[start:start + per_page]]
+    rows_qs = qs[start:start + per_page].prefetch_related('events')
+
+    rows = []
+    for c in rows_qs:
+        events = list(c.events.all())
+        newsletter = next((e for e in events if e.event_key == NEWSLETTER_EVENT), None)
+        # How they came in, in the words somebody would use out loud.
+        if newsletter:
+            via_label = 'Subscribed on the website'
+        elif any(e.event_key.startswith('iwt-') for e in events):
+            via_label = 'IWT Dialogue'
+        elif events:
+            via_label = events[0].event_title or 'Webinar'
+        else:
+            via_label = 'Imported'
+        joined = newsletter.registered_at if newsletter else c.created_at
+        rows.append({
+            'email': c.email, 'name': c.name or '',
+            'status': c.status, 'status_reason': c.status_reason or '',
+            'opted_in': bool(newsletter),
+            'via': via_label,
+            'events': len(events),
+            'subscribed_at': joined.isoformat() if joined else '',
+            'last_mailed_at': c.last_mailed_at.isoformat() if c.last_mailed_at else '',
+            'source': c.referrer or c.utm_source or '',
+        })
     return Response({'rows': rows, 'count': count, 'total': total, 'active': active,
-                     'page': page, 'pages': max(1, -(-count // per_page))})
+                     'opted_in': opted, 'page': page,
+                     'pages': max(1, -(-count // per_page))})

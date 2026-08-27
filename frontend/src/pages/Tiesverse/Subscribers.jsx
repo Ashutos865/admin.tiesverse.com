@@ -3,12 +3,13 @@ import { Download, RefreshCw, Search, Users } from 'lucide-react';
 import { getSubscribers } from '../../apiClient';
 
 /**
- * Who pressed "Subscribe free" on the website.
+ * The mailing list: every contact, however they arrived.
  *
- * Each subscriber is a master-sheet contact tagged `newsletter`, so they are
- * also on the Master Sheet and in every broadcast audience; this page is the
- * plain list — who, when, whether they can still be mailed — with an export.
- * New articles and blog posts reach them automatically (notify_subscribers).
+ * There is one list, not two. Somebody who pressed Subscribe free, somebody
+ * who registered for a webinar and somebody imported from a spreadsheet sit in
+ * the same table, because they are the same kind of person to the mail that
+ * goes out. "Came in through" says how each arrived, and a broadcast reaches
+ * everyone here who can still be mailed.
  */
 const card = { background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', borderRadius: 12, padding: 18, marginBottom: 16 };
 const input = { height: 36, padding: '0 10px', border: '1px solid var(--outline-variant)', borderRadius: 8, background: 'var(--surface)', color: 'var(--text-main)', font: 'inherit', fontSize: 13 };
@@ -28,29 +29,45 @@ const pill = (status) => ({
 
 export default function Subscribers() {
   const [rows, setRows] = useState([]);
-  const [meta, setMeta] = useState({ total: 0, active: 0, count: 0, pages: 1 });
+  const [meta, setMeta] = useState({ total: 0, active: 0, opted_in: 0, count: 0, pages: 1 });
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('all');
+  const [via, setVia] = useState('all');
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
-    const res = await getSubscribers({ q: query, page, per_page: 100 });
+    const res = await getSubscribers({
+      q: query, page, per_page: 100,
+      ...(status !== 'all' ? { status } : {}),
+      ...(via !== 'all' ? { via } : {}),
+    });
     if (res?.error) { setError(res.error); setRows([]); }
-    else { setRows(res?.rows || []); setMeta({ total: res?.total || 0, active: res?.active || 0, count: res?.count || 0, pages: res?.pages || 1 }); }
+    else {
+      setRows(res?.rows || []);
+      setMeta({ total: res?.total || 0, active: res?.active || 0, opted_in: res?.opted_in || 0,
+                count: res?.count || 0, pages: res?.pages || 1 });
+    }
     setLoading(false);
-  }, [query, page]);
+  }, [query, page, status, via]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { const t = setTimeout(() => { setQuery(q.trim()); setPage(1); }, 250); return () => clearTimeout(t); }, [q]);
+  useEffect(() => { setPage(1); }, [status, via]);
 
   const exportCsv = async () => {
-    const res = await getSubscribers({ q: query, all: 1 });
+    const res = await getSubscribers({
+      q: query, all: 1,
+      ...(status !== 'all' ? { status } : {}),
+      ...(via !== 'all' ? { via } : {}),
+    });
     const all = res?.rows || [];
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const csv = ['Name,Email,Status,Subscribed on,Last mailed,Source']
-      .concat(all.map((r) => [r.name, r.email, r.status, r.subscribed_at, r.last_mailed_at, r.source].map(esc).join(',')))
+    const csv = ['Name,Email,Status,Came in through,Asked for the newsletter,Joined,Last mailed,Source']
+      .concat(all.map((r) => [r.name, r.email, r.status, r.via, r.opted_in ? 'yes' : 'no',
+                              r.subscribed_at, r.last_mailed_at, r.source].map(esc).join(',')))
       .join('\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = `subscribers-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
@@ -63,7 +80,7 @@ export default function Subscribers() {
         <div>
           <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 8 }}><Users size={20} /> Subscribers</h1>
           <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-muted)' }}>
-            People who pressed “Subscribe free” on tiesverse.com. They are on the Master Sheet too, and every new article or blog post is emailed to them automatically.
+            One list. Everybody here can be reached when you broadcast a post or report: people who pressed “Subscribe free”, webinar and Dialogue registrants, and imported contacts alike. This is the same master sheet the webinar tools use.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -73,7 +90,8 @@ export default function Subscribers() {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 16 }}>
-        {[['Subscribers', meta.total], ['Can be mailed', meta.active], ['Unsubscribed / bounced', meta.total - meta.active]].map(([l, v]) => (
+        {[['On the list', meta.total], ['Can be mailed', meta.active],
+          ['Asked for the newsletter', meta.opted_in], ['Unsubscribed or bounced', meta.total - meta.active]].map(([l, v]) => (
           <div key={l} style={{ ...card, marginBottom: 0 }}>
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em' }}>{l}</div>
             <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--text-main)', marginTop: 4 }}>{v}</div>
@@ -87,22 +105,48 @@ export default function Subscribers() {
             <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--text-muted)' }} />
             <input style={{ ...input, width: '100%', paddingLeft: 30 }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or email" />
           </div>
+          <select style={input} value={via} onChange={(e) => setVia(e.target.value)} aria-label="How they arrived">
+            <option value="all">Everyone</option>
+            <option value="newsletter">Subscribed on the website</option>
+            <option value="webinar">Webinar registrants</option>
+            <option value="iwt">IWT Dialogue</option>
+          </select>
+          <select style={input} value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
+            <option value="all">Any status</option>
+            <option value="active">Can be mailed</option>
+            <option value="unsubscribed">Unsubscribed</option>
+            <option value="bounced">Bounced</option>
+            <option value="junk">Junk</option>
+          </select>
           <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{loading ? 'Loading…' : `${meta.count} shown`}</span>
         </div>
         {error && <p style={{ color: '#b91c1c', fontSize: 13 }}>{error}</p>}
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead><tr><th style={th}>Name</th><th style={th}>Email</th><th style={th}>Subscribed</th><th style={th}>Status</th><th style={th}>Last mailed</th><th style={th}>Came from</th></tr></thead>
+            <thead><tr><th style={th}>Name</th><th style={th}>Email</th><th style={th}>Came in through</th><th style={th}>Joined</th><th style={th}>Status</th><th style={th}>Last mailed</th></tr></thead>
             <tbody>
-              {!loading && rows.length === 0 && <tr><td style={td} colSpan={6}>{meta.total ? 'No subscribers match that search.' : 'Nobody has subscribed yet. The form is the “Subscribe free” button on tiesverse.com.'}</td></tr>}
+              {!loading && rows.length === 0 && (
+                <tr><td style={td} colSpan={6}>
+                  {meta.total ? 'Nobody matches that search.'
+                              : 'The list is empty. It fills from the Subscribe free button and from event registrations.'}
+                </td></tr>
+              )}
               {rows.map((r) => (
                 <tr key={r.email}>
                   <td style={{ ...td, fontWeight: 700, color: 'var(--text-main)' }}>{r.name || '—'}</td>
                   <td style={td}><a href={`mailto:${r.email}`} style={{ color: 'var(--text-main)' }}>{r.email}</a></td>
+                  <td style={td}>
+                    {r.via}
+                    {r.opted_in && (
+                      <span style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, color: '#166534',
+                                     background: '#dcfce7', padding: '2px 7px', borderRadius: 20 }}>
+                        OPTED IN
+                      </span>
+                    )}
+                  </td>
                   <td style={td}>{when(r.subscribed_at)}</td>
                   <td style={td}><span style={pill(r.status)} title={r.status_reason}>{r.status}</span></td>
                   <td style={td}>{when(r.last_mailed_at)}</td>
-                  <td style={{ ...td, color: 'var(--text-muted)' }}>{r.source || '—'}</td>
                 </tr>
               ))}
             </tbody>
