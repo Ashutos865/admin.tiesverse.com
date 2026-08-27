@@ -59,21 +59,33 @@ def digest_template():
 
 
 def render_digest(name, items):
+    """One card per new piece: picture, kind, title, a line of why, and a
+    button. Nothing else. The button is the point of the email, so it is a
+    real bordered block rather than a link buried in a sentence."""
     cards = []
     for it in items:
-        img = (f'<img src="{_html.escape(it["image"])}" alt="" width="464" style="display:block;width:100%;height:auto;'
-               f'border-radius:12px;margin:0 0 12px 0;">' if it.get('image') else '')
-        kind = 'Blog post' if it['kind'] == 'blog' else 'Article'
+        img = (f'<a href="{_html.escape(it["url"])}" style="text-decoration:none;">'
+               f'<img src="{_html.escape(it["image"])}" alt="" width="452" '
+               f'style="display:block;width:100%;height:auto;border-radius:10px;margin:0 0 14px 0;"></a>'
+               ) if it.get('image') else ''
         cards.append(
-            f'<div style="border:1px solid #f4f4f5;border-radius:14px;padding:16px;margin:0 0 14px 0;">{img}'
-            f'<p style="color:#ea580c;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;margin:0 0 8px 0;">{kind}</p>'
-            f'<h2 style="color:#09090b;font-size:18px;font-weight:700;line-height:1.35;margin:0 0 8px 0;">'
-            f'<a href="{_html.escape(it["url"])}" style="color:#09090b;text-decoration:none;">{_html.escape(it["title"])}</a></h2>'
-            + (f'<p style="color:#52525b;font-size:14px;line-height:1.6;margin:0 0 12px 0;">{_html.escape(it["excerpt"])}</p>' if it.get('excerpt') else '')
-            + f'<a href="{_html.escape(it["url"])}" style="display:inline-block;padding:10px 18px;font-size:13px;font-weight:600;'
-              f'color:#ffffff;background:#09090b;text-decoration:none;border-radius:9px;">Read now</a></div>')
-    lead = ('Something new has just been published on Tiesverse.' if len(items) == 1
-            else f'{len(items)} new pieces have just been published on Tiesverse.')
+            f'<div style="padding:0 0 26px 0;">{img}'
+            f'<p style="color:#ea580c;font-size:11px;font-weight:700;letter-spacing:1.1px;'
+            f'text-transform:uppercase;margin:0 0 8px 0;">{_html.escape(it["kind_label"])}</p>'
+            f'<h2 style="color:#09090b;font-size:19px;font-weight:700;line-height:1.35;margin:0 0 10px 0;">'
+            f'{_html.escape(it["title"])}</h2>'
+            + (f'<p style="color:#52525b;font-size:14px;line-height:1.65;margin:0 0 14px 0;">'
+               f'{_html.escape(it["excerpt"])}</p>' if it.get('excerpt') else '')
+            + f'<table role="presentation" border="0" cellpadding="0" cellspacing="0"><tr>'
+              f'<td style="border-radius:9px;background:#09090b;">'
+              f'<a href="{_html.escape(it["url"])}" target="_blank" style="display:inline-block;'
+              f'padding:11px 22px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;'
+              f'border-radius:9px;">{_html.escape(it["cta"])}</a></td></tr></table>'
+              f'</div>')
+    divider = '<hr style="border:none;border-top:1px solid #f4f4f5;margin:0 0 24px 0;">'
+    body = divider.join(cards)
+    lead = ('Something new is up on Tiesverse.' if len(items) == 1
+            else f'{len(items)} new pieces are up on Tiesverse.')
     return f'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>New on Tiesverse</title></head>
 <body style="margin:0;padding:30px 15px;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
@@ -81,11 +93,12 @@ def render_digest(name, items):
     <div style="text-align:center;margin-bottom:24px;">
       <span style="font-size:24px;font-weight:800;color:#ffffff;letter-spacing:-0.5px;">.ties</span><span style="font-size:24px;font-weight:800;color:#ea580c;letter-spacing:-0.5px;">verse</span>
     </div>
-    <div style="background-color:#ffffff;border-radius:20px;padding:28px 24px;box-sizing:border-box;">
-      <p style="color:#ea580c;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;margin:0 0 12px 0;">New on Tiesverse</p>
-      <p style="color:#3f3f46;font-size:14px;line-height:1.6;margin:0 0 18px 0;">Hi {_html.escape(name or 'there')}, {lead}</p>
-      {''.join(cards)}
-      <hr style="border:none;border-top:1px solid #f4f4f5;margin:20px 0 14px 0;">
+    <div style="background-color:#ffffff;border-radius:20px;padding:30px 26px;box-sizing:border-box;">
+      <p style="color:#3f3f46;font-size:15px;line-height:1.6;margin:0 0 24px 0;">
+        Hi {_html.escape(name or 'there')}, {lead}
+      </p>
+      {body}
+      <hr style="border:none;border-top:1px solid #f4f4f5;margin:0 0 16px 0;">
       <p style="margin:0;font-size:13px;color:#71717a;">Warm regards,</p>
       <p style="margin:3px 0 0 0;font-size:14px;font-weight:700;color:#18181b;">Tiesverse Team</p>
     </div>
@@ -106,17 +119,70 @@ class Command(BaseCommand):
 
     # ── sources ──────────────────────────────────────────────────────────
     def candidates(self):
+        """Everything published recently, from every source the website shows.
+
+        Each entry carries the words the email needs: what kind of thing it is,
+        where it lives, and what its button should say. A piece with nowhere to
+        send the reader is skipped: a card with a dead button is worse than no
+        card.
+        """
         since = timezone.now() - timedelta(days=LOOKBACK_DAYS)
         out = []
+
+        # Blog posts written in the admin (IWT-only posts belong to that site).
         try:
             from tiesverse_app.models import BlogPost
             for p in BlogPost.objects.using('turso_db').filter(status='published').order_by('-published_at')[:30]:
                 if IWT_TAG in (p.tags or []) or not p.published_at or p.published_at < since:
                     continue
-                out.append({'kind': 'blog', 'ref': p.slug, 'title': p.title, 'url': f'{SITE}/blog/{p.slug}',
-                            'image': p.cover_url or '', 'excerpt': p.dek or '', 'published_at': p.published_at})
+                out.append({'kind': 'blog', 'ref': p.slug, 'kind_label': 'New blog post',
+                            'title': p.title, 'url': f'{SITE}/blog/{p.slug}', 'image': p.cover_url or '',
+                            'excerpt': p.dek or '', 'cta': 'Read full post', 'published_at': p.published_at})
         except Exception as exc:  # noqa: BLE001
             self.stdout.write(f'blog source unavailable: {exc}')
+
+        # Research reports and timelines (tiesverse.com/research).
+        try:
+            from tiesverse_app.models import ResearchReport
+            for r in ResearchReport.objects.using('turso_db').filter(is_active=True).order_by('-created_at')[:20]:
+                if not r.created_at or r.created_at < since:
+                    continue
+                out.append({'kind': 'research', 'ref': r.slug, 'kind_label': f'New {(r.kind or "report").lower()}',
+                            'title': r.title, 'url': f'{SITE}/research/{r.slug}', 'image': r.cover_url or '',
+                            'excerpt': r.dek or '', 'cta': 'Read the full report', 'published_at': r.created_at})
+        except Exception as exc:  # noqa: BLE001
+            self.stdout.write(f'research source unavailable: {exc}')
+
+        # Media showcase (tiesverse.com/media). A post may carry its own link
+        # (a reel, a film); otherwise the media page is where it lives.
+        try:
+            from tiesverse_app.models import MediaPost
+            for m in MediaPost.objects.using('turso_db').filter(is_active=True).order_by('-created_at')[:20]:
+                if not m.created_at or m.created_at < since:
+                    continue
+                images = m.images if isinstance(m.images, list) else []
+                out.append({'kind': 'media', 'ref': str(m.id), 'kind_label': 'New from the newsroom',
+                            'title': m.title, 'url': (m.link or f'{SITE}/media'),
+                            'image': (images[0] if images else ''),
+                            'excerpt': ', '.join(m.tags or []) if isinstance(m.tags, list) else '',
+                            'cta': 'See the full work', 'published_at': m.created_at})
+        except Exception as exc:  # noqa: BLE001
+            self.stdout.write(f'media source unavailable: {exc}')
+
+        # Technology products (tiesverse.com/technology).
+        try:
+            from tiesverse_app.models import TechProduct
+            for t in TechProduct.objects.using('turso_db').filter(is_active=True).order_by('-created_at')[:20]:
+                if not t.created_at or t.created_at < since:
+                    continue
+                out.append({'kind': 'tech', 'ref': str(t.id), 'kind_label': 'New from the tech team',
+                            'title': t.name, 'url': (t.cta_url or f'{SITE}/technology'),
+                            'image': t.image_url or '', 'excerpt': t.description or '',
+                            'cta': (t.cta_label or 'Take a look'), 'published_at': t.created_at})
+        except Exception as exc:  # noqa: BLE001
+            self.stdout.write(f'tech source unavailable: {exc}')
+
+        # Articles on the WordPress newsroom.
         base = (getattr(settings, 'WORDPRESS_URL', '') or '').rstrip('/')
         if base:
             try:
@@ -129,11 +195,13 @@ class Command(BaseCommand):
                     when = parse_datetime(str(raw.get('date_gmt') or '') + '+00:00') if raw.get('date_gmt') else None
                     if not when or when < since:
                         continue
-                    out.append({'kind': 'article', 'ref': str(a['id']), 'title': _strip(a['title'], 300),
-                                'url': a['link'], 'image': a.get('image') or '', 'excerpt': _strip(a['excerpt']),
-                                'published_at': when})
+                    out.append({'kind': 'article', 'ref': str(a['id']), 'kind_label': 'New article',
+                                'title': _strip(a['title'], 300), 'url': a['link'], 'image': a.get('image') or '',
+                                'excerpt': _strip(a['excerpt']), 'cta': 'Read full article', 'published_at': when})
             except Exception as exc:  # noqa: BLE001
                 self.stdout.write(f'article source unavailable: {exc}')
+
+        out = [c for c in out if c.get('url') and c.get('title')]
         out.sort(key=lambda x: x['published_at'], reverse=True)
         return out
 
@@ -191,7 +259,8 @@ class Command(BaseCommand):
                 'published_at': c['published_at'], 'sent_count': 0})
             notices.append(n)
         batch_key = 'nl-' + '-'.join(str(n.id) for n in notices)
-        subject = f'New on Tiesverse: {items[0]["title"]}' if len(items) == 1 else f'New on Tiesverse: {len(items)} new pieces'
+        subject = (f'New on Tiesverse: {items[0]["title"]}' if len(items) == 1
+                   else f'New on Tiesverse: {len(items)} new pieces')
         people = self.subscribers()
         done = {e.lower() for e in EmailSendLog.objects.filter(context='newsletter', event_key=batch_key, status='sent')
                 .values_list('recipient_email', flat=True)}
