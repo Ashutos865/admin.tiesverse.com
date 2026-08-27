@@ -35,6 +35,22 @@ class Command(BaseCommand):
         parser.add_argument('--test-to', default='', help='Preview one address only; nothing logged')
 
     def handle(self, *args, **opts):
+        # Cron jobs share one SQLite file; a busy minute can hand this run a
+        # "database is locked" instead of a row. A reminder is worth a few
+        # retries — the window is twenty minutes wide, the lock lasts seconds.
+        from django.db import OperationalError
+        import time as _time
+        for attempt in range(1, 6):
+            try:
+                return self._run(**opts)
+            except OperationalError as exc:
+                if 'locked' not in str(exc).lower() or attempt == 5:
+                    raise
+                self.stdout.write(f'database locked; retry {attempt}/5 in 10s')
+                _time.sleep(10)
+        return None
+
+    def _run(self, **opts):
         from tiesverse_app.models import EventRegistration
         now = timezone.now()
         self.stdout.write(f'--- {now.astimezone(J.IST).strftime("%d %b %Y %H:%M IST")} ---')
