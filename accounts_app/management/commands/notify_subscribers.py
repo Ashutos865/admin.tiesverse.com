@@ -1,6 +1,13 @@
-"""Tell newsletter subscribers about every new article and blog post.
+"""Keep a record of what the website has published, for the newsletter.
 
-Runs from cron every 15 minutes. It looks at what the website publishes —
+SENDING IS OFF. Subscribers are emailed only when somebody in the admin
+presses Broadcast on a particular post, report or media piece (see
+accounts_app/announce.py). This job still runs so that everything published
+is recorded in NewsletterNotice; without that record a later Broadcast could
+not tell a new piece from an old one. Pass --send to restore the old
+behaviour of mailing a digest automatically.
+
+Originally: ran from cron every 15 minutes. It looks at what the website publishes —
 blog posts written in the admin (tiesverse.com/blog) and articles on the
 WordPress site (the newsroom) — and mails each subscriber once per new piece.
 Several pieces published between two ticks go out as one email, not several.
@@ -114,6 +121,8 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--dry-run', action='store_true')
+        parser.add_argument('--send', action='store_true',
+                            help='Actually mail the digest. Off by default: announcing is a decision, not a timer.')
         parser.add_argument('--seed', action='store_true', help='Record everything already published without mailing')
         parser.add_argument('--test-to', default='', help='Send a preview of the latest pieces to this address only (not logged)')
 
@@ -251,6 +260,16 @@ class Command(BaseCommand):
             return
 
         items = new[:MAX_ITEMS]
+        if not opts['send']:
+            # Record them so a later Broadcast knows they are not new, and stop.
+            for c in items:
+                NewsletterNotice.objects.get_or_create(kind=c['kind'], ref=c['ref'], defaults={
+                    'title': c['title'][:300], 'url': c['url'], 'image': c['image'],
+                    'excerpt': c['excerpt'], 'published_at': c['published_at'], 'sent_count': 0})
+            self.stdout.write(f'recorded {len(items)} new piece(s); sending is off '
+                              '(use the admin Broadcast button, or --send for a digest)')
+            return
+
         # Claim the pieces first so a crash mid-send cannot announce them again.
         notices = []
         for c in items:

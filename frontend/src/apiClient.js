@@ -385,6 +385,13 @@ export const getWebinarRegistrationsFull = (event_key = '', event_pk = '') =>
     .catch(() => []);
 
 // WEBINAR — Master sheet: the same registrations grouped one row per person.
+// Announce one published item to newsletter subscribers; see accounts_app/announce.py.
+export const announcePreview = (params) => {
+  const qs = new URLSearchParams(params).toString();
+  return adminFetch(`/api/mail/announce/?${qs}`);
+};
+export const announceSend = (body) => adminFetch('/api/mail/announce/', 'POST', body);
+
 // Newsletter subscribers (website "Subscribe free"); see accounts_app/newsletter.py.
 export const getSubscribers = (params = {}) => {
   const qs = new URLSearchParams(

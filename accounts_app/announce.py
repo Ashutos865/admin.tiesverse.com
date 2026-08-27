@@ -1,0 +1,267 @@
+"""Announce ONE published item to the newsletter, on the sender's command.
+
+The automatic digest is off: nothing reaches a subscriber unless somebody in
+the admin presses Broadcast on a particular post or report. That press sends
+this email, about that item alone.
+
+The email carries up to two buttons. When the item has its own link (a YouTube
+film, an Instagram post, a product site) that comes first, because it is where
+the work actually lives; the Tiesverse page follows. An item without its own
+link gets one button.
+
+  POST /api/mail/announce/   {kind, ref, test_to?}
+       kind: blog | research | media | tech | article
+       ref:  slug (blog, research) or id (media, tech, article)
+       test_to: send one copy there and log nothing
+  GET  /api/mail/announce/?kind=&ref=     what would be sent, and to how many
+"""
+import html as _html
+import logging
+import time
+
+from django.utils import timezone
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from .models import EmailSendLog, EmailTemplate, MailContact, MailContactEvent, NewsletterNotice
+from .newsletter import NEWSLETTER_EVENT, _send_with_unsubscribe
+
+logger = logging.getLogger(__name__)
+
+SITE = 'https://www.tiesverse.com'
+DB = 'turso_db'
+TPL_KEY = 'custom_newsletter_announce'
+CONTEXT = 'newsletter_announce'
+SEND_GAP_SECONDS = 0.12
+
+
+def _url(raw):
+    """An address typed without a scheme (vyomalabs.ai) is not a link an email
+    client can open: it resolves against the message itself and the button
+    dies. Anything that is not obviously a path gets https://."""
+    u = str(raw or '').strip()
+    if not u:
+        return ''
+    if u.startswith(('http://', 'https://', 'mailto:')):
+        return u
+    if u.startswith('/'):
+        return SITE + u
+    return 'https://' + u.lstrip('/')
+
+
+# ── what to say about each kind of thing ─────────────────────────────────────
+def _blog(ref):
+    from tiesverse_app.models import BlogPost
+    p = BlogPost.objects.using(DB).filter(slug=ref, status='published').first()
+    if not p:
+        return None
+    return {'label': 'New blog post', 'title': p.title, 'excerpt': p.dek or '',
+            'image': p.cover_url or '', 'site_url': _url(f'{SITE}/blog/{p.slug}'),
+            'site_cta': 'Read full post', 'direct_url': '', 'direct_cta': ''}
+
+
+def _research(ref):
+    from tiesverse_app.models import ResearchReport
+    r = ResearchReport.objects.using(DB).filter(slug=ref, is_active=True).first()
+    if not r:
+        return None
+    kind = (r.kind or 'report').strip().lower()
+    return {'label': f'New {kind}', 'title': r.title, 'excerpt': r.dek or '',
+            'image': r.cover_url or '', 'site_url': _url(f'{SITE}/research/{r.slug}'),
+            'site_cta': f'Read the full {kind}',
+            'direct_url': _url(r.source_url), 'direct_cta': 'Open the source'}
+
+
+def _media(ref):
+    from tiesverse_app.models import MediaPost
+    m = MediaPost.objects.using(DB).filter(pk=ref, is_active=True).first()
+    if not m:
+        return None
+    images = m.images if isinstance(m.images, list) else []
+    tags = m.tags if isinstance(m.tags, list) else []
+    direct = _url(m.link)
+    host = direct.split('/')[2].replace('www.', '') if direct.count('/') > 2 else ''
+    cta = 'Watch on YouTube' if 'youtu' in host else ('View on Instagram' if 'instagram' in host
+                                                      else (f'View on {host}' if host else ''))
+    return {'label': 'New from the newsroom', 'title': m.title,
+            'excerpt': ', '.join(t.title() for t in tags), 'image': (images[0] if images else ''),
+            'site_url': f'{SITE}/media', 'site_cta': 'See it on Tiesverse',
+            'direct_url': direct, 'direct_cta': cta}
+
+
+def _tech(ref):
+    from tiesverse_app.models import TechProduct
+    t = TechProduct.objects.using(DB).filter(pk=ref, is_active=True).first()
+    if not t:
+        return None
+    return {'label': 'New from the tech team', 'title': t.name, 'excerpt': t.description or '',
+            'image': t.image_url or '', 'site_url': f'{SITE}/technology',
+            'site_cta': 'See it on Tiesverse',
+            'direct_url': _url(t.cta_url), 'direct_cta': (t.cta_label or 'Take a look')}
+
+
+def _article(ref):
+    import requests
+    from django.conf import settings
+    from config.newsroom import _simplify
+    base = (getattr(settings, 'WORDPRESS_URL', '') or '').rstrip('/')
+    if not base:
+        return None
+    try:
+        r = requests.get(f'{base}/wp-json/wp/v2/posts/{ref}', params={'_embed': 1}, timeout=20)
+        if not r.ok:
+            return None
+        a = _simplify(r.json())
+    except Exception:  # noqa: BLE001
+        return None
+    import re
+    strip = lambda h, n=220: (lambda t: (t[:n].rsplit(' ', 1)[0] + '...') if len(t) > n else t)(
+        re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', _html.unescape(str(h or '')))).strip())
+    return {'label': 'New article', 'title': strip(a['title'], 300), 'excerpt': strip(a['excerpt']),
+            'image': a.get('image') or '', 'site_url': _url(a['link']), 'site_cta': 'Read full article',
+            'direct_url': '', 'direct_cta': ''}
+
+
+LOADERS = {'blog': _blog, 'research': _research, 'media': _media, 'tech': _tech, 'article': _article}
+
+
+def load_item(kind, ref):
+    fn = LOADERS.get(str(kind or '').strip().lower())
+    return fn(str(ref).strip()) if fn else None
+
+
+# ── the email ────────────────────────────────────────────────────────────────
+def _button(url, text, primary=True):
+    bg = '#09090b' if primary else '#ffffff'
+    fg = '#ffffff' if primary else '#09090b'
+    border = '' if primary else 'border:1px solid #d4d4d8;'
+    return (f'<td style="border-radius:9px;background:{bg};{border}">'
+            f'<a href="{_html.escape(url)}" target="_blank" style="display:inline-block;padding:11px 22px;'
+            f'font-size:14px;font-weight:700;color:{fg};text-decoration:none;border-radius:9px;">'
+            f'{_html.escape(text)}</a></td>')
+
+
+def render(item, name):
+    """One item, one picture, one line of context, and the buttons."""
+    buttons = []
+    if item.get('direct_url') and item.get('direct_cta'):
+        buttons.append(_button(item['direct_url'], item['direct_cta'], primary=True))
+        buttons.append('<td style="width:10px;"></td>')
+        buttons.append(_button(item['site_url'], item['site_cta'], primary=False))
+    else:
+        buttons.append(_button(item['site_url'], item['site_cta'], primary=True))
+    img = (f'<a href="{_html.escape(item["direct_url"] or item["site_url"])}" style="text-decoration:none;">'
+           f'<img src="{_html.escape(item["image"])}" alt="" width="452" style="display:block;width:100%;'
+           f'height:auto;border-radius:10px;margin:0 0 16px 0;"></a>') if item.get('image') else ''
+    excerpt = (f'<p style="color:#52525b;font-size:14px;line-height:1.65;margin:0 0 18px 0;">'
+               f'{_html.escape(item["excerpt"])}</p>') if item.get('excerpt') else ''
+    return f'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>New on Tiesverse</title></head>
+<body style="margin:0;padding:30px 15px;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <div style="max-width:520px;margin:0 auto;background-color:#0d0f12;border-radius:28px;padding:32px 20px 24px 20px;box-sizing:border-box;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <span style="font-size:24px;font-weight:800;color:#ffffff;letter-spacing:-0.5px;">.ties</span><span style="font-size:24px;font-weight:800;color:#ea580c;letter-spacing:-0.5px;">verse</span>
+    </div>
+    <div style="background-color:#ffffff;border-radius:20px;padding:30px 26px;box-sizing:border-box;">
+      <p style="color:#3f3f46;font-size:15px;line-height:1.6;margin:0 0 22px 0;">Hi {_html.escape(name or 'there')},</p>
+      {img}
+      <p style="color:#ea580c;font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;margin:0 0 8px 0;">{_html.escape(item['label'])}</p>
+      <h1 style="color:#09090b;font-size:20px;font-weight:700;line-height:1.35;margin:0 0 12px 0;">{_html.escape(item['title'])}</h1>
+      {excerpt}
+      <table role="presentation" border="0" cellpadding="0" cellspacing="0"><tr>{''.join(buttons)}</tr></table>
+      <hr style="border:none;border-top:1px solid #f4f4f5;margin:26px 0 16px 0;">
+      <p style="margin:0;font-size:13px;color:#71717a;">Warm regards,</p>
+      <p style="margin:3px 0 0 0;font-size:14px;font-weight:700;color:#18181b;">Tiesverse Team</p>
+    </div>
+    <div style="text-align:center;margin:18px 0 0 0;">
+      <p style="font-size:11px;color:#71717a;margin:0;">Questions? Write to <a href="mailto:support@tiesverse.com" style="color:#ea580c;text-decoration:underline;">support@tiesverse.com</a></p>
+    </div>
+  </div>
+</body></html>'''
+
+
+def template():
+    tpl, _ = EmailTemplate.objects.update_or_create(
+        key=TPL_KEY,
+        defaults=dict(
+            name='Newsletter: one new piece',
+            description='Sent from the admin when somebody broadcasts a single post, report, media piece or product.',
+            subject='New on Tiesverse: {{title}}', from_name='Tiesverse', from_email='',
+            body_html='<p>{{item}}</p>', is_enabled=True, allow_attachment=False, is_custom=True, html_mode=True,
+            variables=[{'name': 'title', 'label': 'Title', 'default': ''}],
+        ))
+    return tpl
+
+
+def subscribers():
+    return [e.contact for e in MailContactEvent.objects
+            .filter(event_key=NEWSLETTER_EVENT, contact__status=MailContact.ACTIVE)
+            .select_related('contact')]
+
+
+def already_sent(kind, ref):
+    return {e.strip().lower() for e in EmailSendLog.objects
+            .filter(context=CONTEXT, event_key=f'{kind}:{ref}', status='sent')
+            .values_list('recipient_email', flat=True)}
+
+
+# ── the endpoint ─────────────────────────────────────────────────────────────
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def announce(request):
+    data = request.data if request.method == 'POST' else request.query_params
+    kind = str(data.get('kind') or '').strip().lower()
+    ref = str(data.get('ref') or '').strip()
+    if kind not in LOADERS or not ref:
+        return Response({'error': 'Give a kind (blog, research, media, tech, article) and a ref.'}, status=400)
+
+    item = load_item(kind, ref)
+    if item is None:
+        return Response({'error': 'That item was not found, or it is not published yet.'}, status=404)
+
+    people = subscribers()
+    done = already_sent(kind, ref)
+    todo = [c for c in people if c.email.lower() not in done]
+
+    if request.method == 'GET':
+        return Response({'item': {k: item[k] for k in ('label', 'title', 'excerpt', 'image',
+                                                       'site_url', 'site_cta', 'direct_url', 'direct_cta')},
+                         'subscribers': len(people), 'already_sent': len(done), 'to_send': len(todo)})
+
+    tpl = template()
+    subject = f'New on Tiesverse: {item["title"]}'[:300]
+
+    test_to = str(data.get('test_to') or '').strip().lower()
+    if test_to:
+        from .unsubscribe import get_or_create_contact
+        contact = MailContact.objects.filter(email=test_to).first() or get_or_create_contact(test_to, name='')
+        if contact is None:
+            return Response({'error': 'That test address is not valid.'}, status=400)
+        ok = _send_with_unsubscribe(contact, tpl, subject, render(item, contact.name or 'there'),
+                                    'newsletter_announce_test', event_key=f'{kind}:{ref}')
+        return Response({'test': True, 'sent': ok, 'to': test_to, 'subject': subject,
+                         'would_reach': len(todo)})
+
+    if not todo:
+        return Response({'sent': 0, 'already_sent': len(done),
+                         'message': ('Every subscriber has already had this one.' if done
+                                     else 'There are no subscribers to send to yet.')})
+
+    sent = failed = 0
+    for contact in todo:
+        ok = _send_with_unsubscribe(contact, tpl, subject, render(item, contact.name or 'there'),
+                                    CONTEXT, event_key=f'{kind}:{ref}')
+        sent += 1 if ok else 0
+        failed += 0 if ok else 1
+        time.sleep(SEND_GAP_SECONDS)
+
+    # Remember it, so the digest job can never announce the same thing again.
+    NewsletterNotice.objects.update_or_create(
+        kind=kind, ref=str(ref), defaults={
+            'title': item['title'][:300], 'url': item['direct_url'] or item['site_url'],
+            'image': item['image'], 'excerpt': item['excerpt'],
+            'published_at': timezone.now(), 'sent_count': sent})
+    logger.info('Announced %s:%s to %d subscribers (%d failed)', kind, ref, sent, failed)
+    return Response({'sent': sent, 'failed': failed, 'subscribers': len(people),
+                     'already_sent': len(done), 'subject': subject})

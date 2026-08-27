@@ -3,6 +3,7 @@ import { Image as ImageIcon, Plus, Upload, X, GripVertical, Trash2, Edit2 } from
 import {
     getMediaPosts, createMediaPost, updateMediaPost, deleteMediaPost, uploadImage,
 } from '../../apiClient';
+import AnnounceButtons from '../../components/AnnounceButtons';
 
 /**
  * Media showcase manager for tiesverse.com/media.
@@ -245,7 +246,8 @@ export default function MediaPosts() {
                                     )}
                                 </div>
                             </div>
-                            <div style={{ display: 'flex', gap: 8 }}>
+                            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                                {p.is_active !== false && <AnnounceButtons kind="media" itemRef={String(p.id)} compact />}
                                 <button type="button" style={btn()} onClick={() => startEdit(p)}><Edit2 size={14} /> Edit</button>
                                 <button type="button" onClick={() => remove(p)} aria-label="Delete"
                                     style={{ ...btn(), color: '#dc2626', borderColor: '#fca5a5' }}>
