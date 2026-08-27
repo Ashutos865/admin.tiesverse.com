@@ -127,6 +127,7 @@ export const portals = [
       { name: 'Website Images',     path: '/tiesverse/website-images', icon: ImageIcon,     perms: [] },
       { name: 'Podcasts',           path: '/tiesverse/podcasts',       icon: Mic,           perms: [] },
       { name: 'Messages',           path: '/tiesverse/messages',       icon: Inbox,         perms: [] },
+      { name: 'Subscribers',        path: '/tiesverse/subscribers',    icon: Users,         perms: [] },
       { name: 'Talent Pool',        path: '/tiesverse/talent-pool',    icon: GraduationCap, perms: [] },
       { name: 'Data API',           path: '/tiesverse/data-api',     icon: Database,        perms: [], advisoryOnly: true },
     ],
@@ -221,7 +222,6 @@ export const portals = [
       { name: 'Speakers',             path: '/webinar/event_speakers',     icon: Users,           perms: ['view_eventspeaker', 'add_eventspeaker'] },
       { name: 'Registrations',        path: '/webinar/registrations',      icon: FileText,        perms: ['view_registrationform'] },
       { name: 'Master Sheet',          path: '/webinar/master-sheet',       icon: Users,           perms: ['view_registrationform'] },
-      { name: 'Subscribers',           path: '/webinar/subscribers',        icon: Inbox,           perms: ['view_registrationform'] },
       { name: 'Coupons',              path: '/webinar/coupons',            icon: TicketPercent,   perms: ['view_webinarevent'] },
       // Superadmins see the entry; portal leads reach it by URL and the page
       // checks can_grant itself, so nobody else can use it either way.

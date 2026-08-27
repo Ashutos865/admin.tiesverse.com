@@ -36,7 +36,7 @@ const WebinarDashboard = lazy(() => import('./pages/Webinar/WebinarDashboard'));
 const Registrations = lazy(() => import('./pages/Webinar/Registrations.jsx'));
 const Coupons = lazy(() => import('./pages/Webinar/Coupons.jsx'));
 const MasterSheet = lazy(() => import('./pages/Webinar/MasterSheet.jsx'));
-const Subscribers = lazy(() => import('./pages/Webinar/Subscribers.jsx'));
+const Subscribers = lazy(() => import('./pages/Tiesverse/Subscribers.jsx'));
 const PortalAccess = lazy(() => import('./pages/Webinar/PortalAccess.jsx'));
 
 // Tiesverse
@@ -280,6 +280,7 @@ function App() {
               <Route path="/webinar/registrations" element={<Registrations />} />
               <Route path="/webinar/coupons" element={<Coupons />} />
               <Route path="/webinar/master-sheet" element={<MasterSheet />} />
+              <Route path="/tiesverse/subscribers" element={<Subscribers />} />
               <Route path="/webinar/subscribers" element={<Subscribers />} />
               <Route path="/webinar/access" element={<PortalAccess />} />
               <Route path="/webinar/event_registrations" element={<WebinarsWorkshops />} />
