@@ -14,9 +14,9 @@ that budget says so honestly. Effort sizes: **XS** = under an hour ·
 
 ---
 
-## 0 · TIER ZERO — selected by the user for first implementation (spec ready, NOT built)
+## 0 · TIER ZERO — selected by the user for first implementation (SHIPPED)
 
-> Chosen 29 Aug; **go given same day - 0.1, 0.2 and 0.3 SHIPPED 29 Aug.**
+> Chosen 29 Aug; **go given same day — 0.1, 0.2, 0.3 and the forms.tiesverse.com portal (incl. panel-side key management) ALL SHIPPED 29 Aug. See docs/FORM-PORTAL.md.**
 > Proofs: webinar summary hand-recounted against real rows (61-answer radio
 > matches per-option; country counts exact; 403/400 gates); forms summary
 > proven with a known-answers fixture (12/12 checks incl. former-option
