@@ -273,6 +273,15 @@ def get_mail_access(user):
     """
     if not (user and getattr(user, 'is_authenticated', False)):
         return ('none', [])
+    # Every mail-portal request re-classified the user from scratch. The
+    # answer changes only when a mailbox is granted or revoked, so two
+    # minutes of memory is safe: a fresh grant appears within that window,
+    # which is already faster than the person can open the portal.
+    from django.core.cache import cache as _cache
+    _ck = f'gate:mail:v1:{user.id}'
+    _hit = _cache.get(_ck)
+    if _hit is not None:
+        return _hit
     try:
         from mail_app.services import mailboxes_for_user
         boxes = list(mailboxes_for_user(user))
@@ -283,14 +292,17 @@ def get_mail_access(user):
     # here or the Mail entry point would be hidden from someone who can in fact
     # administer it.
     if getattr(user, 'is_superuser', False):
-        return ('admin', boxes)
-    try:
-        from mail_app.models import MailAdmin
-        if MailAdmin.objects.filter(user_id=user.id).exists():
-            return ('admin', boxes)
-    except Exception:  # noqa: BLE001 — never break /me over this lookup
-        pass
-    return ('user', boxes) if boxes else ('none', [])
+        result = ('admin', boxes)
+    else:
+        result = ('user', boxes) if boxes else ('none', [])
+        try:
+            from mail_app.models import MailAdmin
+            if MailAdmin.objects.filter(user_id=user.id).exists():
+                result = ('admin', boxes)
+        except Exception:  # noqa: BLE001 — never break /me over this lookup
+            pass
+    _cache.set(_ck, result, 120)
+    return result
 
 
 def get_access_scope(user):

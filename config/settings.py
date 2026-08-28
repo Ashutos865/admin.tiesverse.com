@@ -157,7 +157,10 @@ SIMPLE_JWT = {
 # login field). The default ModelBackend stays as a fallback.
 AUTHENTICATION_BACKENDS = [
     'accounts_app.auth_backends.EmailOrUsernameBackend',
-    'django.contrib.auth.backends.ModelBackend',
+    # Same behaviour as the stock ModelBackend, but permission sets are served
+    # from Redis (accounts_app/cached_perms.py) instead of being re-queried on
+    # every request. Signal-invalidated, so admin changes apply instantly.
+    'accounts_app.cached_perms.CachedModelBackend',
 ]
 
 MIDDLEWARE = [
