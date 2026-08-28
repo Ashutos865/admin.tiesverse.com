@@ -6,7 +6,7 @@ each other, not working properly."* Companion to
 [INTEGRATION-AUDIT.md](INTEGRATION-AUDIT.md) and
 [ACCESS-CONTROL-AUDIT.md](ACCESS-CONTROL-AUDIT.md).
 
-**Audit + diagnosis only — fixes listed at the end are awaiting a go.**
+**UPDATE 29 Aug: all three fixes SHIPPED, plus a fourth found on the way — see §3.**
 
 ---
 
@@ -67,15 +67,19 @@ deployed). Until G1 ships, "you've been assigned" reaches no one's eyes.
 
 ## 3. The fixes (awaiting your go — each small and testable)
 
-| # | Fix | Effort |
+| # | Fix | Status |
 |---|---|---|
-| F1 | **Being an assignee = member-tier access.** Extend `get_content_calendar_access`: if the member is on ≥1 non-archived item (any track), return `member`. The object-level rules already do the right thing after the door opens. Nothing widens for people with no assignments | ~1 h incl. tests |
-| F2 | **Widen the picker** to Content + Social Media + Graphic departments (grouped by department in the dropdown), so the three tracks can name the people they were designed for | small |
-| F3 | Ship the staged **G1 bell** so assignment notifications finally reach eyes | 15 min + deploy |
+| F1 | Assignment = access, **scoped tighter than first proposed, per the user's ruling**: a dedicated `assignee` tier sees and updates ONLY its own items — never the board, never other teams' work — and cannot create or archive | ✅ SHIPPED 29 Aug |
+| F2 | Pickers offer Content + Graphic + Social Media members | ✅ SHIPPED 29 Aug |
+| F3 | Notifications bell mounted in the topbar (with the class-name issue fixed) | ✅ SHIPPED 29 Aug |
+| F4 | **Found during implementation:** the archive endpoint accepted ANY authenticated user — all 76 accounts could clear the board. Sealed to the full tier | ✅ SHIPPED 29 Aug |
 
-Decision needed on F2's exact scope: those three departments, or every
-verified member? (Recommendation: the three departments — mirrors the
-tracks' intent without opening the whole directory.)
+**Proof:** 17 live edge tests pass (own-item visibility and edits, other-item
+denial, create/archive denial, picker contents, tier drops back to `none`
+when the last assignment is removed, cleanup verified). Before/after tier
+snapshot across all 76 users: exactly ONE change — a real, previously
+locked-out assignee gaining access. G3 (joining-link reminders skipping
+unsubscribed-but-paying attendees) shipped in the same deploy.
 
 ## 4. Finance side-note resolved during this audit
 The finance question closed itself with live data: a **FINANCE** department
