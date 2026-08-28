@@ -90,9 +90,33 @@ def _group_deleting(sender, instance, **kw):
     flush_users(ids)
 
 
+def _flush_mail_gate_for(user_ids):
+    cache.delete_many([f'gate:mail:v1:{u}' for u in user_ids if u])
+
+
+def _mailbox_grant_changed(sender, instance, **kw):
+    # A grant appearing or disappearing changes exactly one user's answer.
+    _flush_mail_gate_for([instance.user_id])
+
+
+def _mail_admin_changed(sender, instance, **kw):
+    _flush_mail_gate_for([instance.user_id])
+
+
+def _mailbox_changed(sender, instance, **kw):
+    # A mailbox created/renamed/deactivated affects its owner and everyone
+    # granted access to it.
+    ids = [getattr(instance, 'user_id', None)]
+    try:
+        ids += list(instance.grants.values_list('user_id', flat=True))
+    except Exception:  # noqa: BLE001 — a deleted box may have no grants left
+        pass
+    _flush_mail_gate_for(ids)
+
+
 def connect_signals():
     from django.contrib.auth.models import Group, User
-    from django.db.models.signals import m2m_changed, post_save, pre_delete
+    from django.db.models.signals import m2m_changed, post_delete, post_save, pre_delete
 
     m2m_changed.connect(_user_groups_changed, sender=User.groups.through,
                         dispatch_uid='ties_perms_user_groups')
@@ -102,3 +126,16 @@ def connect_signals():
                         dispatch_uid='ties_perms_group_perms')
     post_save.connect(_user_saved, sender=User, dispatch_uid='ties_perms_user_save')
     pre_delete.connect(_group_deleting, sender=Group, dispatch_uid='ties_perms_group_del')
+
+    # Mail-gate: a grant, admin row, or mailbox change lands IMMEDIATELY,
+    # closing the "up to 2 minutes" window the 120 s TTL alone would leave.
+    # The TTL stays as the backstop.
+    try:
+        from mail_app.models import Mailbox, MailboxGrant, MailAdmin
+        for model, fn, uid in ((MailboxGrant, _mailbox_grant_changed, 'grant'),
+                               (MailAdmin, _mail_admin_changed, 'mailadmin'),
+                               (Mailbox, _mailbox_changed, 'mailbox')):
+            post_save.connect(fn, sender=model, dispatch_uid=f'ties_gate_{uid}_save')
+            post_delete.connect(fn, sender=model, dispatch_uid=f'ties_gate_{uid}_del')
+    except Exception:  # noqa: BLE001 — mail app being absent must not break auth
+        pass

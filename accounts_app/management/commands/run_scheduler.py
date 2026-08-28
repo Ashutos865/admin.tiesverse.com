@@ -28,6 +28,7 @@ import io
 import json
 import os
 import signal
+import threading
 import time
 import traceback
 from datetime import datetime, timedelta
@@ -87,12 +88,13 @@ def _sqlite_maintenance():
 
 
 class Lane:
-    def __init__(self, name, run, interval=None, daily_at=None, args=()):
+    def __init__(self, name, run, interval=None, daily_at=None, args=(), timeout=300):
         self.name = name
         self.run = run                     # command name (str) or callable
         self.interval = interval           # seconds, for interval lanes
         self.daily_at = daily_at           # 'HH:MM' server-local, for daily lanes
         self.args = args
+        self.timeout = timeout        # seconds before a run counts as hung
         self.next_due = None
         self.runs = 0
         self.errors = 0
@@ -132,10 +134,10 @@ LANES = [
     Lane('flush_mail_outbox', 'flush_mail_outbox', interval=10),
     Lane('ingest_portal_mail', 'ingest_portal_mail', interval=120),
     Lane('send_webinar_reminders', 'send_webinar_reminders', interval=600),
-    Lane('poll_nimble_monitor', 'poll_nimble_monitor', interval=900),
+    Lane('poll_nimble_monitor', 'poll_nimble_monitor', interval=900, timeout=600),
     Lane('flip_past_events', 'flip_past_events', interval=3600),
     Lane('notify_subscribers', 'notify_subscribers', interval=3600),
-    Lane('autosync_payments', 'autosync_payments', interval=21600, args=('--quiet',)),
+    Lane('autosync_payments', 'autosync_payments', interval=21600, args=('--quiet',), timeout=900),
     # daily lanes — same IST times the crontab used
     Lane('finalize_work_day', 'finalize_work_day', daily_at='00:20'),
     Lane('escalate_overdue_tasks', 'escalate_overdue_tasks', daily_at='00:30'),
@@ -143,7 +145,7 @@ LANES = [
     Lane('revoke_expired_offboarding', 'revoke_expired_offboarding', daily_at='00:50'),
     Lane('crew_alerts', 'crew_alerts', daily_at='00:55'),
     Lane('iwt_outreach_sync', 'iwt_webinar_outreach', daily_at='01:05', args=('--sync',)),
-    Lane('sqlite_maintenance', _sqlite_maintenance, daily_at='02:30'),
+    Lane('sqlite_maintenance', _sqlite_maintenance, daily_at='02:30', timeout=900),
     Lane('purge_expired_project_chats', 'purge_expired_project_chats', daily_at='03:00'),
     Lane('send_project_deadline_reminders', 'send_project_deadline_reminders', daily_at='09:00'),
     Lane('fetch_exchange_rates', 'fetch_exchange_rates', daily_at='21:30'),
@@ -182,6 +184,35 @@ class Command(BaseCommand):
             lane.schedule_first(offset=5 + i * 7)
         self.stdout.write(f'scheduler up: {len(LANES)} lanes')
 
+        # The watchdog closes the one gap sequential lanes open: a lane that
+        # HANGS (no exception, just never returns) blocks everything behind
+        # it, and nothing would say so. This daemon thread watches the lane
+        # currently running and mails once per incident when it overstays
+        # its timeout. It never kills anything - killing a thread mid-write
+        # is how databases get corrupted; a human decides, with full context.
+        self._running = {}                  # {'lane', 'since'} while one runs
+
+        def _watchdog():
+            alerted_for = None
+            while True:
+                time.sleep(15)
+                cur = dict(self._running)
+                if not cur.get('lane'):
+                    alerted_for = None
+                    continue
+                lane, since = cur['lane'], cur['since']
+                overdue = time.monotonic() - since
+                # one alert per incident: identity comparison on a fresh tuple
+                # is always True, which the hang test caught as triple-firing
+                if overdue > lane.timeout and alerted_for != (lane.name, since):
+                    alerted_for = (lane.name, since)
+                    self.stderr.write(
+                        f'[watchdog] {lane.name} running {int(overdue)}s '
+                        f'(timeout {lane.timeout}s) - looks HUNG')
+                    self._alert_hang(lane, int(overdue))
+
+        threading.Thread(target=_watchdog, daemon=True, name='watchdog').start()
+
         while not stopping['now']:
             for lane in LANES:
                 if stopping['now']:
@@ -198,6 +229,9 @@ class Command(BaseCommand):
     def _run_lane(self, lane):
         close_old_connections()             # a connection idle for hours is
         lane.last_start = timezone.now().isoformat()
+        if not hasattr(self, '_running'):
+            self._running = {}
+        self._running.update(lane=lane, since=time.monotonic())
         buf = io.StringIO()                 # not one to trust with a query
         try:
             if callable(lane.run):
@@ -221,6 +255,8 @@ class Command(BaseCommand):
                 lane.last_alert = time.time()
                 self._alert(lane, err)
             return ''
+        finally:
+            self._running.update(lane=None, since=None)
 
     def _alert(self, lane, err):
         try:
@@ -234,6 +270,22 @@ class Command(BaseCommand):
                 text_body=f'{lane.name} failing repeatedly.\n\n{err[-2500:]}')
         except Exception:  # noqa: BLE001 — alerting must never kill the loop
             self.stderr.write('alert mail could not be sent')
+
+    def _alert_hang(self, lane, seconds):
+        try:
+            from config.email_utils import send_email
+            send_email(
+                to='website.ties@gmail.com',
+                subject=f'[VPS ALERT] scheduler lane {lane.name} appears HUNG',
+                html_body=(f'<p>Lane <b>{lane.name}</b> has been running for '
+                           f'<b>{seconds}s</b> (timeout {lane.timeout}s). Lanes behind '
+                           f'it are waiting. Nothing was killed automatically.</p>'
+                           f'<p>Check: <code>journalctl -u tiesverse-scheduler -n 50</code>; '
+                           f'a restart clears it: <code>systemctl restart '
+                           f'tiesverse-scheduler</code>.</p>'),
+                text_body=f'{lane.name} running {seconds}s (timeout {lane.timeout}s).')
+        except Exception:  # noqa: BLE001
+            self.stderr.write('hang alert mail could not be sent')
 
     def _write_status(self):
         try:
