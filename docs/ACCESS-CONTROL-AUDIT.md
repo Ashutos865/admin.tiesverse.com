@@ -86,12 +86,32 @@ put in dept "webinars " (lower/extra space) passes some gates and fails
 others.
 **Fix:** one `normalize_dept()` helper used by every gate; even better, R3.
 
-### R3 ❌ Departments are data, but access is code
-HR can create any department; only the four hard-coded ones mean anything.
+### R3 ❌ Departments are data, but access is code — DECISION-READY (researched 29 Aug)
+HR can create any department; only the hard-coded ones mean anything.
 There is no place to say "this new department grants access to X".
-**Fix (design):** a small `DepartmentAccess` mapping (department → feature
-tier), edited in the panel, read by the gates — the `WebinarAccess`
-capability table already proves this pattern works well here.
+
+#### What your 12 real departments get TODAY (researched against the gates)
+
+| Department (as in HR) | Feature access it grants today | Via |
+|---|---|---|
+| CONTENT | Articles (draft) + Content Calendar | hard-coded `content` match (case-insensitive → works) |
+| Webinar / WORKSHOP | Webinar portal (view) | hard-coded portal list |
+| NIMBLE | Nimble monitor | hard-coded `nimble` match |
+| **FINTIES** | **NOTHING — ❗ mismatch found during this research** | the finance gate looks for a department literally named `finance`; yours is `FINTIES`, so department-based finance access matches **nobody** (FINTIES people currently rely on portal_role/superuser instead) |
+| FOREIGN POLICY INDIA · THE BHARAT AGE · SOCIAL MEDIA · Linkedin · GRAPHIC · Tech · HR | no feature gate (Docs-page visibility only) | — |
+
+#### The decision that is yours (three questions)
+1. **FINTIES:** should membership of FINTIES grant the `finance` tier? (One
+   word from you and it is a one-line fix even before R3 is built.)
+2. Should any of the currently-gateless departments (Tech, SOCIAL MEDIA,
+   THE BHARAT AGE, …) grant anything — and what?
+3. When HR creates a brand-new department, who assigns its access mapping —
+   superadmin only (recommended, mirrors WebinarAccess), or HR too?
+
+#### Implementation sketch (unchanged, ready when you answer)
+A small `DepartmentAccess` table (department → feature, tier), edited in the
+panel, consulted by the gates before the legacy hard-coded names — the
+`WebinarAccess` capability table already proves the pattern here.
 
 ### R4 ✅ ALREADY WIRED (verified 29 Aug) — capability grants surface through the profile serializer's codename translation; the person sees the portal on next app load. The audit's claim was based on a memory note predating that fix
 
@@ -117,6 +137,32 @@ this class of bug: **every gate goes through `access.py`** (most already
 do), leads become FKs (R1), departments get their mapping table (R3), and
 feature grants keep the WebinarAccess capability pattern (already the best
 design in the codebase).
+
+## 4b. `sync_role_permissions` — proper reference (researched 29 Aug)
+
+What the command actually does, so nobody has to re-derive it from code:
+
+- **Additive by design**: grants each role group its defaults; **never strips**
+  — hand-granted per-user extras and deliberate group extras survive re-runs.
+- **When it runs**: at member provisioning, on role edits in the Team
+  Directory, and manually via `manage.py sync_role_permissions`.
+- **`--report-drift`** (added 29 Aug): lists what each group holds beyond its
+  defaults, changing nothing. Current known drift: Advisory/Admins +92 —
+  the deliberate Media-Showcase grants from 28 Aug.
+
+The role → default-permission sets (from `role_permissions.py`):
+
+| Group | Defaults |
+|---|---|
+| Interns / Members / Contractual | `view_project` only — self-service needs no permissions (gated by scope) |
+| Team Leads | HR view set + manage own team's attendance & tasks + create/manage own-team projects |
+| HR | HR view set + manage members, leave, offboarding, assets, tasks, departments — **no** project creation, **no** advisory oversight |
+| Advisory | everything HR has + org-wide project ownership; advisory-only views additionally gate on the role itself |
+| Admins | same defaults as Advisory; real power comes from `is_superuser`, set separately by the superuser role |
+
+Row-scoping (who sees WHICH rows) is not in these permissions — it comes from
+`access.get_access_scope` (all / team / self), so two people with identical
+permissions still see different data.
 
 ## 5. Target shape (one picture)
 
