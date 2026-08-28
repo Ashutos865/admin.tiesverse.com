@@ -138,7 +138,10 @@ class _LoginThrottle(ScopedRateThrottle):
 def login_google(request):
     """{credential} — a Google ID token from the sign-in button."""
     from django.conf import settings
-    client_id = getattr(settings, 'GOOGLE_OAUTH_CLIENT_ID', '') or ''
+    # The portal has its own OAuth client (created 29 Aug); the calendar's
+    # older client remains untouched for Meet links.
+    client_id = (getattr(settings, 'FORM_PORTAL_GOOGLE_CLIENT_ID', '')
+                 or getattr(settings, 'GOOGLE_OAUTH_CLIENT_ID', '') or '')
     if not client_id:
         return Response({'error': 'Google sign-in is not configured.'}, status=503)
     cred = (request.data.get('credential') or '').strip()

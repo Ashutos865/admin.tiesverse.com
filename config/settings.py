@@ -41,6 +41,8 @@ DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() == 'true'
 # Cloudflare Turnstile — when set, the login endpoint requires a valid token.
 # Empty = disabled (login unchanged), so it's safe to deploy before configuring.
 TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '')
+# Google sign-in on forms.tiesverse.com (its own OAuth client, 29 Aug 2026)
+FORM_PORTAL_GOOGLE_CLIENT_ID = os.environ.get('FORM_PORTAL_GOOGLE_CLIENT_ID', '')
 
 # Never sign JWTs, sessions, password-reset links, SSO tickets or OTP HMACs
 # with the fallback key. This used to be skipped whenever DEBUG was on, so the
