@@ -171,6 +171,24 @@ def get_content_calendar_access(user):
         or (user and user.groups.filter(name__in=ORG_WIDE_GROUPS).exists())
     ):
         return ('full', member)
+    # Assignment IS access - but only to the assigned work. A Social Media or
+    # Graphic member put on an item could not open the calendar at all (403)
+    # and worked blind from a bare task title; per the user's ruling (29 Aug),
+    # they see and update ONLY their own items - never the rest of the board,
+    # never other teams' work. The item views scope the queryset accordingly.
+    if member is not None:
+        try:
+            from django.db.models import Q as _Q
+
+            from content_app.models import ContentItem
+            on_something = ContentItem.objects.filter(
+                _Q(content_assignees=member) | _Q(editor_assignees=member)
+                | _Q(graphics_assignees=member),
+                archived_at__isnull=True).exists()
+            if on_something:
+                return ('assignee', member)
+        except Exception:  # noqa: BLE001 - content app trouble must not break /me
+            pass
     return ('none', member)
 
 

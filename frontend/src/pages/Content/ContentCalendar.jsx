@@ -135,7 +135,10 @@ export default function ContentCalendar() {
   useEffect(() => { load(mine, showArchived); }, [load, mine, showArchived]);
 
   const choices = data?.choices || {};
-  const canEdit = data?.tier === 'full' || data?.tier === 'member';
+  const canEdit = data?.tier === 'full' || data?.tier === 'member' || data?.tier === 'assignee';
+  // Assignees update their own cards but never plan the board: no New
+  // button, no archive. The server enforces both regardless.
+  const canPlan = data?.tier === 'full' || data?.tier === 'member';
 
   const items = useMemo(() => {
     let list = data?.items || [];
@@ -258,7 +261,7 @@ export default function ContentCalendar() {
         <button style={btn} onClick={() => load(mine)} disabled={loading}>
           <RefreshCw size={14} className={loading ? 'nm-spin' : ''} />
         </button>
-        {canEdit && (
+        {canPlan && (
           <button style={btnPrimary} onClick={() => { setCreating(true); setSelected(null); }}>
             <Plus size={15} /> New
           </button>
@@ -356,7 +359,7 @@ export default function ContentCalendar() {
           <Loader2 size={22} className="nm-spin" /> Loading…
         </div>
       ) : view === 'table' ? (
-        <TableView items={visibleItems} onOpen={setSelected} onArchive={onArchive}
+        <TableView items={visibleItems} onOpen={setSelected} onArchive={canPlan ? onArchive : null}
           archived={showArchived} canEdit={canEdit} />
       ) : view === 'board' ? (
         <BoardView items={visibleItems} choices={choices} onOpen={setSelected} onMove={onMove} canEdit={canEdit} />

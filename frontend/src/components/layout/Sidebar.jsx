@@ -406,7 +406,7 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
   // Nimble-department members (or superusers/org-wide staff) may see Nimble Monitor.
   const hasNimbleAccess = isSuperuser || nimbleAccess === 'full';
   const hasMailAccess = isSuperuser || mailAccess === 'admin' || mailAccess === 'user';
-  const hasCalendarAccess = isSuperuser || contentAccess === 'full' || contentAccess === 'member';
+  const hasCalendarAccess = isSuperuser || contentAccess === 'full' || contentAccess === 'member' || contentAccess === 'assignee';
   // Money: advisory, the Finance department, or a superadmin. Explicitly NOT
   // team leads, HR, or ordinary members.
   const hasFinanceAccess = isSuperuser || ['admin', 'finance', 'advisory'].includes(financeAccess);

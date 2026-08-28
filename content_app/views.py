@@ -39,6 +39,11 @@ class ContentPermission(permissions.BasePermission):
         if not (request.user and request.user.is_authenticated):
             return False
         tier, _ = _tier(request.user)
+        # 'assignee' (a Social Media / Graphic person on >=1 item) may enter,
+        # scoped to their own items by the views - but may not CREATE items:
+        # planning the board stays with the Content team.
+        if tier == 'assignee':
+            return getattr(view, 'action', None) != 'create'
         return tier in ('full', 'member')
 
     def has_object_permission(self, request, view, obj):
@@ -55,15 +60,24 @@ class ContentPermission(permissions.BasePermission):
                 or obj.graphics_assignees.filter(pk=member.pk).exists())
 
 
+PICKER_DEPARTMENTS = {'content', 'graphic', 'social media'}
+
+
 def _members_qs():
-    """Content-department members, for the assignee pickers."""
+    """Members offered by the assignee pickers.
+
+    Content plus the two teams the editing/graphics/posting tracks were built
+    for - before 29 Aug only Content was offered, so leads could not even
+    SELECT the designer or the posting person the model expected.
+    """
     from career_app.models import OnboardingSubmission
     rows = (OnboardingSubmission.objects
             .filter(status='verified')
             .only('id', 'candidate_name', 'candidate_email', 'crew_id', 'assigned_departments')
             .order_by('candidate_name'))
     return [r for r in rows
-            if any(str(d).strip().lower() == 'content' for d in (r.assigned_departments or []))]
+            if any(str(d).strip().lower() in PICKER_DEPARTMENTS
+                   for d in (r.assigned_departments or []))]
 
 
 def avatar_map(member_ids):
@@ -111,6 +125,13 @@ class ContentItemViewSet(viewsets.ModelViewSet):
               .prefetch_related('content_assignees', 'editor_assignees', 'graphics_assignees', 'tasks', 'tasks__assigned_to')
               .select_related('category')
               .all())
+        # An assignee-tier visitor sees ONLY the items they are on - not the
+        # board, not other teams' work (user's ruling, 29 Aug).
+        tier, member = _tier(self.request.user)
+        if tier == 'assignee' and member:
+            qs = qs.filter(Q(content_assignees__id=member.id)
+                           | Q(editor_assignees__id=member.id)
+                           | Q(graphics_assignees__id=member.id)).distinct()
         p = self.request.query_params
         # Archived work stays in the database but leaves the board; ?archived=true
         # is how the Archive view asks for it.
@@ -334,7 +355,8 @@ class ContentBoardView(APIView):
             qs = qs.filter(archived_at__isnull=False)
         else:
             qs = qs.filter(archived_at__isnull=True)
-        if request.query_params.get('mine') in ('1', 'true', 'yes') and member:
+        if (request.query_params.get('mine') in ('1', 'true', 'yes')
+                or tier == 'assignee') and member:
             qs = qs.filter(Q(content_assignees__id=member.id)
                            | Q(editor_assignees__id=member.id)
                            | Q(graphics_assignees__id=member.id)).distinct()
@@ -400,10 +422,16 @@ class ContentArchiveView(APIView):
     """Archive or restore an item. Archiving keeps the row and its history but
     takes it off the board, which is what "clear the board" should mean; real
     deletion stays a separate, explicit action."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, ContentPermission]
 
     def post(self, request, pk):
         from django.utils import timezone
+        # Archiving is board management: full tier only. (Found during the
+        # 29 Aug content audit: this view accepted ANY authenticated user.)
+        tier, _member = _tier(request.user)
+        if tier != 'full':
+            return Response({'error': 'Only the Content team leads can archive items.'},
+                            status=403)
         item = ContentItem.objects.filter(pk=pk).first()
         if not item:
             return Response({'error': 'Not found.'}, status=404)

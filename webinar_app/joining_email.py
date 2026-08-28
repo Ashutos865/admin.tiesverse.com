@@ -299,8 +299,19 @@ def already_sent(ev, context):
 
 
 def suppressed():
+    """Addresses we must not mail — for TRANSACTIONAL sends.
+
+    Only genuinely undeliverable addresses are skipped (bounced, junk).
+    'unsubscribed' deliberately is NOT in this list: it means opted out of
+    MARKETING, and a paying attendee who once unsubscribed from newsletters
+    still bought a seat and must receive their joining link. This exact bug
+    shipped in the first version — an unsubscribed-but-paid attendee would
+    silently never get the Meet link (integration audit, gap G3).
+    """
     from accounts_app.models import MailContact
-    return set(MailContact.objects.exclude(status='active').values_list('email', flat=True))
+    return set(MailContact.objects
+               .filter(status__in=[MailContact.BOUNCED, MailContact.JUNK])
+               .values_list('email', flat=True))
 
 
 def send_to_confirmed(ev, headline, intro, *, context, dry_run=False, out=print):
