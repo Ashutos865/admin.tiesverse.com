@@ -836,6 +836,22 @@ export const updateTaskStep = (id, data) => adminFetch(`/api/career/task-steps/$
 export const deleteTaskStep = (id) => adminFetch(`/api/career/task-steps/${id}/`, 'DELETE');
 
 export const getProjectNotifications = () => adminFetch('/api/career/project-notifications/').catch(() => []);
+// Conditional variant for the bell: presents the last ETag so the server can
+// answer an empty 304 when nothing changed, which is the common case.
+export const getProjectNotificationsFresh = async (etag) => {
+    try {
+        const res = await fetch(`${API_URL}/api/career/project-notifications/`, {
+            headers: {
+                'Authorization': `Bearer ${getToken()}`,
+                ...(etag ? { 'If-None-Match': etag } : {}),
+            },
+        });
+        if (res.status === 304) return { changed: false, etag };
+        if (!res.ok) return { changed: false, etag };
+        const rows = await res.json();
+        return { changed: true, etag: res.headers.get('ETag') || '', rows };
+    } catch { return { changed: false, etag }; }
+};
 export const markProjectNotificationsRead = (ids) => adminFetch('/api/career/project-notifications/mark-read/', 'POST', ids ? { ids } : {});
 
 // Projects — teams, milestones, attachments, assign-team, export
