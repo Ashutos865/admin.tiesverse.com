@@ -37,7 +37,11 @@ from .newsletter import NEWSLETTER_EVENT, _send_with_unsubscribe
 logger = logging.getLogger(__name__)
 
 SITE = 'https://www.tiesverse.com'
-ADMIN = 'https://admin.tiesverse.com'      # where a counted link comes back to
+# Where a counted link comes back to. The mail subdomain proxies /api/mail/ to
+# this same backend, and it is the domain a reader expects to see in an email —
+# "admin" in a hovered link looks wrong and invites distrust. Unsubscribe links
+# already live on this host.
+ADMIN = 'https://mail.tiesverse.com'
 DB = 'turso_db'
 TPL_KEY = 'custom_newsletter_announce'
 CONTEXT = 'newsletter_announce'
