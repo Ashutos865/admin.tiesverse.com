@@ -1,15 +1,17 @@
 # TIES Platform — Access-Control (RBAC) Audit
 
-Audited 29 Aug 2026, from the real gate code. Companion to
+Audited 29 Aug 2026, from the real gate code; **fixes for R1, R2 and R5
+implemented, tested and DEPLOYED the same day** (R4 verified already wired;
+only R3 remains — see §4/§6). Companion to
 [INTEGRATION-AUDIT.md](INTEGRATION-AUDIT.md) (feature wiring) and
-[SECURITY-AUDIT.md](SECURITY-AUDIT.md) (attackers). **Audit only — nothing
-changed.**
+[SECURITY-AUDIT.md](SECURITY-AUDIT.md) (attackers).
 
 The question here is the one you observed: **when someone is given a role —
 content, webinar, finance, lead, anything — does that one action correctly
 change what they can do EVERYWHERE it should?** The honest answer today:
-usually yes, but through six different mechanisms that behave differently,
-and three of them have real traps.
+usually yes, but through six different mechanisms that behave differently.
+Three of them had real traps; after the 29 Aug fixes, one design gap (R3)
+remains.
 
 ---
 
@@ -20,7 +22,7 @@ and three of them have real traps.
 | 1 | `portal_role` on the member | member / intern / team_lead / hr / admin / advisory / contractual / superuser | synced into a Django **Group** + the `is_superuser` flag by `_sync_member_group` |
 | 2 | Django Groups + default permissions | "Admins", "HR", "Advisory"… get defaults from `role_permissions.py` | `user.has_perm(...)` — now Redis-cached, signal-fresh |
 | 3 | `assigned_departments` (a JSON list of names) | ["Content", "Webinar"] | each gate reads it LIVE and compares strings |
-| 4 | `HRDepartment.lead_name` / `co_lead_name` (**text fields**) | "Priya Sharma" | `led_department_names` lower-cases and compares against the member's **candidate_name** |
+| 4 | `HRDepartment.lead` / `co_lead` **links** (since 29 Aug; the *_name text fields remain the editor's input and auto-resolve to links on save) | link → member | `led_department_names` reads the LINK first; the old name match survives only as fallback for never-linked rows |
 | 5 | Per-feature grant tables | `WebinarAccess` capabilities, `MailAdmin` / `Mailbox` / `MailboxGrant`, per-user `can_publish_articles` etc. | queried directly by that feature's gate |
 | 6 | `is_superuser` | checked in **67 places** | consistent only because mechanism 1 keeps the real flag in sync |
 
@@ -48,14 +50,14 @@ different subset of these six.**
 |---|---|---|
 | Set/replace someone's **portal_role** (Team Directory) | `_sync_member_group`: removes every other role group, adds the right one, flips `is_superuser` for the superuser role; demotions genuinely strip. Group m2m fires the cache-flush signals → effective **instantly** | ✅ properly connected (verified this session) |
 | Edit someone's **departments** | Gates read the JSON live → next request sees it | ✅ connected — with trap R2 below |
-| Make someone a **department lead** | You type their NAME into `lead_name` on the department | ⚠️ **trap R1** — string matching |
-| **Rename a member** (marriage, spelling fix) | candidate_name no longer equals lead_name → **silently loses every lead power**; no error anywhere | ❌ **R1, the worst one** |
+| Make someone a **department lead** | You type their NAME; the save-signal resolves it to a member LINK (unique match; ambiguity keeps the old fallback so nothing narrows) | ✅ since 29 Aug (was trap R1) |
+| **Rename a member** (marriage, spelling fix) | the links hold their powers, and the displayed lead names update themselves | ✅ since 29 Aug — proven live on a real lead |
 | Create a **new department** in HR | It exists as data — but **no gate knows it**: Content, Finance, Nimble, Webinar are hard-coded names in code. A new "Design" dept grants nothing anywhere until a developer writes a gate | ❌ **R3** |
-| Grant **webinar capabilities** (WebinarAccess) | The gate honours them — but the person's **sidebar/portal entry only appears after the JWT bridge step**; a grant without it looks like nothing happened (this bit us before — see memory/webinar-portal-access) | ⚠️ **R4** |
+| Grant **webinar capabilities** (WebinarAccess) | gate honours them, and the portal entry appears on the person's next app load (profile serializer translates capabilities to sidebar codenames) | ✅ verified 29 Aug (R4 was already wired) |
 | Grant `can_publish_articles` / other per-user perms | user_permissions m2m → cache-flush signal → instant | ✅ |
 | Grant a **mailbox** | gate honours it instantly (fixed this session) | ✅ |
 | **Offboard** someone | user inactive → every token dies next request; all six mechanisms moot | ✅ (verified live) |
-| Run `sync_role_permissions` after editing defaults | ADDITIVE only — new defaults granted, removed defaults **never stripped** from groups | ⚠️ R5, by design but undocumented drift |
+| Run `sync_role_permissions` after editing defaults | ADDITIVE only, by design — and the drift is now visible: `--report-drift` lists every group's extras | ✅ since 29 Aug (R5) |
 
 ## 4. The gaps, named and ranked
 
