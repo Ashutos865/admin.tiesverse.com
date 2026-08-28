@@ -155,9 +155,11 @@ runs/errors per lane] -->|SSH only| NOBODY[❌ no panel page]
 
 ## 6b. IMPLEMENTATION STATUS — exact, as of 29 Aug 2026 (work stopped on instruction)
 
-Nothing below is deployed. "Staged" = the code edit exists locally on the
-Windows machine, uncommitted, tested only by compilation — the live system
-still has the bug until a deploy is approved.
+UPDATE 29 Aug (evening): **G1 and G3 SHIPPED** in the content-access
+deploy — the bell is mounted (class issue fixed) and joining-link reminders
+skip only bounced/junk, never unsubscribed. Proofs in
+[CONTENT-PIPELINE-AUDIT.md](CONTENT-PIPELINE-AUDIT.md). **G2 remains the one
+open gap** (webinar registrants → master sheet).
 
 | Gap | Implemented so far | Still needed before it is real |
 |---|---|---|
