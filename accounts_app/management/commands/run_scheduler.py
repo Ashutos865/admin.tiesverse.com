@@ -87,6 +87,50 @@ def _sqlite_maintenance():
     return ' '.join(out) or 'nothing to back up'
 
 
+_steal_state = {'prev': None, 'high_streak': 0, 'last_alert': 0.0}
+
+
+def _steal_watch():
+    """Free substitute for buying dedicated cores: notice when the host
+    starts stealing our CPU again and say so, instead of everyone wondering
+    why the panel got slow. Alerts when steal stays above 30% for three
+    samples in a row (15 minutes), at most once a day."""
+    with open('/proc/stat') as f:
+        parts = f.readline().split()
+    # cpu user nice system idle iowait irq softirq steal ...
+    total = sum(int(x) for x in parts[1:9])
+    steal = int(parts[8])
+    prev = _steal_state['prev']
+    _steal_state['prev'] = (total, steal)
+    if prev is None:
+        return 'first sample'
+    dt, ds = total - prev[0], steal - prev[1]
+    pct = round(ds * 100.0 / dt, 1) if dt > 0 else 0.0
+    if pct >= 30.0:
+        _steal_state['high_streak'] += 1
+    else:
+        _steal_state['high_streak'] = 0
+    if (_steal_state['high_streak'] >= 3
+            and time.time() - _steal_state['last_alert'] > 86400):
+        _steal_state['last_alert'] = time.time()
+        try:
+            from config.email_utils import send_email
+            send_email(
+                to='website.ties@gmail.com',
+                subject=f'[VPS ALERT] CPU steal is back: {pct}%',
+                html_body=(f'<p>The host is taking our CPU again: <b>{pct}%</b> '
+                           f'steal, sustained for 15+ minutes. Expect the panel '
+                           f'to feel slow while it lasts.</p>'
+                           f'<p>This is the condition Task 11 (dedicated-CPU '
+                           f'hosting) would remove; nothing on our side is '
+                           f'broken and nothing needs restarting.</p>'),
+                text_body=f'CPU steal back at {pct}% for 15+ min. Task 11 territory.')
+        except Exception:  # noqa: BLE001
+            pass
+        return f'steal {pct}% - ALERT SENT'
+    return f'steal {pct}%'
+
+
 class Lane:
     def __init__(self, name, run, interval=None, daily_at=None, args=(), timeout=300):
         self.name = name
@@ -138,6 +182,7 @@ LANES = [
     Lane('flip_past_events', 'flip_past_events', interval=3600),
     Lane('notify_subscribers', 'notify_subscribers', interval=3600),
     Lane('autosync_payments', 'autosync_payments', interval=21600, args=('--quiet',), timeout=900),
+    Lane('steal_watch', _steal_watch, interval=300, timeout=60),
     # daily lanes — same IST times the crontab used
     Lane('finalize_work_day', 'finalize_work_day', daily_at='00:20'),
     Lane('escalate_overdue_tasks', 'escalate_overdue_tasks', daily_at='00:30'),
