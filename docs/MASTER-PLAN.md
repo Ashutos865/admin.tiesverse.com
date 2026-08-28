@@ -1,0 +1,180 @@
+# TIES Server — Master Plan (the one file to read)
+
+Written 28 Aug 2026. Simple language on purpose. Everything here is a PLAN —
+nothing has been applied yet. Each task can be done alone, one by one, in the
+order listed. The technical deep-dives live in
+[PERFORMANCE-AUDIT.md](PERFORMANCE-AUDIT.md),
+[SYSTEM-DESIGN.md](SYSTEM-DESIGN.md) and
+[CRON-AND-REDIS-DESIGN.md](CRON-AND-REDIS-DESIGN.md) — this file is the
+summary and the checklist.
+
+---
+
+## The situation in 5 lines
+
+1. Our software is light: ~50 people, small databases, mail limited by AWS
+   not by us. Two honest CPU cores would run everything comfortably.
+2. The hosting is the real problem: the provider takes ~89% of our CPU time
+   for other customers ("steal"). We effectively run on a quarter of a core.
+3. On top of that we waste some of what little we have: cron jobs restart
+   Django ~116 times every hour, and the admin panel generates most of its
+   own traffic by asking "any notifications?" every 25 seconds.
+4. RAM and disk are fine. Do not spend effort there.
+5. Fix order: stop the self-waste (cheap, this file) + move to dedicated-CPU
+   hosting (the only fix for steal). Both together = proper and fast.
+
+## The numbers that matter
+
+| Fact | Value |
+|---|---|
+| CPU our own apps used in a whole week | under 1% of what we paid for |
+| CPU the host stole since boot | 24.4 hours (≈89% sustained) |
+| Requests per day | 6,265 — 3,657 of them are the panel polling itself |
+| Real people | ~50 active of 77 accounts |
+| Django cold-starts from cron | ~116/hour, 1.16 s CPU each |
+| RAM free | ~5 GB of 8 (fine) · Disk 19/96 GB (fine) |
+
+---
+
+## THE TASK LIST — one by one, easiest first
+
+Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision needed
+
+### Task 1 🟢 Two missing daily jobs (SECURITY — do first)
+- **Problem:** two commands were written to run daily but were never put in
+  cron. Because of that, **offboarded members keep portal access** after
+  their last working day (`revoke_expired_offboarding`), and the daily Crew
+  ID checks never run (`crew_alerts`).
+- **Do:** add both as daily cron lines now (later they move into Task 7's
+  scheduler).
+- **Done when:** an offboarded test member loses access the night after
+  their date passes.
+
+### Task 2 🟢 Gunicorn one-liner
+- **Problem:** the panel can only serve 9 requests at once; 50 people
+  logging in at 9:00 queue up. Also 3 full copies of Django sit in RAM.
+- **Do:** change the service line to
+  `--threads 8 --preload --max-requests 1000 --max-requests-jitter 100`
+  → 24 slots, ~100 MB RAM back, workers self-refresh.
+- **Done when:** service restarts clean and a morning burst doesn't queue.
+
+### Task 3 🟢 Calm the notification bell
+- **Problem:** every open tab asks "anything new?" every 25 s, all day, even
+  overnight. That is most of our own traffic.
+- **Do:** ask every 60 s instead, only when the tab is actually visible, and
+  let the server answer "nothing changed" from memory (ETag/304) instead of
+  reading the database each time.
+- **Done when:** panel's own requests drop from ~3,600/day to a few hundred.
+
+### Task 4 🟢 Safety rails
+- **Problem:** no swap (a memory spike would make Linux kill processes with
+  no warning); logs grow without limits; and services can die silently —
+  BaseCamp was dead for 23 hours before anyone noticed.
+- **Do:** add a 2 GB swap file; cap journald at 100 MB and docker logs at
+  10 MB×3; add an `OnFailure` email alert to every important service.
+- **Done when:** killing a test service produces an alert email within a
+  minute.
+
+### Task 5 🔴 BaseCamp decision
+- **Problem:** BaseCamp is stopped (since 27 Aug, 23:53). Before that it was
+  crash-looping. Right now it costs nothing but does nothing.
+- **Decide:** (a) revive it — fix its database connection, give the JVM a
+  512 MB limit, restart-with-backoff; or (b) retire it — disable the service
+  and archive. **Leaving a dead service in "failed" state is the only wrong
+  option.** Your call.
+
+### Task 6 🟢 Small cleanups
+- Retire the duplicate search engine (`ties-ai-searxng-1` + its redis, port
+  9080 — nothing uses it): **~200 MB back**. Careful: `ties_searxng` (8080)
+  is Vyom's live search and `ties_redis`/`ties_postgres` are load-bearing —
+  those stay.
+- Delete the 4 stale backup DB files in /opt/admin (after one archive copy).
+- Delete the deprecated no-op command `fix_stuck_attendance`.
+- Drop the IWT sync from every-15-min to daily (registrations are closed —
+  it re-syncs an unchanging list 96×/day).
+
+### Task 7 🟡 The scheduler (biggest CPU win)
+- **Problem:** 14 cron jobs start a fresh Django ~116 times/hour; each start
+  costs 1.16 s of CPU just to import Django. That is ~3.7% of a core burned
+  continuously, and simultaneous starts caused the 16 Aug "database is
+  locked" incident.
+- **Do:** one always-on `tiesverse-scheduler` service that imports Django
+  once and runs every job on an internal timer — mail outbox every 10 s
+  (makes undo-send MORE accurate), inbound mail every 1–2 min, reminders
+  every 10 min, the daily jobs at their usual times, plus Task 1's two jobs
+  and a nightly database backup/VACUUM. Jobs run one after another, so the
+  database never sees two batch writers at once. Cron shrinks to one line
+  (restart the scheduler if it dies).
+- **All 14 existing jobs were reviewed one by one — all are legitimate**;
+  full table with each job's purpose and verdict is in
+  [CRON-AND-REDIS-DESIGN.md](CRON-AND-REDIS-DESIGN.md) Part 1.
+- **Done when:** crontab has 1 line, spawns/hour ≈ 1, all jobs show a fresh
+  heartbeat, and a stale heartbeat triggers the Task-4 alert.
+
+### Task 8 🟡 Use Redis for the panel (biggest feel-faster win)
+- **Problem:** Redis already caches the public website nicely, but the admin
+  panel never got the same treatment: every click re-reads the user's
+  groups + permissions from the database, dashboards recount the same
+  numbers per person, the bell reads the DB per poll.
+- **Do:** cache in Redis: permissions per user (5 min, cleared instantly
+  when an admin changes someone's rights — so security is never stale),
+  dashboard tiles (60 s, shared by everyone), bell state (for Task 3's
+  "nothing changed" answers), profile (5 min). Exact key names and the
+  invalidation rules are written in CRON-AND-REDIS-DESIGN.md Part 2.
+- **Done when:** Redis hit-rate >80% on permission keys and a permission
+  revocation still takes effect within seconds.
+
+### Task 9 🟡 Lighter first login
+- **Problem:** first login downloads 5.3 MB; two big libraries (certificate
+  editor + screenshot tool, ~550 KB) ship to everyone but are used by
+  almost no one.
+- **Do:** load them only when the certificate screen opens; keep vendor
+  chunks stable between deploys so browsers keep their cache.
+- **Done when:** first login ≈ 2 MB, repeat logins unchanged.
+
+### Task 10 🟡 Push instead of poll (modern upgrades, optional)
+- Inbound mail: today we check S3 every 2 min. AWS can instead notify us
+  the second mail arrives (SES → SNS webhook) — mail appears in ~1 s and
+  the polling becomes a 10-min safety sweep.
+- Nimble/YouTube: YouTube can push "channel uploaded" notifications
+  (WebSub) instead of us polling every 5 min.
+- Razorpay already works this way (webhook + 6-hourly backstop) — that one
+  is already correct, keep it.
+
+### Task 11 🔴 The real fix: hosting (decision + money)
+- **Problem:** 89% CPU steal cannot be fixed by any code. We pay for 2 cores
+  and receive about a quarter of one.
+- **Do:** move to a dedicated-CPU plan (4 vCPU, ~$25–50/month), and ideally
+  put X-Scraper's browsers on their own cheap box so office tools never
+  compete with scraping.
+- **Result:** with Tasks 1–9 done, this box will idle at ~1% and feel
+  instant for all 50 people, with room for 3–4× growth.
+
+---
+
+## What we will NOT do (so effort isn't wasted)
+
+- No extra gunicorn **workers** (threads yes, workers no — workers make
+  queueing worse on 2 contended cores).
+- No RAM optimization crusade — 5 GB is free.
+- No Postgres migration of the main databases — 8 MB SQLite files in memory
+  are faster; only the append-heavy mail-log tables move, and only if lock
+  errors ever exceed ~1/day.
+- No Celery/Kubernetes/microservices — a ~50-user system doesn't earn their
+  upkeep.
+- No touching X-Scraper or Vyom — out of scope by request; Vyom
+  (app.vyomalabs.ai, the node app + its searxng) stays exactly as is.
+
+## Corrections log (things this plan got wrong first and fixed)
+
+| Date | Correction |
+|---|---|
+| 28 Aug | "Redis is unused" → wrong. Public feeds/OTP are properly cached; it's the authenticated panel paths that bypass it. |
+| 28 Aug | "Retire ties_postgres/ties_redis" → wrong. ties_redis IS the panel's cache; ties_postgres is Vyom's DB. Only the 9080 searxng pair is a true duplicate. |
+| 28 Aug | "15 users" → measured unique IPs, undercounts NAT'd offices. Real population ~50; all capacity math updated and conclusions unchanged. |
+
+## Suggested order if doing one task per sitting
+
+1 (security) → 2 → 4 → 6 → 3 → 5 (decision) → 7 → 8 → 9 → 10 → 11 (hosting).
+Tasks 1–6 are each under an hour. 7 and 8 are an evening each. 11 is a
+purchase plus a migration evening.
