@@ -1,11 +1,12 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  FileSpreadsheet, Plus, Pencil, Trash2, BarChart3, Link2, Globe, Lock, Copy, Check,
+  FileSpreadsheet, Plus, Pencil, Trash2, BarChart3, Link2, Globe, Lock, Copy, Check, KeyRound,
 } from 'lucide-react';
 import { getForms, createForm, deleteForm } from '../../apiClient';
 import { blankForm, PUBLIC_FORMS_ORIGIN } from './formConfig';
 import { useMe } from '../../context/MeContext';
+import PortalAccessModal from './PortalAccessModal';
 
 export default function FormsListPage() {
   const { scope } = useMe();
@@ -17,6 +18,7 @@ export default function FormsListPage() {
   const [query, setQuery] = useState('');
   const [copiedId, setCopiedId] = useState(null);
   const [creating, setCreating] = useState(false);
+  const [portalOpen, setPortalOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -70,11 +72,17 @@ export default function FormsListPage() {
           </h1>
           <p style={S.sub}>Build custom forms &amp; surveys — share internally or by public link, and collect responses.</p>
         </div>
-        <button style={S.primary} disabled={creating} onClick={create}>
-          <Plus size={15} style={{ verticalAlign: -3, marginRight: 6 }} />{creating ? 'Creating…' : 'New form'}
-        </button>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <button style={S.secondary} onClick={() => setPortalOpen(true)}>
+            <KeyRound size={15} style={{ verticalAlign: -3, marginRight: 6 }} />Portal access
+          </button>
+          <button style={S.primary} disabled={creating} onClick={create}>
+            <Plus size={15} style={{ verticalAlign: -3, marginRight: 6 }} />{creating ? 'Creating…' : 'New form'}
+          </button>
+        </div>
       </div>
 
+      {portalOpen && <PortalAccessModal onClose={() => setPortalOpen(false)} />}
       <input style={S.search} placeholder="Search forms…" value={query} onChange={e => setQuery(e.target.value)} />
 
       {loading ? <div style={S.muted}>Loading…</div>
@@ -89,6 +97,7 @@ export default function FormsListPage() {
               const count = f.response_count || 0;
               const fieldCount = Array.isArray(f.schema) ? f.schema.length : 0;
               const pages = f.settings?.multi_page ? (f.settings.pages || []).length : 1;
+              const fromPortal = f.created_via === 'portal';
               return (
                 <div key={f.id} className="form-card" style={S.card}>
                   <div style={{ ...S.accentBar, background: accent }} />
@@ -102,6 +111,11 @@ export default function FormsListPage() {
                           ? <><Globe size={11} style={{ verticalAlign: -1, marginRight: 4 }} />Public</>
                           : <><Lock size={11} style={{ verticalAlign: -1, marginRight: 4 }} />Internal</>}
                       </span>
+                      {fromPortal && (
+                        <span style={S.portalPill} title={`Made on forms.tiesverse.com by ${f.owner_email || 'a portal user'}`}>
+                          <KeyRound size={11} style={{ verticalAlign: -1, marginRight: 4 }} />Portal
+                        </span>
+                      )}
                     </div>
 
                     <div style={S.cardTitle} onClick={() => navigate(`/hr/forms/${f.id}/edit`)} title={f.title}>
@@ -167,6 +181,8 @@ const S = {
   live: { color: '#047857', background: '#d1fae5' },
   draft: { color: '#b45309', background: '#fef3c7' },
   primary: { padding: '9px 16px', borderRadius: 10, border: 'none', background: 'linear-gradient(180deg,#ff9a3d,#fe7a00 58%,#ef6f00)', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: 13, flex: 'none' },
+  secondary: { padding: '9px 14px', borderRadius: 10, border: '1px solid var(--outline-variant,#d7dbe2)', background: 'transparent', color: 'var(--text-main,#374151)', fontWeight: 600, cursor: 'pointer', fontSize: 13, flex: 'none' },
+  portalPill: { fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: 'rgba(254,122,0,.12)', color: '#c2410c', whiteSpace: 'nowrap' },
   muted: { color: 'var(--text-muted,#9ca3af)' },
   empty: { textAlign: 'center', color: 'var(--text-muted,#9ca3af)', padding: 44, background: 'var(--surface,#fff)', borderRadius: 16, border: '1px solid var(--border,#e5e7eb)' },
 };

@@ -651,6 +651,14 @@ export const searchDirectory = (q) => adminFetch(`/api/career/directory?q=${enco
 
 // FORMS (custom form builder — HR/Advisory build; members + public fill)
 export const getForms = () => adminFetch('/api/career/forms');
+// forms.tiesverse.com portal management (panel side)
+export const getPortalAccess = () => adminFetch('/api/career/form-portal-access/');
+export const addPortalAccess = (email, can_create = true) => adminFetch('/api/career/form-portal-access/', 'POST', { email, can_create });
+export const updatePortalAccess = (id, data) => adminFetch(`/api/career/form-portal-access/${id}/`, 'PATCH', data);
+export const removePortalAccess = (id) => adminFetch(`/api/career/form-portal-access/${id}/`, 'DELETE');
+export const getFormPortalShares = (id) => adminFetch(`/api/career/forms/${id}/portal-shares/`);
+export const addFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'POST', { email });
+export const removeFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'DELETE', { email });
 export const getForm = (id) => adminFetch(`/api/career/forms/${id}`);
 export const createForm = (data) => adminFetch('/api/career/forms', 'POST', data);
 export const updateForm = (id, data) => adminFetch(`/api/career/forms/${id}`, 'PATCH', data);

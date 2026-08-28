@@ -1,4 +1,7 @@
 from django.urls import path, include
+
+from .views import (panel_portal_access, panel_portal_access_detail,
+                    panel_form_shares)
 from rest_framework.routers import DefaultRouter
 from .views import PositionViewSet, EnrollmentViewSet, OfferLetterViewSet, HRDepartmentViewSet, PolicyViewSet, PersonalNoteViewSet
 from .views import (
@@ -58,6 +61,10 @@ router.register(r'project-attachments', ProjectAttachmentViewSet, basename='proj
 router.register(r'task-steps', TaskStepViewSet, basename='task-step')
 
 urlpatterns = [
+    # forms.tiesverse.com management, from inside the panel
+    path('form-portal-access/', panel_portal_access, name='form-portal-access'),
+    path('form-portal-access/<int:pk>/', panel_portal_access_detail, name='form-portal-access-detail'),
+    path('forms/<int:pk>/portal-shares/', panel_form_shares, name='form-portal-shares'),
     # Public form fill (no login) — MUST precede the router so `forms/public/…`
     # is not swallowed by the `forms/<pk>/` detail route.
     path('forms/public/<str:token>/', public_form_view, name='public-form'),

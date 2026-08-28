@@ -3748,6 +3748,90 @@ def _accept_form_response(request, form, is_public):
                      'thank_you': settings_json.get('thank_you') or ''}, status=201)
 
 
+def _forms_manager(request):
+    """Panel-side gate for the forms-portal admin screens: same people who
+    manage forms today (org-wide scope)."""
+    return access.get_access_scope(request.user)[0] == 'all'
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def panel_portal_access(request):
+    """The 'Portal access' screen: who may sign in at forms.tiesverse.com.
+
+    GET  -> every key, with counts.  POST {email, can_create?} -> invite.
+    """
+    if not _forms_manager(request):
+        return Response({'error': 'Only HR / Advisory manage portal access.'}, status=403)
+    from .models import Form, FormPortalAccess, FormShare
+    if request.method == 'POST':
+        email = (request.data.get('email') or '').lower().strip()
+        if '@' not in email:
+            return Response({'error': 'Give a valid email address.'}, status=400)
+        row, _made = FormPortalAccess.objects.update_or_create(
+            email=email,
+            defaults={'can_create': bool(request.data.get('can_create', True)),
+                      'is_active': True,
+                      'granted_by_name': request.user.get_full_name() or request.user.username})
+    rows = []
+    for r in FormPortalAccess.objects.all().order_by('email'):
+        rows.append({'id': r.id, 'email': r.email, 'can_create': r.can_create,
+                     'is_active': r.is_active, 'granted_by': r.granted_by_name,
+                     'created_at': r.created_at,
+                     'forms_owned': Form.objects.filter(owner_email__iexact=r.email).count()})
+    share_only = (FormShare.objects.exclude(
+        email__in=[r['email'] for r in rows]).values_list('email', flat=True).distinct())
+    return Response({'keys': rows, 'share_only_emails': sorted(set(share_only))})
+
+
+@api_view(['PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def panel_portal_access_detail(request, pk):
+    """PATCH {can_create?|is_active?} toggles a key; DELETE removes it.
+    Either takes effect on the holder's next request (signal-flushed cache)."""
+    if not _forms_manager(request):
+        return Response({'error': 'Only HR / Advisory manage portal access.'}, status=403)
+    from .models import FormPortalAccess
+    row = FormPortalAccess.objects.filter(pk=pk).first()
+    if not row:
+        return Response({'error': 'Not found.'}, status=404)
+    if request.method == 'DELETE':
+        row.delete()
+        return Response({'ok': True})
+    for f in ('can_create', 'is_active'):
+        if f in request.data:
+            setattr(row, f, bool(request.data[f]))
+    row.save()
+    return Response({'ok': True, 'can_create': row.can_create, 'is_active': row.is_active})
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def panel_form_shares(request, pk):
+    """Panel managers hand out single-form keys too (owners do it from the
+    portal; this is the admin-side door for the same FormShare rows)."""
+    if not _forms_manager(request):
+        return Response({'error': 'Only HR / Advisory manage form sharing.'}, status=403)
+    from .models import Form, FormShare
+    form = Form.objects.filter(pk=pk).first()
+    if not form:
+        return Response({'error': 'Not found.'}, status=404)
+    if request.method == 'POST':
+        email = (request.data.get('email') or '').lower().strip()
+        if '@' not in email:
+            return Response({'error': 'Give a valid email address.'}, status=400)
+        FormShare.objects.update_or_create(
+            form=form, email=email,
+            defaults={'can_edit': bool(request.data.get('can_edit', True)),
+                      'created_by_email': (request.user.email or request.user.username)})
+    elif request.method == 'DELETE':
+        FormShare.objects.filter(
+            form=form, email=(request.data.get('email') or '').lower().strip()).delete()
+    return Response({'shares': [
+        {'email': sh.email, 'can_edit': sh.can_edit, 'added_by': sh.created_by_email}
+        for sh in form.portal_shares.all().order_by('email')]})
+
+
 class FormViewSet(viewsets.ModelViewSet):
     """Custom forms. HR / advisory / admin build & manage them; published forms
     can be filled internally (logged-in) or via a public hashed link."""
