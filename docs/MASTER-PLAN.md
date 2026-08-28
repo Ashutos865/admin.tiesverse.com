@@ -16,9 +16,9 @@ summary and the checklist.
    not by us. Two honest CPU cores would run everything comfortably.
 2. The hosting is the real problem: the provider takes ~89% of our CPU time
    for other customers ("steal"). We effectively run on a quarter of a core.
-3. On top of that we waste some of what little we have: cron jobs restart
-   Django ~116 times every hour, and the admin panel generates most of its
-   own traffic by asking "any notifications?" every 25 seconds.
+3. On top of that we wasted some of what little we had: cron jobs restarted
+   Django ~116 times every hour (fixed 29 Aug: one warm scheduler), and
+   project chat polled every 4 s even from hidden tabs (fixed 29 Aug).
 4. RAM and disk are fine. Do not spend effort there.
 5. Fix order: stop the self-waste (cheap, this file) + move to dedicated-CPU
    hosting (the only fix for steal). Both together = proper and fast.
@@ -29,9 +29,9 @@ summary and the checklist.
 |---|---|
 | CPU our own apps used in a whole week | under 1% of what we paid for |
 | CPU the host stole since boot | 24.4 hours (≈89% sustained) |
-| Requests per day | 6,265 — 3,657 of them are the panel polling itself |
+| Requests per day | 6,265 — mostly the public website's content API (cached); the panel-polling claim was wrong, see corrections log |
 | Real people | ~50 active of 77 accounts |
-| Django cold-starts from cron | ~116/hour, 1.16 s CPU each |
+| Django cold-starts from cron | was ~116/hour → now ~0 (scheduler, 29 Aug) |
 | RAM free | ~5 GB of 8 (fine) · Disk 19/96 GB (fine) |
 
 ---
@@ -151,6 +151,31 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
   instant for all 50 people, with room for 3–4× growth.
 
 ---
+
+## Gaps found after Task 7 — and where they stand (29 Aug)
+
+Moving 14 independent cron jobs into one sequential process bought the DB
+safety and the CPU win, but created four trade-offs. Honest ledger:
+
+| Gap | Status |
+|---|---|
+| A hung lane blocks the lanes behind it, silently | **CLOSED** — a watchdog thread mails once per incident when a lane overstays its timeout (proven with a fake hanging lane; kills nothing on purpose — a human decides) |
+| Mailbox grants took up to 2 min to appear (cache TTL) | **CLOSED** — mailbox/grant/admin writes flush the affected gate keys; verified live: grant and revoke land instantly |
+| One process instead of 14: scheduler death pauses all lanes | **ACCEPTED** — mitigated three ways (systemd restart in 5 s, OnFailure alert mail, cron safety line every 10 min); realistic worst case ≈ a 10-minute pause, with an email in your inbox |
+| Nimble freshness 5 min → 15 min | **DEFERRED by choice** — revert is one line whenever the Nimble team wants it |
+
+### How the system stays managed now
+- **Scoreboard:** `/opt/admin/scheduler-status.json` — every lane, runs,
+  errors, last start. Zero errors is the normal state.
+- **Manual run of any job:** `manage.py run_scheduler --once <lane>` (the
+  old commands also still work directly).
+- **Who tells you when something is wrong:** lane fails 5× → email; lane
+  hangs past its timeout → email; scheduler process dies → email + auto
+  restart; any watched service fails → email. Silence means healthy.
+- **Nightly:** both databases backed up (7 dated copies kept) at 02:30 IST.
+- **Rollback:** the old crontab is at `/root/cron-backup-pre-scheduler-*.txt`
+  — `crontab <file>` + `systemctl disable --now tiesverse-scheduler` restores
+  the previous world in under a minute.
 
 ## What we will NOT do (so effort isn't wasted)
 
