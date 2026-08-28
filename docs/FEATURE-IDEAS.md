@@ -16,7 +16,12 @@ that budget says so honestly. Effort sizes: **XS** = under an hour ·
 
 ## 0 · TIER ZERO — selected by the user for first implementation (spec ready, NOT built)
 
-> Chosen 29 Aug. Will be implemented only when the user says go.
+> Chosen 29 Aug; **go given same day - 0.1, 0.2 and 0.3 SHIPPED 29 Aug.**
+> Proofs: webinar summary hand-recounted against real rows (61-answer radio
+> matches per-option; country counts exact; 403/400 gates); forms summary
+> proven with a known-answers fixture (12/12 checks incl. former-option
+> bucketing, rating stats, heading exclusion, strict 403); responses now
+> paginate at 50.
 
 ### 0.1 Google-Forms-style ANSWERS analytics — webinar registrations
 **What:** inside Webinar Portal → Registrations, a new **"Answers analysis"**
@@ -58,7 +63,7 @@ the raw responses list. Charts identical to 0.1.
 | Webinar registrations list | per-event fetch is fine; no-event fetch pulls everything | summary endpoint aggregates server-side so analytics never needs the full list |
 | Both summaries | n/a | Redis 60 s cache; computed in one pass; charts drawn client-side from small JSON |
 
-**Status: SPEC READY — awaiting the user's go. Effort: M (a weekend) for 0.1+0.2+0.3 together, zero new RAM.**
+**Status: ✅ SHIPPED 29 Aug (all three together), zero new RAM as promised.**
 
 ---
 
