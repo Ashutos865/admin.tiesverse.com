@@ -656,7 +656,8 @@ export const createForm = (data) => adminFetch('/api/career/forms', 'POST', data
 export const updateForm = (id, data) => adminFetch(`/api/career/forms/${id}`, 'PATCH', data);
 export const deleteForm = (id) => adminFetch(`/api/career/forms/${id}`, 'DELETE');
 export const submitForm = (id, data) => adminFetch(`/api/career/forms/${id}/submit`, 'POST', data);
-export const getFormResponses = (id) => adminFetch(`/api/career/forms/${id}/responses`);
+export const getFormResponses = (id, page = 1) => adminFetch(`/api/career/forms/${id}/responses/?page=${page}`);
+export const getFormSummary = (id) => adminFetch(`/api/career/forms/${id}/summary/`).catch(() => ({ error: 'Could not load summary' }));
 // Google Sheets mirror for one form.
 export const connectFormSheet = (id, data) => adminFetch(`/api/career/forms/${id}/sheet-connect`, 'POST', data);
 export const syncFormSheet = (id) => adminFetch(`/api/career/forms/${id}/sheet-sync`, 'POST', {});

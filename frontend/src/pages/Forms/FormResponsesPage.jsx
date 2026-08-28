@@ -4,7 +4,7 @@ import { ArrowLeft, Download, Eye, Inbox, X } from 'lucide-react';
 import { getFormResponses, exportFormResponsesCsv } from '../../apiClient';
 import { isStatic } from './formConfig';
 import { useMe } from '../../context/MeContext';
-import FormAnalytics from './FormAnalytics';
+import FormSummary from './FormSummary';
 import FormShare from './FormShare';
 import FormSheetPanel from './FormSheetPanel';
 
@@ -17,12 +17,18 @@ export default function FormResponsesPage() {
   const [responses, setResponses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [viewing, setViewing] = useState(null);
+  const [tab, setTab] = useState('summary');       // 'summary' | 'individual'
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const [count, setCount] = useState(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (p = 1) => {
     setLoading(true);
-    const res = await getFormResponses(id).catch(() => ({ error: 'Failed' }));
-    if (res?.form) { setForm(res.form); setResponses(res.responses || []); }
-    else if (res?.error) { /* fall through to empty */ }
+    const res = await getFormResponses(id, p).catch(() => ({ error: 'Failed' }));
+    if (res?.form) {
+      setForm(res.form); setResponses(res.responses || []);
+      setPage(res.page || 1); setPages(res.pages || 1); setCount(res.count ?? (res.responses || []).length);
+    }
     setLoading(false);
   }, [id]);
   useEffect(() => { load(); }, [load]);
@@ -44,9 +50,9 @@ export default function FormResponsesPage() {
         <button style={S.iconBtn} onClick={() => navigate('/hr/forms')}><ArrowLeft size={18} /></button>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h1 style={S.title}>{form.title}</h1>
-          <p style={S.sub}>{responses.length} response{responses.length === 1 ? '' : 's'}</p>
+          <p style={S.sub}>{count} response{count === 1 ? '' : 's'}</p>
         </div>
-        {responses.length > 0 && (
+        {count > 0 && (
           <button style={S.primary} onClick={() => exportFormResponsesCsv(id, `${form.title || 'form'}-responses.csv`)}>
             <Download size={15} style={{ verticalAlign: -3, marginRight: 6 }} />Export CSV
           </button>
@@ -63,9 +69,21 @@ export default function FormResponsesPage() {
         <FormSheetPanel formId={id} sheetUrl={(form.settings || {}).sheet_url} onChanged={load} />
       </div>
 
-      <FormAnalytics responses={responses} />
+      {/* Google-Forms-style tabs (Tier 0.2): Summary aggregates server-side;
+          Individual pages through raw responses 50 at a time (Tier 0.3). */}
+      <div style={{ display: 'flex', gap: 8, margin: '14px 0' }}>
+        {[['summary', 'Summary'], ['individual', 'Individual']].map(([k, label]) => (
+          <button key={k} type="button" onClick={() => setTab(k)}
+            style={{ padding: '7px 16px', borderRadius: 20, cursor: 'pointer', fontWeight: 700, fontSize: 13,
+                     border: '1px solid ' + (tab === k ? '#0d0d0d' : '#d7dbe2'),
+                     background: tab === k ? '#0d0d0d' : '#fff', color: tab === k ? '#fff' : '#374151' }}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'summary' && <FormSummary formId={id} formTitle={form.title} />}
 
-      {responses.length === 0 ? (
+      {tab === 'individual' && (responses.length === 0 ? (
         <div style={S.empty}>
           <Inbox size={40} style={{ color: '#cbd0d8', marginBottom: 10 }} />
           <div>No responses yet.</div>
@@ -104,8 +122,17 @@ export default function FormResponsesPage() {
             </tbody>
           </table>
         </div>
-      )}
+      ))}
 
+      {tab === 'individual' && pages > 1 && (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'center', margin: '14px 0' }}>
+          <button type="button" disabled={page <= 1} onClick={() => load(page - 1)}
+            style={{ padding: '6px 14px', borderRadius: 8, border: '1px solid #d7dbe2', background: '#fff', cursor: page <= 1 ? 'default' : 'pointer', opacity: page <= 1 ? .5 : 1 }}>← Prev</button>
+          <span style={{ fontSize: 13, color: '#6b7280' }}>Page {page} of {pages}</span>
+          <button type="button" disabled={page >= pages} onClick={() => load(page + 1)}
+            style={{ padding: '6px 14px', borderRadius: 8, border: '1px solid #d7dbe2', background: '#fff', cursor: page >= pages ? 'default' : 'pointer', opacity: page >= pages ? .5 : 1 }}>Next →</button>
+        </div>
+      )}
       {viewing && (
         <div style={S.overlay} onMouseDown={() => setViewing(null)}>
           <div style={S.modal} onMouseDown={e => e.stopPropagation()}>
