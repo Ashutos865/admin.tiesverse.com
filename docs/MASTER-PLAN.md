@@ -141,7 +141,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
 - Razorpay already works this way (webhook + 6-hourly backstop) — that one
   is already correct, keep it.
 
-### Task 11 🔴 The real fix: hosting (decision + money)
+### Task 11 🔴 Hosting — DECLINED for now (no budget, 29 Aug) — free steal-watch added instead: the scheduler samples CPU steal every 5 min and emails if it stays over 30% for 15 min, max once/day. If those alerts start arriving regularly, that is the moment to revisit this task.
 - **Problem:** 89% CPU steal cannot be fixed by any code. We pay for 2 cores
   and receive about a quarter of one.
 - **Do:** move to a dedicated-CPU plan (4 vCPU, ~$25–50/month), and ideally
