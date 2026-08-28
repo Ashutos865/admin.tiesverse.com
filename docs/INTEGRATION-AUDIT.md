@@ -123,6 +123,26 @@ flowchart LR
 | G2 | Regular webinar registrants never reach the master sheet | HIGH (audience loss, compounds daily) | small — clone the IWT sync pattern for all events |
 | G3 | Joining-link mails may skip unsubscribed-but-paid attendees | HIGH if confirmed (paying customer harmed) | verify first (~10 min), then a one-line filter change: skip bounced/complained only |
 
+## 6b. IMPLEMENTATION STATUS — exact, as of 29 Aug 2026 (work stopped on instruction)
+
+Nothing below is deployed. "Staged" = the code edit exists locally on the
+Windows machine, uncommitted, tested only by compilation — the live system
+still has the bug until a deploy is approved.
+
+| Gap | Implemented so far | Still needed before it is real |
+|---|---|---|
+| **G3** joining links skipped for unsubscribed-but-paid | **~70% — STAGED, NOT LIVE.** `webinar_app/joining_email.py` edited: suppression now lists only bounced/junk, with a comment explaining why unsubscribed must never be skipped for transactional mail | 1) commit; 2) scp to VPS; 3) restart scheduler (the reminder lane imports it); 4) prove with a dry-run: an unsubscribed-but-confirmed test attendee must appear in "to send" |
+| **G1** notifications bell mounted nowhere | **~60% — STAGED, NOT LIVE.** `Navbar.jsx` edited: bell mounted in the topbar. Known issue already found: the wrapper uses class `portal-topbar-right` but the stylesheet styles `portal-topbar-actions` — must be corrected or the bell will sit unstyled | 1) fix the class name; 2) `npm run build`; 3) deploy dist to VPS + swap; 4) verify in a real browser: bell visible, unread badge counts, a mention actually rings it |
+| **G2** webinar registrants → master sheet | **0% — NOT STARTED.** Design settled only: clone the `iwt_webinar_outreach --sync` upsert pattern for all events, run as a scheduler lane | 1) write the sync (EventRegistration → MailContact, tagged per event, dedup by email); 2) `--dry-run` against live data to see the backfill count; 3) backfill once; 4) add as a lane; 5) verify a fresh registration appears in the master sheet |
+
+Also decided-but-not-started (from §7 backlog): all five improvement items —
+none touched.
+
+### Priority order when work resumes
+G3 first (a paying customer can be harmed **today** if a reminder lane fires
+for an unsubscribed attendee), then G2 (audience loss compounds daily), then
+G1 (dead feature, but harming no one while dead).
+
 ## 7. Improvement backlog (connected, but could be better)
 
 1. **Campaign history page** could show the engagement numbers (opens/clicks)
