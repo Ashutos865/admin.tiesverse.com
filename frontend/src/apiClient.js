@@ -384,6 +384,11 @@ export const webinarRegistrationQrUrl = (eventPk, size = 10, download = false) =
     `${API_URL}/api/webinar/registration-qr/?event_pk=${encodeURIComponent(eventPk)}&size=${size}`
     + (download ? '&download=1' : '') + `&token=${encodeURIComponent(getApiToken() || '')}`;
 
+// WEBINAR — Google-Forms-style summary of the ANSWERS for one event
+export const getAnswersSummary = (event_key) =>
+  adminFetch(`/api/webinar/answers-summary/?event_key=${encodeURIComponent(event_key)}`)
+    .catch(() => ({ error: 'Could not load summary' }));
+
 // WEBINAR — Registrations (extended, with attended column)
 export const getWebinarRegistrationsFull = (event_key = '', event_pk = '') =>
   adminFetch(`/api/webinar/registrations-full/${event_key ? `?event_key=${encodeURIComponent(event_key)}${event_pk ? `&event_pk=${encodeURIComponent(event_pk)}` : ''}` : ''}`)

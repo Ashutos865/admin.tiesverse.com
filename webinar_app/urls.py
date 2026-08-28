@@ -19,6 +19,7 @@ from .views import (
     generate_webinar_meeting, webinar_meeting_guests, webinar_meeting_guest_manage,
     webinar_revenue,
     webinar_my_access, webinar_access_admin,
+    answers_summary,
 )
 
 router = DefaultRouter()
@@ -30,6 +31,7 @@ urlpatterns = [
     path('public-events/', list_public_events, name='webinar-public-events'),
     path('register/', register_for_event, name='webinar-register'),
     path('registrations/', list_registrations, name='webinar-registrations'),
+    path('answers-summary/', answers_summary, name='answers-summary'),
     path('registrations-full/', list_registrations_extended, name='webinar-registrations-full'),
 
     # Coupons

@@ -1,4 +1,117 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getAnswersSummary } from '../../apiClient';
+
+/* Google-Forms-style summary of what people ANSWERED (Tier 0.1).
+   Pure divs for the bars — no chart library; the server ships a tiny
+   pre-aggregated JSON (cached 60 s), never the raw rows. */
+function AnswersSummary({ eventTitle }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    setLoading(true); setData(null);
+    getAnswersSummary(eventTitle).then(d => { if (alive) { setData(d); setLoading(false); } });
+    return () => { alive = false; };
+  }, [eventTitle]);
+
+  if (loading) return <div className="answers-summary"><em>Crunching answers…</em></div>;
+  if (!data || data.error) return <div className="answers-summary"><em>{data?.error || 'Could not load summary.'}</em></div>;
+
+  const exportCsv = () => {
+    const lines = [['question', 'type', 'option/answer', 'count'].join(',')];
+    const esc = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    [...data.questions, ...data.standard].forEach(q => {
+      (q.options || []).forEach(o => lines.push([esc(q.label), q.type, esc(o.label), o.count].join(',')));
+      (q.other_options || []).forEach(o => lines.push([esc(q.label), q.type, esc(o.label + ' (former option)'), o.count].join(',')));
+      (q.samples || []).forEach(t => lines.push([esc(q.label), q.type, esc(t), ''].join(',')));
+      lines.push([esc(q.label), q.type, '(skipped)', q.skipped].join(','));
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `answers-${eventTitle.slice(0, 40)}.csv`;
+    a.click();
+  };
+
+  const Card = ({ q, formerNote }) => {
+    const max = Math.max(1, ...(q.options || []).map(o => o.count),
+                         ...(q.other_options || []).map(o => o.count));
+    return (
+      <article className="answers-card">
+        <header>
+          <strong>{q.label}</strong>
+          <span className="answers-meta">{q.answered} answered · {q.skipped} skipped</span>
+        </header>
+        {(q.options || []).map(o => (
+          <div className="answers-row" key={o.label}>
+            <span className="answers-opt" title={o.label}>{o.label}</span>
+            <span className="answers-track"><span className="answers-bar" style={{ width: `${(o.count / max) * 100}%` }} /></span>
+            <span className="answers-count">{o.count}{q.answered ? ` · ${Math.round((o.count / Math.max(1, q.answered)) * 100)}%` : ''}</span>
+          </div>
+        ))}
+        {(q.other_options || []).map(o => (
+          <div className="answers-row is-former" key={'f' + o.label}>
+            <span className="answers-opt" title={o.label}>{o.label} <em>{formerNote}</em></span>
+            <span className="answers-track"><span className="answers-bar" style={{ width: `${(o.count / max) * 100}%` }} /></span>
+            <span className="answers-count">{o.count}</span>
+          </div>
+        ))}
+        {q.other_count > 0 && <div className="answers-row"><span className="answers-opt">…{q.other_count} more across smaller values</span></div>}
+        {(q.samples || []).length > 0 && (
+          <ul className="answers-samples">
+            {q.samples.map((t, i) => <li key={i}>{t}</li>)}
+          </ul>
+        )}
+      </article>
+    );
+  };
+
+  return (
+    <div className="answers-summary">
+      <div className="answers-head">
+        <strong>{data.total} registration{data.total === 1 ? '' : 's'} analysed</strong>
+        <button type="button" onClick={exportCsv}>Export CSV</button>
+      </div>
+      {(() => {
+        // Questions that duplicate built-in fields (name, email, role…) store
+        // their answers in dedicated columns, so their custom card would read
+        // a misleading "0 answered". Show only the genuinely-answered ones and
+        // say where the rest live.
+        const answeredQs = data.questions.filter(q => q.answered > 0);
+        const silent = data.questions.length - answeredQs.length;
+        return (
+          <>
+            {answeredQs.length > 0 && <h4>Custom questions</h4>}
+            {answeredQs.map(q => <Card q={q} key={q.label} formerNote="(former option)" />)}
+            {silent > 0 && (
+              <p className="answers-empty">
+                {silent} question{silent === 1 ? '' : 's'} recorded no answers here — built-in
+                fields (name, email, role…) are summarised under Standard fields below.
+              </p>
+            )}
+            {data.questions.length === 0 && (
+              <p className="answers-empty">This event has no custom form questions — the standard fields below are still summarised.</p>
+            )}
+          </>
+        );
+      })()}
+      <h4>Standard fields</h4>
+      {data.standard.filter(q => q.answered > 0).map(q => <Card q={q} key={q.label} formerNote="" />)}
+      {data.orphans.length > 0 && (
+        <>
+          <h4>Answers to removed/renamed questions</h4>
+          {data.orphans.map(q => (
+            <article className="answers-card" key={q.label}>
+              <header><strong>{q.label}</strong><span className="answers-meta">{q.answered} answered</span></header>
+              <ul className="answers-samples">{q.samples.map((t, i) => <li key={i}>{t}</li>)}</ul>
+            </article>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 import {
   CalendarDays,
   CheckCircle2,
@@ -49,6 +162,7 @@ export default function Registrations() {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [toggling, setToggling] = useState(new Set());   // ids currently being toggled
+  const [showAnswers, setShowAnswers] = useState(false);
 
   const loadRegistrations = useCallback(async () => {
     setLoading(true);
@@ -176,6 +290,15 @@ export default function Registrations() {
         ))}
       </section>
 
+      {eventFilter !== 'all' && (
+        <section className="registration-panel answers-panel">
+          <button type="button" className="answers-toggle"
+            onClick={() => setShowAnswers(s => !s)}>
+            {showAnswers ? '▾' : '▸'} Answers analysis — {eventFilter}
+          </button>
+          {showAnswers && <AnswersSummary eventTitle={eventFilter} />}
+        </section>
+      )}
       <section className="registration-panel">
         <div className="registration-toolbar">
           <label className="registration-search">

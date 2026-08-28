@@ -2233,6 +2233,158 @@ def _has_paid(row):
     return str(row.get('payment_status') or '').lower() == 'paid'
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
+def answers_summary(request):
+    """Google-Forms-style summary of what registrants ANSWERED, per question.
+
+    GET /api/webinar/answers-summary/?event_key=...
+
+    One pass over the rows, aggregated server-side, cached 60 s — the raw
+    registrations never ship to the browser for this view (Tier 0 spec).
+    Covers three layers:
+      * the event's custom form questions (custom_answers, keyed by LABEL);
+      * the built-in asked-at-registration fields (role, organization,
+        country, source, expectations, speaker question);
+      * orphan answers whose question was since renamed or deleted — shown,
+        never silently lost.
+    """
+    event_key = request.query_params.get('event_key', '').strip()
+    if not event_key:
+        return Response({'error': 'event_key is required.'}, status=400)
+    from django.core.cache import cache
+    ck = f'ans-sum:v1:{event_key}'
+    cached = cache.get(ck)
+    if cached is not None:
+        return Response(cached)
+
+    variants = _slug_variants(event_key)
+    questions = list(EventFormQuestion.objects.filter(
+        event_key__in=variants).order_by('order', 'id'))
+
+    _ph = ', '.join(f':k{i}' for i in range(len(variants)))
+    try:
+        rows = turso_client.execute(
+            f"SELECT custom_answers, role, organization, country, source, "
+            f"expectations, speaker_question FROM registrations "
+            f"WHERE event_id IN ({_ph}) ORDER BY id DESC",
+            {f'k{i}': v for i, v in enumerate(variants)})
+    except turso_client.TursoError as exc:
+        logger.error('answers_summary turso error: %s', exc)
+        return Response({'error': str(exc)}, status=503)
+
+    import json as _json
+    total = len(rows)
+    TEXT_SAMPLE = 50
+
+    def _values_of(ans, qtype):
+        """One answer -> list of option-values (checkbox may hold several)."""
+        if ans is None:
+            return []
+        if isinstance(ans, list):
+            return [str(a).strip() for a in ans if str(a).strip()]
+        text = str(ans).strip()
+        if not text:
+            return []
+        if qtype == 'checkbox':
+            return [part.strip() for part in text.split(',') if part.strip()]
+        return [text]
+
+    # parse every row once
+    parsed = []
+    for r in rows:                       # turso rows are dicts keyed by column
+        ca = r.get('custom_answers')
+        try:
+            d = _json.loads(ca) if ca else {}
+            if not isinstance(d, dict):
+                d = {}
+        except Exception:  # noqa: BLE001 — a corrupt blob is one skipped row
+            d = {}
+        parsed.append((d, r))
+
+    known_labels = set()
+    out_questions = []
+    for q in questions:
+        known_labels.add(q.label)
+        opts = [o.strip() for o in (q.options or '').split(',') if o.strip()]
+        counts = {o: 0 for o in opts}
+        other = {}
+        samples = []
+        answered = 0
+        for d, _std in parsed:
+            vals = _values_of(d.get(q.label), q.field_type)
+            if not vals:
+                continue
+            answered += 1
+            if q.field_type in ('select', 'radio', 'checkbox'):
+                for v in vals:
+                    if v in counts:
+                        counts[v] += 1
+                    else:
+                        # an option edited/removed after people answered:
+                        # bucketed visibly, never dropped
+                        other[v] = other.get(v, 0) + 1
+            else:
+                if len(samples) < TEXT_SAMPLE:
+                    samples.append(vals[0])
+        out_questions.append({
+            'label': q.label, 'type': q.field_type, 'required': q.required,
+            'answered': answered, 'skipped': total - answered,
+            'options': [{'label': o, 'count': counts[o]} for o in opts],
+            'other_options': [{'label': k, 'count': v}
+                              for k, v in sorted(other.items(), key=lambda kv: -kv[1])],
+            'samples': samples,
+        })
+
+    # orphan answers: keys with no live question (renamed/deleted questions)
+    orphan_counts = {}
+    for d, _std in parsed:
+        for k, v in d.items():
+            if k in known_labels:
+                continue
+            vals = _values_of(v, 'text')
+            if vals:
+                bucket = orphan_counts.setdefault(k, {'answered': 0, 'samples': []})
+                bucket['answered'] += 1
+                if len(bucket['samples']) < 10:
+                    bucket['samples'].append(vals[0])
+    orphans = [{'label': k, **v} for k, v in orphan_counts.items()]
+
+    # the built-in registration fields, summarized the same way
+    STD = [('role', 'choice'), ('organization', 'choice'), ('country', 'choice'),
+           ('source', 'choice'), ('expectations', 'text'), ('speaker_question', 'text')]
+    standard = []
+    for name, kind in STD:
+        answered = 0
+        counts = {}
+        samples = []
+        for _d, std in parsed:
+            raw = (std.get(name) or '').strip()
+            if not raw:
+                continue
+            answered += 1
+            if kind == 'choice':
+                key = raw if name in ('role', 'organization') else raw.title()
+                counts[key] = counts.get(key, 0) + 1
+            elif len(samples) < TEXT_SAMPLE:
+                samples.append(raw)
+        top = sorted(counts.items(), key=lambda kv: -kv[1])
+        standard.append({
+            'label': name.replace('_', ' ').title(), 'type': kind,
+            'answered': answered, 'skipped': total - answered,
+            'options': [{'label': k, 'count': v} for k, v in top[:20]],
+            'other_count': sum(v for _k, v in top[20:]),
+            'samples': samples,
+        })
+
+    payload = {'event_key': event_key, 'total': total,
+               'questions': out_questions, 'standard': standard,
+               'orphans': orphans}
+    cache.set(ck, payload, 60)
+    return Response(payload)
+
+
 def _slug_variants(text):
     """Every event_id spelling a registration might have been stored under.
 

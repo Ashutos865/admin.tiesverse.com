@@ -2015,3 +2015,23 @@ tr:hover td {
   .mail-fab-hero { transition: opacity 120ms ease; }
   .mail-fab-hero.is-going { right: 50%; bottom: 50%; transform: translate(50%, 50%); }
 }
+
+/* Answers analysis (Tier 0.1) — Google-Forms-style summary cards */
+.answers-panel{padding:12px 16px}
+.answers-toggle{background:none;border:none;cursor:pointer;font-weight:700;font-size:14px;color:var(--text-main);padding:6px 2px}
+.answers-summary{padding:8px 2px 4px}
+.answers-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.answers-head button{font-size:12px;padding:5px 10px;border:1px solid var(--outline-variant);border-radius:8px;background:var(--surface);cursor:pointer}
+.answers-summary h4{margin:16px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted)}
+.answers-card{border:1px solid var(--outline-variant);border-radius:12px;padding:12px 14px;margin-bottom:10px;background:var(--surface)}
+.answers-card header{display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}
+.answers-meta{font-size:12px;color:var(--text-muted);white-space:nowrap}
+.answers-row{display:grid;grid-template-columns:minmax(90px,220px) 1fr auto;gap:10px;align-items:center;margin:4px 0;font-size:13px}
+.answers-opt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.answers-row.is-former .answers-opt{color:var(--text-muted);font-style:italic}
+.answers-track{background:var(--surface-container-low);border-radius:6px;height:14px;overflow:hidden}
+.answers-bar{display:block;height:100%;background:var(--primary);border-radius:6px;min-width:2px}
+.answers-count{font-variant-numeric:tabular-nums;color:var(--text-muted);font-size:12px;white-space:nowrap}
+.answers-samples{max-height:220px;overflow-y:auto;margin:6px 0 0;padding-left:18px;font-size:13px}
+.answers-samples li{margin:3px 0;color:var(--text-main)}
+.answers-empty{font-size:13px;color:var(--text-muted)}
