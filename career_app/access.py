@@ -47,18 +47,24 @@ def get_member_for_user(user):
 
 
 def led_department_names(member):
-    """Set of department names this member leads."""
+    """Set of department names this member leads.
+
+    The LINK decides first (survives renames — audit gap R1); the historical
+    name-string match stays as a fallback for departments whose links were
+    never resolved, so nothing that worked before stops working.
+    """
     if not member:
         return set()
     name = (member.candidate_name or '').strip().lower()
     led = set()
-    if name:
-        for dep in HRDepartment.objects.all():
-            if name in {
-                (dep.lead_name or '').strip().lower(),
-                (dep.co_lead_name or '').strip().lower(),
-            }:
-                led.add(dep.name)
+    for dep in HRDepartment.objects.all():
+        if member.id in (dep.lead_id, dep.co_lead_id):
+            led.add(dep.name)
+        elif name and name in {
+            (dep.lead_name or '').strip().lower(),
+            (dep.co_lead_name or '').strip().lower(),
+        }:
+            led.add(dep.name)
     # Fallback: a team_lead leads the departments they're assigned to, even if
     # HR hasn't set lead_name to their exact name yet.
     if not led and (member.portal_role or '') == 'team_lead':
@@ -74,10 +80,13 @@ def team_member_ids(member):
     """Member ids on this lead's team, including the lead. SQLite-safe (the
     department overlap is computed in Python, not with a JSON __overlap query)."""
     ids = {member.id} if member else set()
-    led = led_department_names(member)
+    # Compared case-insensitively: "Content" the department and "content" in a
+    # member's assigned list are the same thing (audit gap R2 — the exact-string
+    # compare silently shrank leads' teams).
+    led = {str(d).strip().lower() for d in led_department_names(member)}
     if led:
         for m in OnboardingSubmission.objects.filter(status='verified'):
-            if any(d in (m.assigned_departments or []) for d in led):
+            if any(str(d).strip().lower() in led for d in (m.assigned_departments or [])):
                 ids.add(m.id)
     return ids
 

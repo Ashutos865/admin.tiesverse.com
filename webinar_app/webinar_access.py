@@ -51,17 +51,18 @@ def _is_org_admin(user):
 
 
 def _leads_webinar(member):
-    """Leads or co-leads either portal department."""
+    """Leads or co-leads either portal department.
+
+    Resolved through access.led_department_names — the ONE place leadership
+    is decided (links first, so renames don't strip it) — and compared
+    case-insensitively, so a department row named "webinars" counts the same
+    as "Webinars" (audit gaps R1 + R2; the old exact name__in query here
+    missed both cases).
+    """
     if not member:
         return False
-    name = (member.candidate_name or '').strip().lower()
-    if not name:
-        return False
-    for dept in HRDepartment.objects.filter(name__in=PORTAL_DEPTS):
-        if name in {(dept.lead_name or '').strip().lower(),
-                    (dept.co_lead_name or '').strip().lower()}:
-            return True
-    return False
+    led = {str(d).strip().lower() for d in access.led_department_names(member)}
+    return bool(led & {d.lower() for d in PORTAL_DEPTS})
 
 
 def _in_portal_dept(member):

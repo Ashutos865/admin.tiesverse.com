@@ -46,6 +46,18 @@ class HRDepartment(models.Model):
     description = models.TextField(blank=True)
     lead_name = models.CharField(max_length=255, blank=True)
     co_lead_name = models.CharField(max_length=255, blank=True)
+    # Leadership by LINK, not by spelling. The *_name text fields above remain
+    # the editor's input and the display value, but access is resolved through
+    # these links (dept_links.py keeps them in sync from the names): a member
+    # who is renamed keeps every lead power, which the lower-cased string
+    # comparison silently lost (access audit, gap R1). db_constraint=False
+    # matches the codebase style on turso_db, where FK enforcement is off.
+    lead = models.ForeignKey('OnboardingSubmission', null=True, blank=True,
+                             on_delete=models.SET_NULL, related_name='+',
+                             db_constraint=False)
+    co_lead = models.ForeignKey('OnboardingSubmission', null=True, blank=True,
+                                on_delete=models.SET_NULL, related_name='+',
+                                db_constraint=False)
     is_active = models.BooleanField(default=True)
     # A restricted department is invisible to HR: it is filtered out of the
     # department list and cannot be assigned to a member by anyone except a
