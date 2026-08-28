@@ -90,6 +90,66 @@ that budget says so honestly. Effort sizes: **XS** = under an hour ·
 
 ---
 
+## 5b · Proposed by the user (29 Aug): recruitment-data retention — "after the interview, the CV goes"
+
+**Status: PROPOSAL ONLY — design below, nothing implemented.**
+
+### The idea in one line
+Once a hiring decision is made, a candidate's CV file and their answered
+questions should not sit in the panel and database forever; they get
+cleaned up on a schedule, automatically.
+
+### What actually holds this data (researched, both systems)
+| Store | What | Where it physically lives |
+|---|---|---|
+| admin `career_app` | `resume` FileField | files under `resumes/` on the VPS disk + a DB row |
+| admin `FormResponse.answers` | every answered application/interview question | JSON in the DB |
+| career-site backend (separate service) | its own `resume` FileField + `resume_name` | files under `resumes/` + rows in ITS database |
+
+So a real cleanup must delete **files in two places, rows in two databases**
+— deleting only the panel row would leave orphaned CV files on disk, which
+is worse (data you hold but can no longer see).
+
+### Proposed policy (the decisions — yours to confirm)
+1. **Hired** → their application data becomes the member record's history:
+   keep (it is now employee data, different retention).
+2. **Rejected / withdrawn / ghosted** → keep for a **grace window of 90
+   days** after the decision (re-consideration, "why was I rejected"
+   queries), then purge automatically.
+3. **What survives the purge (the skeleton):** name, email, position,
+   applied/decided dates, outcome, and an optional one-line note (e.g.
+   "strong, re-approach next cycle"). Enough for "have they applied
+   before?" and rehire flags — no CV, no answers.
+4. **Purge = real deletion:** the file from disk, the DB rows, and the
+   answers JSON — in BOTH systems. Not a hidden flag.
+5. **Manual "purge now" button** per candidate for explicit requests
+   ("please delete my data") — superuser/HR-lead only, logged.
+
+### How it would work (fits the house patterns exactly)
+- One **scheduler lane**, daily, next to `purge_expired_project_chats` —
+  which is already the codebase's own precedent for exactly this idea.
+- **Dry-run first** (like every risky command here): "would purge 34
+  candidates, 31 files, 34 response rows" printed before the first live run.
+- Career-site backend gets the same lane or an API call from the admin lane.
+
+### The honest caveats
+- **Backups:** purged data still exists in the 7 nightly DB backups for up
+  to a week after purge — state this in the policy rather than pretend
+  otherwise. (Files under `resumes/` are NOT in the DB backups at all —
+  worth noting they currently have no backup either.)
+- **Mail traces:** interview scheduling emails in EmailSendLog keep the
+  candidate's address; the skeleton row makes that consistent.
+- **Legal hold:** a per-candidate "do not purge" flag for any dispute.
+- **Why bother at all:** privacy hygiene (India's DPDP Act thinking), a
+  smaller attack surface (the security audit counts every stored CV as
+  breach material), and a genuinely honest claim to candidates:
+  "your data is deleted 90 days after a decision."
+
+**Cost:** zero RAM · effort **S–M** (the lane is an evening; the career-site
+half and the skeleton migration push it toward M).
+**Decision needed from you:** the grace window (90 days proposed — could be
+30 or 180) and whether "hired = keep forever" is right.
+
 ## 6 · MCP servers — what they are and how they'd help TIES
 
 **MCP (Model Context Protocol)** is the standard that lets an AI (Claude)
