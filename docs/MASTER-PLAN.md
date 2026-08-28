@@ -93,7 +93,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
 - Drop the IWT sync from every-15-min to daily (registrations are closed —
   it re-syncs an unchanging list 96×/day).
 
-### Task 7 🟡 The scheduler (biggest CPU win)
+### Task 7 🟡 The scheduler — ✅ DONE 29 Aug (17 lanes live, 0 errors; crontab 16 lines → 1 safety line; nightly DB backups added; two edge cases caught pre-cutover: Django pins TZ to UTC so daily lanes are computed in IST explicitly, and systemd buffers stdout; daily lanes verified firing to the second at 00:45 and 00:50 IST)
 - **Problem:** 14 cron jobs start a fresh Django ~116 times/hour; each start
   costs 1.16 s of CPU just to import Django. That is ~3.7% of a core burned
   continuously, and simultaneous starts caused the 16 Aug "database is
