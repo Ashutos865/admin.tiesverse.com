@@ -40,7 +40,7 @@ summary and the checklist.
 
 Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision needed
 
-### Task 1 🟢 Two missing daily jobs (SECURITY — do first)
+### Task 1 🟢 Two missing daily jobs (SECURITY) — ✅ DONE 29 Aug (cron 00:50 + 00:55; dry-run showed 0 currently due)
 - **Problem:** two commands were written to run daily but were never put in
   cron. Because of that, **offboarded members keep portal access** after
   their last working day (`revoke_expired_offboarding`), and the daily Crew
@@ -50,7 +50,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
 - **Done when:** an offboarded test member loses access the night after
   their date passes.
 
-### Task 2 🟢 Gunicorn one-liner
+### Task 2 🟢 Gunicorn one-liner — ✅ DONE 29 Aug (24 slots; RAM 378→231 MB; smoke-tested)
 - **Problem:** the panel can only serve 9 requests at once; 50 people
   logging in at 9:00 queue up. Also 3 full copies of Django sit in RAM.
 - **Do:** change the service line to
@@ -58,7 +58,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
   → 24 slots, ~100 MB RAM back, workers self-refresh.
 - **Done when:** service restarts clean and a morning burst doesn't queue.
 
-### Task 3 🟢 Calm the notification bell
+### Task 3 🟢 Calm the standing polls — ✅ DONE 29 Aug (see corrections log: real fix was chat 4s poll → visibility-gated; ETag added to notifications endpoint)
 - **Problem:** every open tab asks "anything new?" every 25 s, all day, even
   overnight. That is most of our own traffic.
 - **Do:** ask every 60 s instead, only when the tab is actually visible, and
@@ -66,7 +66,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
   reading the database each time.
 - **Done when:** panel's own requests drop from ~3,600/day to a few hundred.
 
-### Task 4 🟢 Safety rails
+### Task 4 🟢 Safety rails — ✅ DONE 29 Aug (2G swap; journald 100M; OnFailure alerts on 4 services, test mail received in inbox)
 - **Problem:** no swap (a memory spike would make Linux kill processes with
   no warning); logs grow without limits; and services can die silently —
   BaseCamp was dead for 23 hours before anyone noticed.
@@ -83,7 +83,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
   and archive. **Leaving a dead service in "failed" state is the only wrong
   option.** Your call.
 
-### Task 6 🟢 Small cleanups
+### Task 6 🟢 Small cleanups — ✅ DONE 29 Aug (9080 searxng pair stopped reversibly, Vyom verified searching; stale DBs archived; no-op command deleted; IWT sync → daily 01:05)
 - Retire the duplicate search engine (`ties-ai-searxng-1` + its redis, port
   9080 — nothing uses it): **~200 MB back**. Careful: `ties_searxng` (8080)
   is Vyom's live search and `ties_redis`/`ties_postgres` are load-bearing —
@@ -172,6 +172,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
 | 28 Aug | "Redis is unused" → wrong. Public feeds/OTP are properly cached; it's the authenticated panel paths that bypass it. |
 | 28 Aug | "Retire ties_postgres/ties_redis" → wrong. ties_redis IS the panel's cache; ties_postgres is Vyom's DB. Only the 9080 searxng pair is a true duplicate. |
 | 28 Aug | "15 users" → measured unique IPs, undercounts NAT'd offices. Real population ~50; all capacity math updated and conclusions unchanged. |
+| 29 Aug | "The panel polls itself 3,600×/day via the bell" → wrong twice. The bell component is mounted NOWHERE (tree-shaken dead code), and the admin host's traffic is mostly the public website's content API (already nginx-cached) plus broadcast-day testing. The real standing poll was project chat at 4 s even in hidden tabs — fixed (Task 3, done differently than planned). |
 
 ## Suggested order if doing one task per sitting
 
