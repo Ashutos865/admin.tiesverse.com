@@ -59,7 +59,9 @@ different subset of these six.**
 
 ## 4. The gaps, named and ranked
 
-### R1 ❌ Leadership hangs on a spelling match
+### R1 ✅ FIXED 29 Aug — leadership is now a LINK (deployed + proven live: renamed a real lead, powers survived, display followed; 11 depts backfilled, 0 ambiguous; regression across all 70 members: zero unintended changes)
+
+#### The original finding
 `led_department_names` compares `member.candidate_name` to
 `HRDepartment.lead_name` **as lower-cased strings**. A rename, a trailing
 space, "Md." vs "Mohammed" — and the person silently stops being a lead:
@@ -72,7 +74,9 @@ certainly the class of bug you have been noticing.**
 downstream is already reading through that one function, so one fix heals
 all of them.
 
-### R2 ⚠️ Department names compared inconsistently
+### R2 ✅ FIXED 29 Aug — team scope + webinar lead check normalized; the webinar gate now resolves through access.py (one source of truth). Real repair surfaced: the CONTENT/Content split had silently shrunk one lead's team from 28 to 7
+
+#### The original finding
 Content/Finance/Nimble gates compare **case-insensitively**; the webinar
 portal's `PORTAL_DEPTS` uses **exact spellings** ('Webinar', 'Workshop',
 'Workshops', 'Webinars' — the tuple itself shows the workaround). A member
@@ -87,13 +91,17 @@ There is no place to say "this new department grants access to X".
 tier), edited in the panel, read by the gates — the `WebinarAccess`
 capability table already proves this pattern works well here.
 
-### R4 ⚠️ Webinar grants invisible without the JWT bridge
+### R4 ✅ ALREADY WIRED (verified 29 Aug) — capability grants surface through the profile serializer's codename translation; the person sees the portal on next app load. The audit's claim was based on a memory note predating that fix
+
+#### The original finding
 The grant is honoured by the API, but the person sees no entry until the
 bridge step runs; to the granting admin it looks broken.
 **Fix:** on WebinarAccess save, trigger/ensure the bridge automatically, or
 surface "pending first login" in the grant UI so it stops looking broken.
 
-### R5 ⚠️ Additive-only permission sync drifts
+### R5 ✅ FIXED 29 Aug — `sync_role_permissions --report-drift` lists every role group's extras beyond defaults (report-only, strips nothing)
+
+#### The original finding
 Removing a permission from a role's defaults never removes it from members
 who already have it. Deliberate (protects hand-granted extras) but nowhere
 stated in the panel.
@@ -122,9 +130,9 @@ flowchart LR
   AC -.cached in Redis,\nsignal-flushed ✅.- ALL
 ```
 
-## 6. Implementation status
+## 6. Implementation status (updated 29 Aug)
 
-**Nothing implemented — audit only, as instructed.** Suggested order when
+**R1, R2, R5 implemented, tested and deployed; R4 verified as already wired.** Nine live edge tests pass (rename survival, ambiguity → fallback preserved, lowercase portal dept, link clearing, cleanup); before/after snapshot across all 70 members shows zero unintended access changes. **Remaining: R3 only** (departments-as-data access mapping) — a design feature needing product decisions on which department grants what; the WebinarAccess capability table is the pattern to copy. Suggested order when
 resuming: R1 (FK leads — heals the silent-loss class everywhere at once) →
 R2 (normalize, trivial) → R4 (grant visibility) → R3 (department mapping,
 a design step) → R5 (documentation + report flag).
