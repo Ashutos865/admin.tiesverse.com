@@ -276,7 +276,10 @@ def my_form(request, pk):
         bad = _reject_file_fields(request.data.get('schema'))
         if bad:
             return bad
-    for field in ('title', 'description', 'schema', 'settings', 'theme'):
+    # is_published/visibility included so the builder's Publish flow works;
+    # the public token generates itself in Form.save().
+    for field in ('title', 'description', 'schema', 'settings', 'theme',
+                  'is_published', 'visibility'):
         if field in request.data:
             setattr(form, field, request.data[field])
     form.save()

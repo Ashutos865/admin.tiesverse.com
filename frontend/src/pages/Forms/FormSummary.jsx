@@ -5,14 +5,14 @@ import { getFormSummary } from '../../apiClient';
    The server ships a tiny pre-aggregated JSON (cached 60 s) — the raw
    responses never load for this tab. Reuses the .answers-* styles that the
    webinar Answers analysis introduced. */
-export default function FormSummary({ formId, formTitle }) {
+export default function FormSummary({ formId, formTitle, fetcher }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let alive = true;
     setLoading(true); setData(null);
-    getFormSummary(formId).then(d => { if (alive) { setData(d); setLoading(false); } });
+    (fetcher || getFormSummary)(formId).then(d => { if (alive) { setData(d); setLoading(false); } });
     return () => { alive = false; };
   }, [formId]);
 

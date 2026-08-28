@@ -22,10 +22,15 @@ const GRADIENTS = [
   'linear-gradient(160deg,#1e293b,#0f172a)',
 ];
 
-export default function FormBuilder() {
+export default function FormBuilder({ api } = {}) {
+  // The form-portal (form.tiesverse.com) reuses this whole builder by
+  // injecting its own data layer; the admin panel passes nothing and gets
+  // the original behaviour.
+  const A = { getForm, updateForm, uploadImage, getFormSenders,
+              exitPath: '/hr/forms', portal: false, ...(api || {}) };
   const { id } = useParams();
   const navigate = useNavigate();
-  const { scope } = useMe();
+  const { scope } = useMe() || {};   // portal renders outside MeContext
 
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -40,12 +45,12 @@ export default function FormBuilder() {
 
   useEffect(() => {
     (async () => {
-      const res = await getForm(id).catch(() => ({ error: 'Failed' }));
+      const res = await A.getForm(id).catch(() => ({ error: 'Failed' }));
       if (res?.id) {
         setForm({ ...res, theme: mergeTheme(res.theme), settings: mergeSettings(res.settings), schema: res.schema || [] });
       } else {
         alert(res?.error || 'Form not found.');
-        navigate('/hr/forms');
+        navigate(A.exitPath);
       }
       setLoading(false);
     })();
@@ -127,7 +132,7 @@ export default function FormBuilder() {
       theme: form.theme, settings: form.settings, visibility: form.visibility,
       is_published: form.is_published, ...extra,
     };
-    const res = await updateForm(id, payload).catch(() => ({ error: 'Failed' }));
+    const res = await A.updateForm(id, payload).catch(() => ({ error: 'Failed' }));
     setSaving(false);
     if (res?.id) { setForm(f => ({ ...f, ...res, theme: mergeTheme(res.theme), settings: mergeSettings(res.settings) })); setDirty(false); return true; }
     alert(res?.error || 'Could not save.');
@@ -144,7 +149,7 @@ export default function FormBuilder() {
     : `${window.location.origin}/forms/${form.id}`);
   const copyLink = () => { navigator.clipboard?.writeText(shareLink); setCopied(true); setTimeout(() => setCopied(false), 1600); };
 
-  if (scope !== 'all') return <div style={{ padding: 40, textAlign: 'center', color: '#9ca3af' }}>Only HR &amp; Advisory can build forms.</div>;
+  if (!A.portal && scope !== 'all') return <div style={{ padding: 40, textAlign: 'center', color: '#9ca3af' }}>Only HR &amp; Advisory can build forms.</div>;
   if (loading || !form) return <div style={{ padding: 40, color: '#9ca3af' }}>Loading…</div>;
 
   // Fields tagged with their true schema index (for drag + grouping).
@@ -171,7 +176,7 @@ export default function FormBuilder() {
     <div style={S.page}>
       {/* Top bar */}
       <div style={S.topbar}>
-        <button style={S.iconBtn} onClick={() => (dirty ? window.confirm('Discard unsaved changes?') : true) && navigate('/hr/forms')}>
+        <button style={S.iconBtn} onClick={() => (dirty ? window.confirm('Discard unsaved changes?') : true) && navigate(A.exitPath)}>
           <ArrowLeft size={18} />
         </button>
         <input style={S.titleInput} value={form.title} onChange={e => patch({ title: e.target.value })} placeholder="Form title" />
@@ -385,7 +390,7 @@ function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, o
       const file = input.files?.[0];
       if (!file) return;
       setBusy(idx);
-      const res = await uploadImage(file).catch(() => ({ error: 'Failed' }));
+      const res = await A.uploadImage(file).catch(() => ({ error: 'Failed' }));
       setBusy(null);
       const url = res?.url || res?.secure_url || res?.location;
       if (url) onUpdate(idx, { banner: url });
@@ -468,7 +473,7 @@ function DesignPanel({ theme, onChange }) {
       const file = input.files?.[0];
       if (!file) return;
       setBusy(kind);
-      const res = await uploadImage(file).catch(() => ({ error: 'Failed' }));
+      const res = await A.uploadImage(file).catch(() => ({ error: 'Failed' }));
       setBusy('');
       const url = res?.url || res?.secure_url || res?.location;
       if (url) onChange(kind === 'bg' ? { bg_type: 'image', bg_image: url } : { header_image: url });
@@ -562,7 +567,7 @@ function DesignPanel({ theme, onChange }) {
 function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink }) {
   const s = form.settings;
   const [senders, setSenders] = useState({ emails: [], domains: [], default: '' });
-  useEffect(() => { getFormSenders().then(r => setSenders(r || {})); }, []);
+  useEffect(() => { A.getFormSenders().then(r => setSenders({ emails: [], domains: [], default: '', ...((r && !r.error) ? r : {}) })).catch(() => {}); }, []);
   return (
     <div style={P.wrap}>
       <div style={P.group}>Who can access</div>
