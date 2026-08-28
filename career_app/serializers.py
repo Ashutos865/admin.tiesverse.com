@@ -259,7 +259,9 @@ class FormSerializer(serializers.ModelSerializer):
             'id', 'title', 'description', 'schema', 'theme', 'settings',
             'visibility', 'is_published', 'token', 'created_by_name',
             'response_count', 'created_at', 'updated_at',
+            'owner_email', 'created_via',
         ]
+        read_only_fields = ['owner_email', 'created_via']
         read_only_fields = ['id', 'token', 'created_by_name', 'response_count', 'created_at', 'updated_at']
 
     def get_created_by_name(self, obj):

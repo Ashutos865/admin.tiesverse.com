@@ -1281,6 +1281,10 @@ class Form(models.Model):
     schema = models.JSONField(default=list, blank=True)      # [{id,type,label,help,required,options,...}]
     theme = models.JSONField(default=dict, blank=True)       # {bg_type,bg_color,bg_image,accent,font,layout,button_text}
     settings = models.JSONField(default=dict, blank=True)    # {accepting,require_login,one_response,thank_you,close_date,collect_email}
+    # form.tiesverse.com: who owns this form on the portal (empty = panel-only)
+    # and where it was born, so the panel can label portal-created forms.
+    owner_email = models.EmailField(blank=True, db_index=True)
+    created_via = models.CharField(max_length=10, default='admin')   # 'admin' | 'portal'
     visibility = models.CharField(max_length=10, choices=VISIBILITY_CHOICES, default=VIS_INTERNAL)
     is_published = models.BooleanField(default=False)
     token = models.CharField(max_length=64, unique=True, blank=True)
@@ -1303,6 +1307,46 @@ class Form(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class FormPortalAccess(models.Model):
+    """A portal-wide key for form.tiesverse.com: this email may sign in, and
+    (with can_create) build forms of their own. Granted from the admin panel
+    only. Deactivation takes effect on the holder's next request."""
+    email = models.EmailField(unique=True)
+    can_create = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
+    granted_by_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'form_portal_access'
+
+    def save(self, *args, **kwargs):
+        self.email = (self.email or '').lower().strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.email} ({"create" if self.can_create else "edit-only"})'
+
+
+class FormShare(models.Model):
+    """A single-form key: this email may open ONE form — edit it and read its
+    responses. The share itself is an invitation; no portal-wide key needed."""
+    form = models.ForeignKey('Form', on_delete=models.CASCADE,
+                             related_name='portal_shares')
+    email = models.EmailField()
+    can_edit = models.BooleanField(default=True)
+    created_by_email = models.EmailField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'form_portal_shares'
+        unique_together = [('form', 'email')]
+
+    def save(self, *args, **kwargs):
+        self.email = (self.email or '').lower().strip()
+        super().save(*args, **kwargs)
 
 
 class FormResponse(models.Model):

@@ -3841,100 +3841,12 @@ class FormViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'])
     def summary(self, request, pk=None):
-        """Google-Forms-style per-question summary (Tier 0.2).
-
-        Aggregated server-side in one pass over the answers JSON and cached
-        60 s — the raw responses never ship to the browser for this tab.
-        """
+        """Google-Forms-style per-question summary (Tier 0.2); the engine
+        lives in form_summary.py and is shared with the form-portal."""
         if not self._can_manage():
             return Response({'error': 'Only HR / Advisory can view responses.'}, status=403)
-        from django.core.cache import cache
-        form = self.get_object()
-        ck = f'form-sum:v1:{form.pk}'
-        cached = cache.get(ck)
-        if cached is not None:
-            return Response(cached)
-
-        fields = [f for f in (form.schema or [])
-                  if f.get('type') not in ('heading', 'section', 'paragraph')]
-        rows = list(form.responses.all().order_by('-submitted_at')
-                    .values('answers', 'submitted_at', 'utm_source', 'edited_at'))
-        total = len(rows)
-        TEXT_SAMPLE = 50
-        CHOICE = ('multiple_choice', 'dropdown', 'checkboxes')
-        NUMERIC = ('number', 'rating')
-
-        questions = []
-        for f in fields:
-            fid = str(f.get('id'))
-            ftype = f.get('type') or 'short_text'
-            opts = [str(o).strip() for o in (f.get('options') or []) if str(o).strip()]
-            counts = {o: 0 for o in opts}
-            other = {}
-            samples = []
-            numbers = []
-            answered = 0
-            for r in rows:
-                ans = (r['answers'] or {}).get(fid)
-                if ans is None or ans == '' or ans == []:
-                    continue
-                vals = ([str(a).strip() for a in ans if str(a).strip()]
-                        if isinstance(ans, list) else [str(ans).strip()])
-                vals = [v for v in vals if v]
-                if not vals:
-                    continue
-                answered += 1
-                if ftype in CHOICE:
-                    for v in vals:
-                        if v in counts:
-                            counts[v] += 1
-                        else:
-                            other[v] = other.get(v, 0) + 1
-                elif ftype in NUMERIC:
-                    try:
-                        numbers.append(float(vals[0]))
-                    except ValueError:
-                        pass
-                elif len(samples) < TEXT_SAMPLE:
-                    samples.append(vals[0])
-            q = {'label': f.get('label') or 'Untitled', 'type': ftype,
-                 'answered': answered, 'skipped': total - answered,
-                 'options': [{'label': o, 'count': counts[o]} for o in opts],
-                 'other_options': [{'label': k, 'count': v}
-                                   for k, v in sorted(other.items(), key=lambda kv: -kv[1])],
-                 'samples': samples}
-            if numbers:
-                dist = {}
-                for n in numbers:
-                    key = str(int(n)) if float(n).is_integer() else str(n)
-                    dist[key] = dist.get(key, 0) + 1
-                q['options'] = [{'label': k, 'count': v}
-                                for k, v in sorted(dist.items(), key=lambda kv: float(kv[0]))]
-                q['stats'] = {'min': min(numbers), 'max': max(numbers),
-                              'avg': round(sum(numbers) / len(numbers), 2)}
-            questions.append(q)
-
-        # meta for the existing analytics strip (moved server-side)
-        tally = {}
-        by_day = {}
-        tagged = edited = 0
-        for r in rows:
-            src = (r['utm_source'] or '').strip().lower() or 'direct or untagged'
-            tally[src] = tally.get(src, 0) + 1
-            if (r['utm_source'] or '').strip():
-                tagged += 1
-            if r['edited_at']:
-                edited += 1
-            d = str(r['submitted_at'])[:10]
-            if d:
-                by_day[d] = by_day.get(d, 0) + 1
-        meta = {'sources': sorted(tally.items(), key=lambda kv: -kv[1]),
-                'by_day': sorted(by_day.items())[-14:],
-                'tagged': tagged, 'edited': edited}
-
-        payload = {'total': total, 'questions': questions, 'meta': meta}
-        cache.set(ck, payload, 60)
-        return Response(payload)
+        from .form_summary import build_form_summary
+        return Response(build_form_summary(self.get_object()))
 
     # ── Google Sheets mirror ──────────────────────────────────────────
     @action(detail=True, methods=['post'], url_path='sheet-connect')

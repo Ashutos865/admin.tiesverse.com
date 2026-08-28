@@ -101,6 +101,7 @@ urlpatterns = [
     path('api/accounts/', include('accounts_app.urls')),
     path('api/landing/', include('tiesverse_app.urls')),
     path('api/career/', include('career_app.urls')),
+    path('api/form-portal/', include('career_app.form_portal_urls')),
     path('api/webinar/', include('webinar_app.urls')),
     path('api/learn/', include('learn_app.urls')),
     path('api/docs/', include('docs_app.urls')),

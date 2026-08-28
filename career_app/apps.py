@@ -24,5 +24,10 @@ class CareerAppConfig(AppConfig):
         # to member links on save, and a member rename follows the links back.
         from . import dept_links
         dept_links.connect_signals()
+
+        # form.tiesverse.com grant caches: a revoked key must die on the
+        # holder's next request (see form_portal.py).
+        from . import form_portal
+        form_portal.connect_signals()
         # CORS for the standalone Data API is handled by
         # career_app.middleware.DataApiCorsMiddleware (see settings.MIDDLEWARE).
