@@ -115,13 +115,43 @@ flowchart LR
 | Attendance → nightly summary → overdue escalation | ✅ | finalize + escalate lanes |
 | Mail portal grants → sidebar entry appears | ✅ instant since 29 Aug | gate cache signal-invalidated, tested |
 
+## 5b. Infrastructure & monitoring — are the meters themselves connected?
+
+The server now measures a lot about itself. The question, same as everywhere
+else: does each measurement REACH a human, and through what?
+
+```mermaid
+flowchart LR
+  ST[steal-watch lane
+CPU steal every 5 min] -->|>30% for 15 min| MAIL[email alert]
+  LF[lane failures ×5] --> MAIL
+  HG[hang watchdog] --> MAIL
+  OF[service dies
+OnFailure] --> MAIL
+  SJ[scheduler-status.json
+runs/errors per lane] -->|SSH only| NOBODY[❌ no panel page]
+  CPU[load · RAM · disk] -->|SSH only| NOBODY
+  BK[nightly DB backups] -->|same disk| DISK[⚠️ no off-box copy]
+  ENG[mail engagement] --> ROWS[item rows ✅]
+```
+
+| Seam | Status | Notes |
+|---|---|---|
+| CPU steal returns → someone is told | ✅ | steal-watch lane → email, once/day max (added 29 Aug) |
+| A job fails repeatedly / hangs / a service dies → someone is told | ✅ | three alert paths, all tested (the manual-test mail landed in the inbox) |
+| **Server health → visible in the admin panel** | **❌ GAP G4** | load, steal %, RAM, disk, and the per-lane scoreboard exist only in `scheduler-status.json` + `/proc` — reachable by SSH alone. The panel has NO "system health" page; an admin cannot see CPU usage or lane status without a terminal. The natural fix: one superadmin-only endpoint that returns loadavg + steal + RAM + disk + the status JSON, and a small panel card to show it — every number is already being produced |
+| Steal/load **history** | ⚠️ | the watch alerts on the current value but stores nothing; a week of 5-min samples (tiny) would let the panel show a trend and answer "how bad was yesterday?" |
+| Backups → survive the disk dying | ⚠️ | nightly copies exist but live on the same disk (SECURITY S6 — weekly R2 copy is the cheap fix) |
+| Mail engagement → humans | ✅ | on each item's row, verified end-to-end |
+
 ## 6. The verdict — three real disconnections
 
 | # | Gap | Severity | Fix effort |
 |---|---|---|---|
 | G1 | Notifications exist; the bell showing them is mounted nowhere | HIGH (feature silently dead) | ~15 min — mount the component in Navbar, deploy |
 | G2 | Regular webinar registrants never reach the master sheet | HIGH (audience loss, compounds daily) | small — clone the IWT sync pattern for all events |
-| G3 | Joining-link mails may skip unsubscribed-but-paid attendees | HIGH if confirmed (paying customer harmed) | verify first (~10 min), then a one-line filter change: skip bounced/complained only |
+| G3 | Joining-link mails may skip unsubscribed-but-paid attendees | HIGH — CONFIRMED in code | one-line filter change: skip bounced/junk only |
+| G4 | Server health (CPU/steal/RAM/lanes) reaches SSH + email only — no panel page | MEDIUM (ops visibility) | small — one superadmin endpoint + one panel card; all numbers already produced |
 
 ## 6b. IMPLEMENTATION STATUS — exact, as of 29 Aug 2026 (work stopped on instruction)
 

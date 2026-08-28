@@ -1,0 +1,130 @@
+# TIES Platform — Access-Control (RBAC) Audit
+
+Audited 29 Aug 2026, from the real gate code. Companion to
+[INTEGRATION-AUDIT.md](INTEGRATION-AUDIT.md) (feature wiring) and
+[SECURITY-AUDIT.md](SECURITY-AUDIT.md) (attackers). **Audit only — nothing
+changed.**
+
+The question here is the one you observed: **when someone is given a role —
+content, webinar, finance, lead, anything — does that one action correctly
+change what they can do EVERYWHERE it should?** The honest answer today:
+usually yes, but through six different mechanisms that behave differently,
+and three of them have real traps.
+
+---
+
+## 1. The six sources of truth (this is the root of the problem)
+
+| # | Mechanism | Example | How a gate reads it |
+|---|---|---|---|
+| 1 | `portal_role` on the member | member / intern / team_lead / hr / admin / advisory / contractual / superuser | synced into a Django **Group** + the `is_superuser` flag by `_sync_member_group` |
+| 2 | Django Groups + default permissions | "Admins", "HR", "Advisory"… get defaults from `role_permissions.py` | `user.has_perm(...)` — now Redis-cached, signal-fresh |
+| 3 | `assigned_departments` (a JSON list of names) | ["Content", "Webinar"] | each gate reads it LIVE and compares strings |
+| 4 | `HRDepartment.lead_name` / `co_lead_name` (**text fields**) | "Priya Sharma" | `led_department_names` lower-cases and compares against the member's **candidate_name** |
+| 5 | Per-feature grant tables | `WebinarAccess` capabilities, `MailAdmin` / `Mailbox` / `MailboxGrant`, per-user `can_publish_articles` etc. | queried directly by that feature's gate |
+| 6 | `is_superuser` | checked in **67 places** | consistent only because mechanism 1 keeps the real flag in sync |
+
+One person's total access = the union of all six. That is why "I gave the
+role but the thing didn't connect" happens: **each feature listens to a
+different subset of these six.**
+
+## 2. Who listens to what — the consumer map
+
+| Feature / gate | Listens to | File |
+|---|---|---|
+| HR data scope (all/team/self) | 1 + 2 + 4 | `career_app/access.py get_access_scope` |
+| Articles/Reports (publish vs draft) | 6, perm `can_publish_articles`, **lead-of-Content via 4**, dept membership via 3 | `access.get_article_access` |
+| Content Calendar | article gate + org-wide via 1 OR 2 (dual path) | `access.get_content_calendar_access` |
+| Finance | 6, dept "finance" via 3, `portal_role=='advisory'` via 1 — **HR deliberately excluded** | `access.get_finance_access` |
+| TIES Mail portal | 6 + grant tables (5) only — deliberately role-free | `access.get_mail_access` |
+| Webinar/Workshop portal | 6, org roles via 1/2, dept lead via 4, dept member via 3 (view-only), **capability grants** via 5 | `webinar_app/webinar_access.py` |
+| Nimble monitor | dept "nimble" via 3 + lead via 4 | nimble gates in access.py |
+| Docs pages (per-team) | departments via 3 | `docs_app/views.py` |
+| Projects row-scoping | scope from 1/2/4 | `project_views.py` |
+
+## 3. The lifecycle matrix — what propagates when you act
+
+| You do this in the panel | What actually happens | Verdict |
+|---|---|---|
+| Set/replace someone's **portal_role** (Team Directory) | `_sync_member_group`: removes every other role group, adds the right one, flips `is_superuser` for the superuser role; demotions genuinely strip. Group m2m fires the cache-flush signals → effective **instantly** | ✅ properly connected (verified this session) |
+| Edit someone's **departments** | Gates read the JSON live → next request sees it | ✅ connected — with trap R2 below |
+| Make someone a **department lead** | You type their NAME into `lead_name` on the department | ⚠️ **trap R1** — string matching |
+| **Rename a member** (marriage, spelling fix) | candidate_name no longer equals lead_name → **silently loses every lead power**; no error anywhere | ❌ **R1, the worst one** |
+| Create a **new department** in HR | It exists as data — but **no gate knows it**: Content, Finance, Nimble, Webinar are hard-coded names in code. A new "Design" dept grants nothing anywhere until a developer writes a gate | ❌ **R3** |
+| Grant **webinar capabilities** (WebinarAccess) | The gate honours them — but the person's **sidebar/portal entry only appears after the JWT bridge step**; a grant without it looks like nothing happened (this bit us before — see memory/webinar-portal-access) | ⚠️ **R4** |
+| Grant `can_publish_articles` / other per-user perms | user_permissions m2m → cache-flush signal → instant | ✅ |
+| Grant a **mailbox** | gate honours it instantly (fixed this session) | ✅ |
+| **Offboard** someone | user inactive → every token dies next request; all six mechanisms moot | ✅ (verified live) |
+| Run `sync_role_permissions` after editing defaults | ADDITIVE only — new defaults granted, removed defaults **never stripped** from groups | ⚠️ R5, by design but undocumented drift |
+
+## 4. The gaps, named and ranked
+
+### R1 ❌ Leadership hangs on a spelling match
+`led_department_names` compares `member.candidate_name` to
+`HRDepartment.lead_name` **as lower-cased strings**. A rename, a trailing
+space, "Md." vs "Mohammed" — and the person silently stops being a lead:
+loses team scope, content publishing, webinar-lead powers, Nimble lead
+access. Nothing errors; things just stop appearing. **This is almost
+certainly the class of bug you have been noticing.**
+**Fix:** make the lead a real link — `lead` ForeignKey → OnboardingSubmission
+(keep the name fields as display-only). One migration, update
+`led_department_names` to read the FK, backfill by matching once. Every gate
+downstream is already reading through that one function, so one fix heals
+all of them.
+
+### R2 ⚠️ Department names compared inconsistently
+Content/Finance/Nimble gates compare **case-insensitively**; the webinar
+portal's `PORTAL_DEPTS` uses **exact spellings** ('Webinar', 'Workshop',
+'Workshops', 'Webinars' — the tuple itself shows the workaround). A member
+put in dept "webinars " (lower/extra space) passes some gates and fails
+others.
+**Fix:** one `normalize_dept()` helper used by every gate; even better, R3.
+
+### R3 ❌ Departments are data, but access is code
+HR can create any department; only the four hard-coded ones mean anything.
+There is no place to say "this new department grants access to X".
+**Fix (design):** a small `DepartmentAccess` mapping (department → feature
+tier), edited in the panel, read by the gates — the `WebinarAccess`
+capability table already proves this pattern works well here.
+
+### R4 ⚠️ Webinar grants invisible without the JWT bridge
+The grant is honoured by the API, but the person sees no entry until the
+bridge step runs; to the granting admin it looks broken.
+**Fix:** on WebinarAccess save, trigger/ensure the bridge automatically, or
+surface "pending first login" in the grant UI so it stops looking broken.
+
+### R5 ⚠️ Additive-only permission sync drifts
+Removing a permission from a role's defaults never removes it from members
+who already have it. Deliberate (protects hand-granted extras) but nowhere
+stated in the panel.
+**Fix:** document in the panel UI + a `--strict` flag on the sync command
+that reports (not strips) drift.
+
+### R6 (observation, not a bug) Six mechanisms is three too many
+Every new feature must choose which mechanisms to honour, and each choice is
+another chance for "role given but not connected." The direction that ends
+this class of bug: **every gate goes through `access.py`** (most already
+do), leads become FKs (R1), departments get their mapping table (R3), and
+feature grants keep the WebinarAccess capability pattern (already the best
+design in the codebase).
+
+## 5. Target shape (one picture)
+
+```mermaid
+flowchart LR
+  TD[Team Directory edit] --> PR[portal_role] --> G[Django Group + is_superuser\n_sync_member_group ✅]
+  TD --> DEP[assigned_departments]
+  HRD[Department editor] --> LEADFK[lead = FK (R1 fix)\nnot a name string]
+  HRD --> DACC[DepartmentAccess map (R3)\ndept → feature tier]
+  GR[Grant screens] --> CAP[capability tables\nWebinarAccess · Mailbox · perms]
+  G & DEP & LEADFK & DACC & CAP --> AC[access.py — the ONE resolver]
+  AC --> ALL[every feature gate]
+  AC -.cached in Redis,\nsignal-flushed ✅.- ALL
+```
+
+## 6. Implementation status
+
+**Nothing implemented — audit only, as instructed.** Suggested order when
+resuming: R1 (FK leads — heals the silent-loss class everywhere at once) →
+R2 (normalize, trivial) → R4 (grant visibility) → R3 (department mapping,
+a design step) → R5 (documentation + report flag).
