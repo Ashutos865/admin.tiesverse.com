@@ -79,8 +79,10 @@ def _group_perms_changed(sender, instance, action, pk_set, reverse, **kw):
 
 
 def _user_saved(sender, instance, **kw):
-    # is_active / is_superuser flips change the whole answer.
+    # is_active / is_superuser flips change the whole answer — for the mail
+    # gate too, whose 'admin' tier keys off is_superuser.
     flush_user(instance.pk)
+    cache.delete(f'gate:mail:v1:{instance.pk}')
 
 
 def _group_deleting(sender, instance, **kw):
