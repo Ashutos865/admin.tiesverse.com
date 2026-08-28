@@ -124,7 +124,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
 - **Done when:** Redis hit-rate >80% on permission keys and a permission
   revocation still takes effect within seconds.
 
-### Task 9 🟡 Lighter first login
+### Task 9 🟡 Lighter first login — ✅ VERIFIED ALREADY SATISFIED 29 Aug (all 86 routes were lazy-loaded all along; measured cold first-load = ~140 KB gzipped of our JS; the certificate editor and html2canvas cost 0 bytes until their screen opens; the only heavy item is Cloudflare's bot-protection widget on the login form, which stays. The audit's "5.3 MB first login" counted the whole dist — wrong; see corrections log. No code changed: no surgery on a healthy patient)
 - **Problem:** first login downloads 5.3 MB; two big libraries (certificate
   editor + screenshot tool, ~550 KB) ship to everyone but are used by
   almost no one.
@@ -197,6 +197,7 @@ safety and the CPU win, but created four trade-offs. Honest ledger:
 | 28 Aug | "Redis is unused" → wrong. Public feeds/OTP are properly cached; it's the authenticated panel paths that bypass it. |
 | 28 Aug | "Retire ties_postgres/ties_redis" → wrong. ties_redis IS the panel's cache; ties_postgres is Vyom's DB. Only the 9080 searxng pair is a true duplicate. |
 | 28 Aug | "15 users" → measured unique IPs, undercounts NAT'd offices. Real population ~50; all capacity math updated and conclusions unchanged. |
+| 29 Aug | "First login downloads 5.3 MB" → wrong: that was the whole dist across 86 lazy route chunks. Measured real cold first-load: ~140 KB gzipped of our JS; heavy screens load only when opened. |
 | 29 Aug | "The panel polls itself 3,600×/day via the bell" → wrong twice. The bell component is mounted NOWHERE (tree-shaken dead code), and the admin host's traffic is mostly the public website's content API (already nginx-cached) plus broadcast-day testing. The real standing poll was project chat at 4 s even in hidden tabs — fixed (Task 3, done differently than planned). |
 
 ## Suggested order if doing one task per sitting
