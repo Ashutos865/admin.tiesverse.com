@@ -103,18 +103,17 @@ There is no place to say "this new department grants access to X".
 #### The decisions that are yours (Q1 answered 29 Aug)
 1. ~~FINTIES → finance?~~ **Answered: NO — different departments.** Recorded
    in the table above; no code change needed, the gate was right all along.
-2. Should any of the currently-gateless departments grant a feature — and
-   which? Today Tech, SOCIAL MEDIA, THE BHARAT AGE, FOREIGN POLICY INDIA,
-   Linkedin, GRAPHIC and HR-the-department grant nothing beyond Docs-page
-   visibility. Options per department: keep as-is / grant an existing
-   feature tier / needs a new feature.
-3. When R3's mapping table is built, who may edit a department's access —
-   superadmin only (recommended; mirrors how WebinarAccess grants work), or
-   HR as well?
-4. (New, follows from Q1) Should a real restricted **Finance** department
-   row ever be created so the finance gate's department path becomes live —
-   or does finance stay role/superuser-only forever? Either is fine; saying
-   it out loud prevents a future dev "fixing" the unused path.
+2. ~~Gateless departments?~~ **Answered 29 Aug: NO special panel features**
+   — departments grant nothing by themselves; access flows through roles,
+   grants and (for content) assignments. This is now the recorded policy.
+3. ~~Who edits the future mapping?~~ **Answered 29 Aug: SUPER USER ONLY.**
+4. ~~Finance department?~~ **Resolved 29 Aug with live data:** a FINANCE
+   department label already exists, carried by exactly Nishu and Harsha
+   Bhadawar — both already resolve to the `finance` tier. Nothing to build.
+
+**All four questions are now answered. R3 as a build remains deliberately
+unstarted — with departments granting nothing by policy (Q2), the mapping
+table has no use-case today; revisit only if that policy changes.**
 
 #### Implementation sketch (unchanged, ready when you answer)
 A small `DepartmentAccess` table (department → feature, tier), edited in the
