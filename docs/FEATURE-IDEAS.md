@@ -14,6 +14,54 @@ that budget says so honestly. Effort sizes: **XS** = under an hour ·
 
 ---
 
+## 0 · TIER ZERO — selected by the user for first implementation (spec ready, NOT built)
+
+> Chosen 29 Aug. Will be implemented only when the user says go.
+
+### 0.1 Google-Forms-style ANSWERS analytics — webinar registrations
+**What:** inside Webinar Portal → Registrations, a new **"Answers analysis"**
+view per event that summarizes what people ANSWERED in the custom form
+fields — per question, per column — exactly the way Google Forms' "Summary"
+tab does. Not registration counts; the content of the answers.
+
+**Per question type (from the real `EventFormQuestion` schema):**
+- `select` / `radio` → count + % per option, horizontal bar (and the table)
+- `checkbox` (multi-pick) → per-option counts (one person can add to many)
+- `text` / `textarea` → response count, "skipped" count, scrollable list of
+  answers (latest first), and later optional theme grouping
+- any numeric/date types → min · median · max + a simple distribution
+- every question also shows **"skipped: N"** — non-answers are data too
+
+**How (the engine — this is where the optimization lives):**
+one endpoint `GET /api/webinar/answers-summary/?event_key=…` that
+1. loads the event's questions (types + options),
+2. makes **ONE pass** over the registrations' `custom_answers` JSON
+   (handling the known slug-variant storage and label-keyed legacy answers),
+3. returns a tiny aggregate JSON — **raw rows never ship to the browser**,
+4. cached in Redis 60 s (the house pattern), gated by the existing
+   `manage_registrations`/view capability, with a CSV export of the aggregate.
+
+**Edge cases already thought through:** options edited AFTER people answered
+→ an "other/unknown option" bucket rather than silent loss; commas inside
+checkbox answers parsed safely; 1,000+ row events fine (single pass, ~ms);
+events with zero custom questions show a clean empty state.
+
+### 0.2 The same Summary tab for the internal Forms section
+`FormResponse.answers` is `{field_id: value}` against the form's own schema —
+same summary engine, second consumer: **Form detail → "Summary" tab** next to
+the raw responses list. Charts identical to 0.1.
+
+### 0.3 Optimization findings for these two sections (audited 29 Aug, bundled into this work)
+| Finding | State today | Bundled fix |
+|---|---|---|
+| Forms → responses endpoint | **serializes EVERY response, no pagination** — the section's real weak spot | paginate (50/page) alongside the new Summary tab |
+| Webinar registrations list | per-event fetch is fine; no-event fetch pulls everything | summary endpoint aggregates server-side so analytics never needs the full list |
+| Both summaries | n/a | Redis 60 s cache; computed in one pass; charts drawn client-side from small JSON |
+
+**Status: SPEC READY — awaiting the user's go. Effort: M (a weekend) for 0.1+0.2+0.3 together, zero new RAM.**
+
+---
+
 ## 1 · Tier XS — small details that punch above their weight
 
 | # | Idea | Where | How / Why | Cost |
