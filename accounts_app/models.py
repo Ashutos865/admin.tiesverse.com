@@ -437,3 +437,8 @@ class NewsletterNotice(models.Model):
 
     def __str__(self):
         return f"{self.kind}:{self.ref} ({self.sent_count} sent)"
+
+
+# The engagement counter lives beside the mail code it belongs to; imported
+# here so Django discovers the model.
+from .clicks import EmailEngagement  # noqa: E402,F401

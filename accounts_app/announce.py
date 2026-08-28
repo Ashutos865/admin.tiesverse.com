@@ -37,6 +37,7 @@ from .newsletter import NEWSLETTER_EVENT, _send_with_unsubscribe
 logger = logging.getLogger(__name__)
 
 SITE = 'https://www.tiesverse.com'
+ADMIN = 'https://admin.tiesverse.com'      # where a counted link comes back to
 DB = 'turso_db'
 TPL_KEY = 'custom_newsletter_announce'
 CONTEXT = 'newsletter_announce'
@@ -180,10 +181,20 @@ def _button(url, text, primary=True):
             f'{_html.escape(text)}</a></td>')
 
 
-def render(item, name, kind='', ref=''):
-    """One item, one picture, one line of context, and the buttons."""
+def render(item, name, kind='', ref='', email=''):
+    """One item, one picture, one line of context, and the buttons.
+
+    Links go out through our own counter so the admin can say how many people
+    clicked, without a tracking service rewriting the address to a domain the
+    reader does not recognise. `email` is only hashed, never stored.
+    """
+    from .clicks import pixel_url, track_url
     site_url = tagged(item['site_url'], kind, ref, 'site-button')
     direct_url = tagged(item.get('direct_url') or '', kind, ref, 'direct-button')
+    if kind and ref:
+        site_url = track_url(ADMIN, site_url, kind, ref, 'site-button', email)
+        if direct_url:
+            direct_url = track_url(ADMIN, direct_url, kind, ref, 'direct-button', email)
     buttons = []
     if direct_url and item.get('direct_cta'):
         buttons.append(_button(direct_url, item['direct_cta'], primary=True))
@@ -198,6 +209,8 @@ def render(item, name, kind='', ref=''):
            ) if item.get('image') else ''
     excerpt = (f'<p style="color:#52525b;font-size:14px;line-height:1.65;margin:0 0 18px 0;">'
                f'{_html.escape(item["excerpt"])}</p>') if item.get('excerpt') else ''
+    pixel = (f'<img src="{pixel_url(ADMIN, kind, ref, email)}" alt="" width="1" height="1" '
+             f'style="display:block;width:1px;height:1px;border:0;">') if (kind and ref) else ''
     return f'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>New on Tiesverse</title></head>
 <body style="margin:0;padding:30px 15px;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
@@ -223,7 +236,19 @@ def render(item, name, kind='', ref=''):
       <p style="font-size:11px;color:#71717a;margin:0;">Questions? Write to <a href="mailto:support@tiesverse.com" style="color:#ea580c;text-decoration:underline;">support@tiesverse.com</a></p>
     </div>
   </div>
+  {pixel}
 </body></html>'''
+
+
+def _stats(kind, ref):
+    """How the last broadcast of this item did, if there was one."""
+    try:
+        from .clicks import stats_for
+        st = stats_for(kind, ref)
+        st['last_at'] = st['last_at'].isoformat() if st.get('last_at') else ''
+        return st
+    except Exception:  # noqa: BLE001 — numbers are never worth an error page
+        return None
 
 
 def subject_for(item):
@@ -330,7 +355,8 @@ def announce(request):
                          'opted_in': len(opted_in_emails()),
                          'batches': (len(todo) + BATCH_SIZE - 1) // BATCH_SIZE,
                          'batch_size': BATCH_SIZE,
-                         'progress': progress})
+                         'progress': progress,
+                         'engagement': _stats(kind, ref)})
 
     tpl = template()
     subject = subject_for(item)
@@ -341,7 +367,8 @@ def announce(request):
         contact = MailContact.objects.filter(email=test_to).first() or get_or_create_contact(test_to, name='')
         if contact is None:
             return Response({'error': 'That test address is not valid.'}, status=400)
-        ok = _send_with_unsubscribe(contact, tpl, subject, render(item, contact.name or 'there', kind, ref),
+        ok = _send_with_unsubscribe(contact, tpl, subject,
+                                    render(item, contact.name or 'there', kind, ref, contact.email),
                                     'newsletter_announce_test', event_key=f'{kind}:{ref}')
         return Response({'test': True, 'sent': ok, 'to': test_to, 'subject': subject,
                          'would_reach': len(todo)})
@@ -361,7 +388,7 @@ def announce(request):
         name=f'{item["label"]}: {item["title"]}'[:200],
         template_key=tpl.key, template_name=tpl.name, subject=subject,
         from_name=getattr(tpl, 'from_name', '') or '', from_email=resolve_from(tpl),
-        body_html=render(item, '{{name}}', kind, ref),
+        body_html=render(item, '{{name}}', kind, ref, '{{email}}'),
         recipient_count=len(todo), status='queued',
         created_by=(request.user.get_full_name() or request.user.get_username() or '')[:200],
     )
@@ -369,7 +396,7 @@ def announce(request):
         'recipients': [{'email': c.email, 'name': c.name or 'there'} for c in todo],
         'defaults': {},
         'subject_src': subject,
-        'body_src': render(item, '{{name}}', kind, ref),
+        'body_src': render(item, '{{name}}', kind, ref, '{{email}}'),
         'source': resolve_from(tpl),
         'email_field': 'email',
         'actor': (request.user.get_username() or '')[:200],

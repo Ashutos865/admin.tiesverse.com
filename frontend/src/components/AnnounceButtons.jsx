@@ -19,6 +19,7 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
   const [progress, setProgress] = useState(null);
+  const [stats, setStats] = useState(null);
   const timer = useRef(null);
 
   const say = (m) => { setNote(m); window.setTimeout(() => setNote(''), 6000); };
@@ -30,6 +31,7 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     const res = await announcePreview({ kind, ref: itemRef });
     if (res?.error) return null;
     setProgress(res.progress || null);
+    setStats(res.engagement || null);
     return res.progress || null;
   }, [kind, itemRef]);
 
@@ -107,6 +109,29 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     );
   };
 
+  // What the send achieved, once it has finished. Percentages are of the
+  // number actually delivered, which is the only honest denominator.
+  const results = () => {
+    if (!stats || !stats.sent) return null;
+    if (progress && (progress.status === 'queued' || progress.status === 'running')) return null;
+    const chip = (label, value, extra) => (
+      <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 4 }}>
+        <strong style={{ fontSize: 12, color: 'var(--text-main)' }}>{value}</strong>
+        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{label}{extra}</span>
+      </span>
+    );
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+                     padding: '3px 10px', borderRadius: 20, background: 'var(--surface-container-low)' }}
+            title={Object.entries(stats.clicks_by_placement || {})
+              .map(([k, v]) => `${k}: ${v}`).join(', ') || 'No clicks recorded yet'}>
+        {chip('sent', stats.sent.toLocaleString(), '')}
+        {chip('opened', stats.opens.toLocaleString(), ` (${stats.open_rate}%)`)}
+        {chip('clicked', stats.clicks.toLocaleString(), ` (${stats.click_rate}%)`)}
+      </span>
+    );
+  };
+
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
       <button type="button" style={btn} onClick={test} disabled={!!busy}
@@ -118,6 +143,7 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
         <Send size={13} /> {busy === 'send' ? 'Sending…' : busy === 'peek' ? 'Checking…' : 'Broadcast'}
       </button>
       {bar()}
+      {results()}
       {note && <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{note}</span>}
     </span>
   );
