@@ -190,6 +190,18 @@ safety and the CPU win, but created four trade-offs. Honest ledger:
 - No touching X-Scraper or Vyom — out of scope by request; Vyom
   (app.vyomalabs.ai, the node app + its searxng) stays exactly as is.
 
+## Related work shipped after this plan (see its own doc for proofs)
+
+- **29 Aug — Access control (RBAC):** department leadership became a real
+  link (renames no longer strip lead powers), department-name comparisons
+  normalized (one lead's team had silently shrunk 28 → 7), permission-drift
+  report added. Details + edge-test proofs: [ACCESS-CONTROL-AUDIT.md](ACCESS-CONTROL-AUDIT.md).
+- **29 Aug — Webinars page:** uploaded posters no longer hidden by a React
+  state/key bug (details in the integration audit + commit 5b69e15).
+- **29 Aug — tiesverse.com deploys:** SFTP port 65002 is the working path;
+  full-dist deploys only (the partial-deploy incident and its rule are in
+  the memory notes and INTEGRATION-AUDIT).
+
 ## Corrections log (things this plan got wrong first and fixed)
 
 | Date | Correction |
