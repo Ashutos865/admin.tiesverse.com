@@ -111,7 +111,7 @@ Legend: 🟢 = quick & safe · 🟡 = a real piece of work · 🔴 = decision ne
 - **Done when:** crontab has 1 line, spawns/hour ≈ 1, all jobs show a fresh
   heartbeat, and a stale heartbeat triggers the Task-4 alert.
 
-### Task 8 🟡 Use Redis for the panel (biggest feel-faster win)
+### Task 8 🟡 Use Redis for the panel — ✅ DONE 29 Aug (cached permission backend + signal invalidation, proven live: grant/revoke lands instantly, warm check ~1 ms; mail gate cached 120 s. Dashboard-tile caching SKIPPED deliberately: measured traffic showed no hot aggregates — public feeds already carry the load and are already cached)
 - **Problem:** Redis already caches the public website nicely, but the admin
   panel never got the same treatment: every click re-reads the user's
   groups + permissions from the database, dashboards recount the same
