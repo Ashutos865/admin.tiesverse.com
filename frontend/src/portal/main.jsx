@@ -128,4 +128,14 @@ const S = {
   pageBtn: { padding: '6px 14px', borderRadius: 8, border: '1px solid #d7dbe2', background: '#fff', cursor: 'pointer' },
 };
 
+/* Legacy fill links: the panel has always shared forms as
+   https://forms.tiesverse.com/f/<token> (a PATH, from before this portal
+   existed). Translate them into the portal's hash route before the router
+   mounts, so every link ever sent keeps working — straight to the form,
+   no login. */
+const legacy = window.location.pathname.match(/^\/f\/([^/]+)/);
+if (legacy && !window.location.hash) {
+  window.location.replace(`/#/f/${legacy[1]}`);
+}
+
 createRoot(document.getElementById('root')).render(<StrictMode><App /></StrictMode>);
