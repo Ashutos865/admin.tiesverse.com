@@ -208,7 +208,7 @@ data you wouldn't email to that third party.
 All four "yes" tools together: **≈ 500 MB** — fits the current 4 GB headroom
 with room to spare.
 
-## 8 · The crazy-ideas shelf (asked for — delivered)
+## 8 · The crazy-ideas shelf — 25 of them
 
 1. **WhatsApp ops console**: text the bot "status" → lane scoreboard; "regs
    today" → number. The WhatsApp plumbing exists; the scheduler answers.
@@ -234,6 +234,215 @@ with room to spare.
    project chat. The meeting *is* the documentation.
 10. **Sponsor packs on demand**: pick an event → one click → PDF with reach
     stats, audience splits, past-event photos, pulled live from the data.
+
+11. **Round-up donations at webinar checkout** (₹49 → "make it ₹60 to support
+    free student seats?") — the Lyft round-up pattern; Razorpay supports it.
+12. **30-day micro-missions campaign** for members: daily 5-minute tasks
+    (share a post, verify a source, welcome a newcomer) with streak badges —
+    the gamified-campaign pattern that lifts engagement ~50%.
+13. **"Adopt a webinar" sponsorship tiles**: a person/company sponsors one
+    event's student seats, name on the event page — micro-sponsorship without
+    a sales team.
+14. **Live subtitle + instant Hindi translation** of webinars (Whisper on a
+    rented GPU hour) — reach beyond English without new staff.
+15. **Yearly "TIES Wrapped"**: every member gets a personal year-in-review
+    (events helped, posts shipped, attendance streak) — shareable card =
+    recruitment marketing that writes itself.
+16. **Print-on-demand certificate frames / merch hooks** on the verify page
+    ("order a framed print") — zero inventory, small margin, real demand.
+17. **Interactive treaty explainers** (IWT, Ganges) as scroll-stories with
+    the maps already made — the content exists; the format goes viral in
+    policy circles.
+18. **Speaker green-room page**: private link with their session time, tech
+    check, questions preview — speakers stop emailing "what's my link?"
+19. **Auto-clip generator**: after each webinar, cut 3 shorts around the
+    loudest audience-reaction timestamps (chat spikes) for Reels.
+20. **Research bounty board**: publish open questions; students submit
+    answers; best gets published with byline — content pipeline + talent
+    scout in one.
+21. **Postcard-from-the-data**: monthly auto-generated infographic (events,
+    reach, new members) posted to socials by a lane — presence without
+    designers.
+22. **Ambassador QR kits**: per-campus QR posters with per-code analytics
+    (the clicks tracker already exists) — measure which campus actually
+    converts.
+23. **Failure museum page** (internal): every incident writeup (the mail
+    outage, the 89% steal day) — onboarding gold, culture statement.
+24. **"Text TIES" WhatsApp micro-CRM**: prospects message a number, get the
+    next-event card, land in the master sheet tagged 'whatsapp' — the
+    plumbing exists.
+25. **Silent-disco AMA**: after-webinar 15-min audio room with the speaker
+    for attendees only — retention hook that costs one Meet link.
+
+## 10 · Website & SEO growth (the public face)
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 50 | Google Search Console + Bing Webmaster on ALL properties | still not set up; the only way to see real queries; feeds AI search too | zero·XS |
+| 51 | FAQPage + Event + Article JSON-LD site-wide | rich results; the SEO audit already specifies it | zero·S |
+| 52 | Internal-link suggestions block under each blog post | "related reports" from tags; keeps readers 2+ pages deep | zero·S |
+| 53 | Author pages with every author's pieces | E-E-A-T signal; the author system already stores bios/photos | zero·S |
+| 54 | RSS + JSON feeds for blog/research | newsreaders, aggregators, and LLM crawlers pick you up free | zero·XS |
+| 55 | hreflang-ready Hindi landing pages for flagship reports | opens the largest untapped audience; start with 3 pages | zero·M |
+| 56 | 404 page that searches the sitemap and suggests | dead ends become journeys; one static page | zero·XS |
+| 57 | Per-brand landing pages (FPI, Bharat Age…) with live feeds | brands get shareable homes; data already in the API | zero·M |
+| 58 | "Cite this report" button (APA/BibTeX) on research | academics cite you → backlinks → rankings | zero·XS |
+| 59 | Broken-backlink reclaim: monitor who links to dead URLs | a lane checking referrers in logs; redirect = free authority | ~0·S |
+| 60 | Newsletter archive pages (public, indexed) | every past issue becomes a landing page | zero·S |
+| 61 | Speed budget CI: build fails if bundle grows >10% | protects the 140 KB first-load forever | zero·S |
+| 62 | Annual "State of X" flagship report page pattern | the linkable-asset strategy; one per brand per year | zero·L |
+| 63 | Glossary hub (100 treaty/geopolitics terms) | long-tail magnet; interlinks every article | zero·M |
+| 64 | Media kit page (logos, boilerplate, founder photos) | journalists self-serve; coverage friction drops | zero·XS |
+
+## 11 · Webinars & events — beyond what exists
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 65 | Countdown timer on event pages + in reminder mails | urgency; trivial | zero·XS |
+| 66 | One-click "invite a friend" with tracked ref | attendees recruit attendees; clicks tracker exists | zero·S |
+| 67 | Post-event feedback form auto-sent +2h (lane) | NPS per event; templates exist | zero·S |
+| 68 | Speaker one-pager generator (bio+topic+QR) for socials | Pillow compositing; every speaker shares their own card | zero·S |
+| 69 | Certificates auto-offered in follow-up mail to attendees | the chain exists; close it | zero·S |
+| 70 | "Watch trailer" 30-sec clip slot on event pages | conversion lift; upload slot only | zero·XS |
+| 71 | Recurring series support (Ep.1/2/3 linked pages) | series retention; one parent field | zero·S |
+| 72 | Group/campus registration (1 form, N seats, one payment) | colleges register classes; Razorpay amount×N | zero·M |
+| 73 | Scholarship seat codes with dignity (no "FREE" shouting) | coupon system exists; add quiet tier | zero·XS |
+| 74 | Live poll/Q&A page per event (no vendor) | one model + the chat pattern; host screen-shares it | zero·M |
+| 75 | Auto no-show re-invite lane ("missed it? recording+next date") | recovers the biggest leak in webinars | zero·S |
+| 76 | Time-zone smart display for international guests | IWT/Ganges audiences abroad; Intl API client-side | zero·XS |
+| 77 | Dry-run mode for events (test everything, zero mails) | staff rehearse safely; a flag the mail layer respects | zero·S |
+
+## 12 · Mail & marketing engine
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 78 | Preference center (topics: research/events/media) not just unsubscribe | halves list loss; MailContact tags exist | zero·S |
+| 79 | Re-engagement lane: 90-days-cold contacts get one "still want us?" | list hygiene = deliverability; auto-archive silent ones | zero·S |
+| 80 | Send-time optimization: per-contact best hour from opens history | engagement data exists; +10-20% opens typical | zero·M |
+| 81 | A/B subject testing on broadcasts (10% split, winner to rest) | worker already batches; add the split | zero·M |
+| 82 | Link-level heatmap in campaign view (which button won) | clicks_by_placement already stored; just chart it | zero·S |
+| 83 | Bounce-reason breakdown page (mailbox full vs dead domain) | SES gives reasons; suppress smarter | zero·S |
+| 84 | BIMI/logo in inboxes (needs DMARC quarantine first — S4) | brand mark beside every mail; trust at a glance | zero·S |
+| 85 | Newsletter referral program ("share your link, unlock the annual PDF") | growth loop; clicks tracker = attribution | zero·M |
+| 86 | Auto-plaintext quality pass (tables→lists) for accessibility | html_to_text exists; polish it | zero·XS |
+| 87 | Campaign calendar view (what went out when, on the Content Calendar) | one feed join; marketing sees collisions | zero·S |
+| 88 | Quiet-hours guard (no broadcasts 22:00–08:00 IST without override) | protects reputation from 2am mistakes | zero·XS |
+| 89 | Postmaster dashboards (Google/Yahoo) wired + linked in admin | free deliverability telemetry everyone forgets | zero·XS |
+
+## 13 · People, HR & member experience
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 90 | Org chart auto-drawn from departments+leads (now FK-true!) | the R1 fix made this reliable; one D3 page | zero·S |
+| 91 | Birthday/anniversary lane (opt-in) to team chat | culture for free | zero·XS |
+| 92 | Skills tags on profiles + "find me a video editor" search | staffing projects stops being tribal knowledge | zero·M |
+| 93 | Leave calendar overlay (who's out this week) on team pages | leads plan without asking around | zero·S |
+| 94 | Onboarding checklist page per newcomer (auto from role) | day-one clarity; the drip-mail's twin | zero·S |
+| 95 | Exit interview form auto-sent on offboarding approval | learning from every exit; forms system exists | zero·XS |
+| 96 | Kudos button (+1 with note) on profiles, monthly digest | recognition loop; one tiny model | zero·S |
+| 97 | Work-session weekly summary mail to each member (their own hours) | transparency; data in WorkSession already | zero·S |
+| 98 | Conflict-of-interest / dual-role flags on profiles | governance hygiene as you grow | zero·XS |
+| 99 | Printable ID-card PDF per member (Crew ID + QR verify) | events/campus presence; cert-PDF pipeline reused | zero·S |
+| 100 | Mentor pairing (senior↔new) with 3-prompt monthly check-in lane | retention; matches by dept+skills | zero·M |
+| 101 | Policy acknowledgement tracking (read+accepted versioned docs) | "did everyone read the CoC?" answered forever | zero·M |
+
+## 14 · Content & media operations
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 102 | Idea inbox → calendar triage queue (anyone submits, leads sort) | pipeline mouth widens; one status column | zero·S |
+| 103 | Per-platform checklist on items (IG done / X done / LI done) | platforms JSON exists; render as checkboxes | zero·XS |
+| 104 | Asset library page (all uploaded finals, searchable, rights-noted) | stop re-asking "where's that map?"; R2 list + tags | zero·M |
+| 105 | Caption bank: approved boilerplates + hashtags per brand | consistency without leads rewriting | zero·S |
+| 106 | Publish-time conflict warning (two brands, same hour) | calendar knows; just warn | zero·XS |
+| 107 | Repost scheduler for evergreen hits (auto-suggest 90-day-old winners) | engagement data picks candidates | zero·M |
+| 108 | Rights/consent field on media with expiry alerts | legal hygiene for faces/music | zero·S |
+| 109 | Thumbnail A/B for YouTube via nimble data patterns | you already track competitors; learn from your own | zero·M |
+| 110 | Content velocity dashboard (ideas→published lead time per team) | the ops metric that finds bottlenecks | zero·S |
+
+## 15 · Research & publications
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 111 | DOI-like permanent IDs (TIES-2026-014) + redirect layer | citable forever even if URLs change | zero·S |
+| 112 | Versioned reports (v1.1 with changelog) | corrections with integrity, not silent edits | zero·S |
+| 113 | Peer-review workflow states (draft→review→revisions→published) | the article system grows up; states exist half-way | zero·M |
+| 114 | Data appendix downloads (CSV) with each report | researchers love you; datasets get cited | zero·XS |
+| 115 | Embargo mode: page live-but-noindex until date, press gets link | professional press ops | zero·S |
+| 116 | Reading time + progress bar on longforms | completion rates up; trivial | zero·XS |
+| 117 | Annual index: everything published, one page per year | institutional memory + SEO | zero·XS |
+| 118 | Expert-quote request form ("journalist? ask our fellows") | media mentions pipeline | zero·S |
+
+## 16 · AI & automation (beyond the MCP section)
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 119 | Meeting-notes lane: Meet transcript → summary + action items → project chat | the meeting IS the documentation; API cost only | api·S |
+| 120 | First-draft ALT text for every uploaded image | accessibility + SEO in one pass | api·S |
+| 121 | Auto-tagging content/research on upload (topics, region) | search + related-posts improve silently | api·S |
+| 122 | Contact-form triage: classify (press/partnership/spam) + draft reply for approval | the email-triage pattern from the 2026 playbooks, self-hosted | api·M |
+| 123 | Weekly anomaly note ("registrations 40% below trend") appended to Monday report | numbers that explain themselves | api·S |
+| 124 | Broadcast pre-flight LLM check (broken links, tone, missing name-token) | catches the embarrassing 1% | api·S |
+| 125 | Applicant CV summarizer (3 bullets per CV, original untouched) | screening hours halve; pairs with retention purge | api·S |
+| 126 | Docs-site Q&A search ("how do I apply leave?") over your own docs | RAG on YOUR corpus; Vyom tech reused inward | api·M |
+| 127 | Hindi/English mail variant generator (draft, human approves) | audience doubles per campaign | api·S |
+| 128 | Webinar-question clustering live ("6 people asked about Article IX") | hosts answer themes not repeats | api·M |
+| 129 | Auto-changelog from git for the team ("what changed this week" in plain words) | transparency without writing it | api·XS |
+| 130 | Toxicity/PII guard on public form inputs before storage | trust + DPDP hygiene | api·S |
+| 131 | Smart dedupe suggestions in master sheet (same human, two emails) | list quality; human confirms merges | api·S |
+| 132 | Speaker-bio harvester: paste a LinkedIn URL → drafted bio card | event setup minutes not hours | api·S |
+| 133 | "Explain this chart" alt-paragraphs for report figures | accessibility that reads like analysis | api·S |
+
+## 17 · Revenue & sustainability (mission-safe)
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 134 | Supporter memberships (₹99/mo: early invites, member wall) | recurring > one-off; Razorpay subscriptions | zero·M |
+| 135 | Donation round-up + impact meter on checkout | the 2026 nonprofit pattern; measurable lift | zero·S |
+| 136 | Pay-what-you-want tier on recordings library | monetize the archive without paywalls | zero·S |
+| 137 | Institutional access (colleges: bulk seats + certificates + invoice) | one B2B motion; invoicing exists in finance | zero·M |
+| 138 | Sponsor marketplace page (inventory: events, newsletter slots, report covers) | inbound sponsors self-qualify | zero·S |
+| 139 | Grant-deadline tracker lane (curated list → alerts to Advisory) | funding ops; a fetch lane + table | ~0·S |
+| 140 | Merch drop-shipping (2 items max, print-on-demand) | identity > profit; zero inventory | zero·M |
+| 141 | Course v1: "Reading Treaties 101" (5 mails + 1 live session + cert) | productize what you already do; infra 100% exists | zero·L |
+| 142 | Transparent funding page (who funds us, live totals) | credibility moat for a policy org | zero·S |
+
+## 18 · Community, students & alumni
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 143 | Campus chapters registry + chapter pages | scale via students; Crew-ID pattern extends | zero·M |
+| 144 | Certificate wall (consented, searchable) | every cert = a public proof + backlink | zero·S |
+| 145 | Discussion threads under reports (member-only, moderated) | community around content; chat pattern reused | zero·M |
+| 146 | Annual member survey with published results | listening, visibly | zero·S |
+| 147 | Volunteer hour letters (auto-PDF for college requirements) | huge student value, trivial for you | zero·S |
+| 148 | Alumni "where are they now" opt-in map | the network compounds | zero·M |
+| 149 | Open newsletter metrics page (subscribers, open rate) | radical transparency = differentiation | zero·XS |
+| 150 | Reading circles: monthly report + guided discussion Meet | lightest possible community ritual | zero·S |
+
+## 19 · Data & analytics
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 151 | UTM taxonomy doc + enforcement (reject unknown sources) | clean attribution forever; you emit UTMs already | zero·XS |
+| 152 | Cohort view: do webinar-acquired contacts open more than subscribe-acquired? | strategy from data you have | zero·M |
+| 153 | Funnel page: visit→register→pay→attend→cert per event | the one chart leadership needs | zero·M |
+| 154 | Nightly metrics snapshot table (counts of everything) | trends without querying prod; tiny lane | <1MB·S |
+| 155 | Search-terms log on the panel's new search (what people can't find) | roadmap fuel | zero·XS |
+| 156 | Public dashboard embeds for the transparency page | Umami/own charts; credibility | zero·S |
+| 157 | "Data dictionary" doc auto-generated from models | onboarding devs + your own audits speed up | zero·S |
+
+## 20 · Infra & security extras
+
+| # | Idea | How / Why | Cost |
+|---|---|---|---|
+| 158 | Off-box backup lane → R2 (S6) + resume files included | the disk-dies scenario covered; files currently unbacked | ~0·S |
+| 159 | Quarterly restore drill (lane restores backup to /tmp, diffs schema) | backups you've never restored are hopes | zero·S |
+| 160 | Secrets rotation calendar + owner per credential | the S7 fix made routine | zero·XS |
+| 161 | Dependency audit lane (pip/npm audit weekly → mail if CVE) | the security audit's named follow-up | ~0·S |
+| 162 | Login anomaly alerts (new country/device per superuser) | cheap intrusion tripwire | zero·S |
+| 163 | Immutable audit log for permission changes (who granted what, when) | governance; signals already fire on these events | zero·S |
+| 164 | Canary tokens in the DB (fake contact that alerts if ever mailed) | breach detection for the master sheet | zero·XS |
 
 ## 9 · The anti-list (what NOT to build, so the list stays honest)
 
