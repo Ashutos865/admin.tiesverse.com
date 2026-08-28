@@ -97,16 +97,24 @@ There is no place to say "this new department grants access to X".
 | CONTENT | Articles (draft) + Content Calendar | hard-coded `content` match (case-insensitive → works) |
 | Webinar / WORKSHOP | Webinar portal (view) | hard-coded portal list |
 | NIMBLE | Nimble monitor | hard-coded `nimble` match |
-| **FINTIES** | **NOTHING — ❗ mismatch found during this research** | the finance gate looks for a department literally named `finance`; yours is `FINTIES`, so department-based finance access matches **nobody** (FINTIES people currently rely on portal_role/superuser instead) |
+| FINTIES | nothing — **CORRECT, ruled by the user 29 Aug**: FINTIES and Finance are different departments, so FINTIES must not grant the finance tier. The finance gate's `finance` department name is reserved for a real (restricted) Finance department if one is ever created; until then, finance access is role/superuser-based on purpose |
 | FOREIGN POLICY INDIA · THE BHARAT AGE · SOCIAL MEDIA · Linkedin · GRAPHIC · Tech · HR | no feature gate (Docs-page visibility only) | — |
 
-#### The decision that is yours (three questions)
-1. **FINTIES:** should membership of FINTIES grant the `finance` tier? (One
-   word from you and it is a one-line fix even before R3 is built.)
-2. Should any of the currently-gateless departments (Tech, SOCIAL MEDIA,
-   THE BHARAT AGE, …) grant anything — and what?
-3. When HR creates a brand-new department, who assigns its access mapping —
-   superadmin only (recommended, mirrors WebinarAccess), or HR too?
+#### The decisions that are yours (Q1 answered 29 Aug)
+1. ~~FINTIES → finance?~~ **Answered: NO — different departments.** Recorded
+   in the table above; no code change needed, the gate was right all along.
+2. Should any of the currently-gateless departments grant a feature — and
+   which? Today Tech, SOCIAL MEDIA, THE BHARAT AGE, FOREIGN POLICY INDIA,
+   Linkedin, GRAPHIC and HR-the-department grant nothing beyond Docs-page
+   visibility. Options per department: keep as-is / grant an existing
+   feature tier / needs a new feature.
+3. When R3's mapping table is built, who may edit a department's access —
+   superadmin only (recommended; mirrors how WebinarAccess grants work), or
+   HR as well?
+4. (New, follows from Q1) Should a real restricted **Finance** department
+   row ever be created so the finance gate's department path becomes live —
+   or does finance stay role/superuser-only forever? Either is fine; saying
+   it out loud prevents a future dev "fixing" the unused path.
 
 #### Implementation sketch (unchanged, ready when you answer)
 A small `DepartmentAccess` table (department → feature, tier), edited in the
