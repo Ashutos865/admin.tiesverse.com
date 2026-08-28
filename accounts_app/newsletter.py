@@ -89,6 +89,30 @@ def _client_ip(request):
     return (fwd.split(',')[0].strip() if fwd else request.META.get('REMOTE_ADDR', '')) or '0.0.0.0'
 
 
+def html_to_text(html, unsubscribe_url=''):
+    """A readable plain-text version of an HTML email.
+
+    A message sent as HTML alone is one of the plainest signals of bulk mail
+    there is: ordinary correspondence carries both parts. This keeps the words
+    and the links and throws away the layout.
+    """
+    import re
+    t = re.sub(r'(?is)<(script|style).*?</\1>', ' ', html or '')
+    # Keep a link's text and its address, the way a person would write it out.
+    t = re.sub(r'(?is)<a [^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+               lambda m: f'{re.sub(r"<[^>]+>", "", m.group(2)).strip()}: {m.group(1)}', t)
+    t = re.sub(r'(?i)<br\s*/?>', '\n', t)
+    t = re.sub(r'(?i)</(p|div|h1|h2|h3|tr|table)>', '\n\n', t)
+    t = re.sub(r'<[^>]+>', ' ', t)
+    import html as _h
+    t = _h.unescape(t)
+    t = re.sub(r'[ \t]+', ' ', t)
+    t = re.sub(r'\n\s*\n\s*\n+', '\n\n', t).strip()
+    if unsubscribe_url and unsubscribe_url not in t:
+        t += f'\n\nTo stop receiving these: {unsubscribe_url}'
+    return t
+
+
 def _send_with_unsubscribe(contact, tpl, subject, body, context, event_key=NEWSLETTER_EVENT):
     """Send one templated email to a contact with the unsubscribe headers and
     footer every marketing message carries; logs it."""
@@ -103,7 +127,8 @@ def _send_with_unsubscribe(contact, tpl, subject, body, context, event_key=NEWSL
                   'text-align:center">You are receiving this because you subscribed at tiesverse.com.'
                   f'<br><a href="{url}" style="color:#6b7280;text-decoration:underline">Unsubscribe</a></div>')
         body = body.replace('</body>', footer + '</body>', 1) if '</body>' in body else body + footer
-    res = send_email(contact.email, subject, body, from_email=resolve_from(tpl), enabled=True, detailed=True, headers=headers)
+    res = send_email(contact.email, subject, body, text_body=html_to_text(body, url),
+                     from_email=resolve_from(tpl), enabled=True, detailed=True, headers=headers)
     ok = bool(res.get('ok')) if isinstance(res, dict) else bool(res)
     EmailSendLog.objects.create(
         recipient_email=contact.email, recipient_name=contact.name or '', template_key=tpl.key,

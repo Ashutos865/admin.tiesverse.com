@@ -52,6 +52,25 @@ BATCH_SIZE = 200
 BATCH_PAUSE_SECONDS = 90
 
 
+def tagged(url, kind, ref, placement):
+    """The same address, marked so Analytics can attribute the visit.
+
+    Only our own pages are tagged: adding parameters to somebody else's link
+    (a YouTube video, a partner's site) is at best noise and at worst breaks
+    their routing.
+    """
+    if not url or 'tiesverse.com' not in url:
+        return url
+    from urllib.parse import urlencode, urlparse, parse_qsl, urlunparse
+    parts = urlparse(url)
+    q = dict(parse_qsl(parts.query))
+    q.setdefault('utm_source', 'newsletter')
+    q.setdefault('utm_medium', 'email')
+    q.setdefault('utm_campaign', f'{kind}-{ref}'[:60])
+    q.setdefault('utm_content', placement)
+    return urlunparse(parts._replace(query=urlencode(q)))
+
+
 def _url(raw):
     """An address typed without a scheme (vyomalabs.ai) is not a link an email
     client can open: it resolves against the message itself and the button
@@ -152,24 +171,31 @@ def _button(url, text, primary=True):
     bg = '#09090b' if primary else '#ffffff'
     fg = '#ffffff' if primary else '#09090b'
     border = '' if primary else 'border:1px solid #d4d4d8;'
+    # quote=False: an ampersand between query parameters must stay an
+    # ampersand. Escaped to &amp; it reaches some clients as part of the
+    # parameter name, and the UTM tags arrive mangled.
     return (f'<td style="border-radius:9px;background:{bg};{border}">'
-            f'<a href="{_html.escape(url)}" target="_blank" style="display:inline-block;padding:11px 22px;'
+            f'<a href="{_html.escape(url, quote=False)}" target="_blank" style="display:inline-block;padding:11px 22px;'
             f'font-size:14px;font-weight:700;color:{fg};text-decoration:none;border-radius:9px;">'
             f'{_html.escape(text)}</a></td>')
 
 
-def render(item, name):
+def render(item, name, kind='', ref=''):
     """One item, one picture, one line of context, and the buttons."""
+    site_url = tagged(item['site_url'], kind, ref, 'site-button')
+    direct_url = tagged(item.get('direct_url') or '', kind, ref, 'direct-button')
     buttons = []
-    if item.get('direct_url') and item.get('direct_cta'):
-        buttons.append(_button(item['direct_url'], item['direct_cta'], primary=True))
+    if direct_url and item.get('direct_cta'):
+        buttons.append(_button(direct_url, item['direct_cta'], primary=True))
         buttons.append('<td style="width:10px;"></td>')
-        buttons.append(_button(item['site_url'], item['site_cta'], primary=False))
+        buttons.append(_button(site_url, item['site_cta'], primary=False))
     else:
-        buttons.append(_button(item['site_url'], item['site_cta'], primary=True))
-    img = (f'<a href="{_html.escape(item["direct_url"] or item["site_url"])}" style="text-decoration:none;">'
-           f'<img src="{_html.escape(item["image"])}" alt="" width="452" style="display:block;width:100%;'
-           f'height:auto;border-radius:10px;margin:0 0 16px 0;"></a>') if item.get('image') else ''
+        buttons.append(_button(site_url, item['site_cta'], primary=True))
+    # The picture is not itself a link. Three links (image, button, button) is
+    # the shape of an advert; one destination is the shape of a note.
+    img = (f'<img src="{_html.escape(item["image"])}" alt="" width="452" '
+           f'style="display:block;width:100%;height:auto;border-radius:10px;margin:0 0 16px 0;">'
+           ) if item.get('image') else ''
     excerpt = (f'<p style="color:#52525b;font-size:14px;line-height:1.65;margin:0 0 18px 0;">'
                f'{_html.escape(item["excerpt"])}</p>') if item.get('excerpt') else ''
     return f'''<!DOCTYPE html>
@@ -186,6 +212,9 @@ def render(item, name):
       <h1 style="color:#09090b;font-size:20px;font-weight:700;line-height:1.35;margin:0 0 12px 0;">{_html.escape(item['title'])}</h1>
       {excerpt}
       <table role="presentation" border="0" cellpadding="0" cellspacing="0"><tr>{''.join(buttons)}</tr></table>
+      <p style="color:#71717a;font-size:13px;line-height:1.65;margin:20px 0 0 0;">
+        If you would rather read it later, the link keeps working.
+      </p>
       <hr style="border:none;border-top:1px solid #f4f4f5;margin:26px 0 16px 0;">
       <p style="margin:0;font-size:13px;color:#71717a;">Warm regards,</p>
       <p style="margin:3px 0 0 0;font-size:14px;font-weight:700;color:#18181b;">Tiesverse Team</p>
@@ -195,6 +224,25 @@ def render(item, name):
     </div>
   </div>
 </body></html>'''
+
+
+def subject_for(item):
+    """A subject in the register of a person, not a campaign.
+
+    "New on Tiesverse: X" is the shape of every marketing blast in the inbox.
+    Naming the thing, and what it is, reads as somebody telling you something.
+    """
+    title = (item.get('title') or '').strip()
+    kind = (item.get('label') or '').lower()
+    if 'blog' in kind:
+        return f'{title}'[:300]
+    if 'report' in kind or 'timeline' in kind or 'explainer' in kind:
+        return f'{title} (our new {kind.replace("new ", "")})'[:300]
+    if 'newsroom' in kind:
+        return f'{title}, our latest from the newsroom'[:300]
+    if 'tech' in kind:
+        return f'{title} is live'[:300]
+    return f'{title}'[:300]
 
 
 def template():
@@ -285,7 +333,7 @@ def announce(request):
                          'progress': progress})
 
     tpl = template()
-    subject = f'New on Tiesverse: {item["title"]}'[:300]
+    subject = subject_for(item)
 
     test_to = str(data.get('test_to') or '').strip().lower()
     if test_to:
@@ -293,7 +341,7 @@ def announce(request):
         contact = MailContact.objects.filter(email=test_to).first() or get_or_create_contact(test_to, name='')
         if contact is None:
             return Response({'error': 'That test address is not valid.'}, status=400)
-        ok = _send_with_unsubscribe(contact, tpl, subject, render(item, contact.name or 'there'),
+        ok = _send_with_unsubscribe(contact, tpl, subject, render(item, contact.name or 'there', kind, ref),
                                     'newsletter_announce_test', event_key=f'{kind}:{ref}')
         return Response({'test': True, 'sent': ok, 'to': test_to, 'subject': subject,
                          'would_reach': len(todo)})
@@ -313,7 +361,7 @@ def announce(request):
         name=f'{item["label"]}: {item["title"]}'[:200],
         template_key=tpl.key, template_name=tpl.name, subject=subject,
         from_name=getattr(tpl, 'from_name', '') or '', from_email=resolve_from(tpl),
-        body_html=render(item, '{{name}}'),
+        body_html=render(item, '{{name}}', kind, ref),
         recipient_count=len(todo), status='queued',
         created_by=(request.user.get_full_name() or request.user.get_username() or '')[:200],
     )
@@ -321,7 +369,7 @@ def announce(request):
         'recipients': [{'email': c.email, 'name': c.name or 'there'} for c in todo],
         'defaults': {},
         'subject_src': subject,
-        'body_src': render(item, '{{name}}'),
+        'body_src': render(item, '{{name}}', kind, ref),
         'source': resolve_from(tpl),
         'email_field': 'email',
         'actor': (request.user.get_username() or '')[:200],
