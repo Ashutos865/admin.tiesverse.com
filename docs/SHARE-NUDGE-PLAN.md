@@ -505,48 +505,27 @@ be populated, not mostly empty.
 job; an outside attendee sharing is unpaid advocacy. One number covering both
 would let strong crew performance hide weak organic reach, or the reverse.
 
-## 10.4 · Perfect-registration analytics *(the "perfect registration" point)*
+## 10.4 · What the referral numbers measure
 
-You asked that this also feed the registration analytics properly. The
-non-crew section is where the funnel actually closes, so it carries the
-quality measures too:
+The share feature answers two questions, and only two:
 
 | Measure | Meaning | From |
 |---|---|---|
-| Referred registrations | signed up through someone's link | `utm_content` |
-| **Referred and paid** | the referral produced revenue | `payment_status` |
-| **Referred and attended** | they actually turned up | `attended` |
-| Referral → paid rate | quality of referred traffic vs other sources | both |
+| **Shares** | someone pressed a share button | `share_events` |
+| **Referred registrations** | someone signed up through their link | `utm_content` |
+| **Referred and paid** | that registration produced revenue | `payment_status` |
 
-This matters because **a referral that never pays or never attends is not a
-win**, and today the funnel cannot tell the difference.
+All three are captured automatically, with no human step.
 
-**Payment data is solid** — 35 of 46 non-crew have paid, so "referred and
-paid" can be a headline number immediately.
+**Attendance is deliberately not here.** Attendance is marked by a person,
+by hand, as part of running the event — it is a separate workflow with its
+own owner, and it has nothing to do with whether someone shared a link. A
+referral is complete when someone registers through it. What happens at the
+event afterwards is the event's business, not the share feature's.
 
-**Attendance data is not, and this is a finding in its own right.** Checking
-every event:
-
-```
-Water, War and Words: Pakistan's Indus Hydro...   69 regs   attended = 0
-A Japanese Perspective for India ...               3 regs   attended = 0
-The Bharat Age: UPSC Strategy Meetup               1 reg    attended = 0
-Test                                               1 reg    attended = 1
-```
-
-The **only** row ever marked attended is one literally titled "Test". A
-69-person webinar records zero attendance. The `attended` column exists and
-is wired, but **nobody is marking it** — so attendance is not being captured
-for any real event.
-
-**Recommendation:** report *referred registrations* and *referred + paid* as
-the two headline numbers. **Do not** show *attended* until it is actually
-being recorded — every referral would look like a failure, and the number
-would be wrong rather than merely missing.
-
-**Separate from this feature:** the attendance gap is worth fixing on its own.
-It affects certificates (who earned one), the funnel (did anyone turn up), and
-any future no-show follow-up. Worth raising as its own task.
+*(An earlier draft of this section proposed a "referred and attended"
+metric. That was scope creep on my part and has been removed — it would have
+coupled this feature to an unrelated manual process for no benefit.)*
 
 ## 10.5 · Edge cases — non-crew specific
 

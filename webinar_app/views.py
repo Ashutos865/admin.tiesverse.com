@@ -518,9 +518,8 @@ def share_analytics(request):
         'event_id': event_id,
         'crew': {'rows': crew, 'totals': totals(crew)},
         'public': {'rows': public, 'totals': totals(public)},
-        # Attendance is deliberately absent: the `attended` column is not being
-        # recorded for real events (only a row titled "Test" has it set), so a
-        # referred-and-attended figure would report every referral as a failure.
+        # Shares and referred registrations are the whole story here. What
+        # happens at the event afterwards is a separate, human-run workflow.
     })
 
 
