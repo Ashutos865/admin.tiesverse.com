@@ -10,9 +10,9 @@ X-Scraper is explicitly out of scope and untouched.*
 `perf_counter()` around the real DRF stack.
 
 > **The headline, measured rather than assumed:** on `/api/career/onboarding/`
-> the SQL costs **4 ms** and the surrounding Python costs **190 ms**. The
+> the SQL costs **~4 ms** and the surrounding Python costs the other **~125 ms**. The
 > database is 2% of the problem. Tuning SQLite PRAGMAs on this box saves
-> **0.017 ms**; fixing one N+1 pattern saves **54 ms**. §9–12 hold the wins;
+> **0.017 ms**; fixing one N+1 pattern saves **77 ms**. §9–12 hold the wins;
 > §13 explains why most of the popular advice does not apply here.
 >
 > Profiling also surfaced a **reliability bug**: the 30 s `busy_timeout` is
@@ -148,8 +148,8 @@ warmed, repeated):
 
 | Endpoint | Queries | Time | Payload |
 |---|---|---|---|
-| `/api/career/directory/` | **158** | **638 ms** | 56.8 KB |
-| `/api/career/onboarding/` | **226** | **149 ms** | 91.5 KB |
+| `/api/career/directory/` | **158** | **139 ms** | 57.0 KB |
+| `/api/career/onboarding/` | **226** | **127 ms** | 91.6 KB |
 | `/api/content/items/` | 17 | 53 ms | 14.5 KB |
 | `/api/career/attendance/rows/` | 6 | 6.9 ms | 6.4 KB |
 | `/api/webinar/public-events/` | 3 | 4.8 ms | 16.1 KB |
@@ -157,7 +157,7 @@ warmed, repeated):
 | `/api/career/hr-departments/` | 2 | 1.9 ms | 2.4 KB |
 | `/api/career/me/` | 2 | 1.6 ms | 0.4 KB |
 
-A member opening the panel pays roughly **0.3–0.9 s of server time** before
+A member opening the panel pays roughly **0.3–0.4 s of server time** before
 the browser paints — and on a 2-vCPU box already at load-average 3.2, those
 numbers stretch under concurrency.
 
@@ -182,8 +182,8 @@ query **per row**:
 
 | Surface | Rows | Queries | Time | Verdict |
 |---|---|---|---|---|
-| `OnboardingSubmission` + serializer | 78 | **225** | 106 ms | N+1 ×3 |
-| `/api/career/directory/` | 78 | **158** | 638 ms | N+1 ×2 |
+| `OnboardingSubmission` + serializer | 78 | **225** | 80 ms | N+1 ×3 |
+| `/api/career/directory/` | 78 | **158** | 139 ms | N+1 ×2 |
 | `ContentItem` + serializer | 18 | **142** | 159 ms | N+1 (113 lookups) |
 | `MailMessage` + serializer | 36 | **90** | 58 ms | N+1 ×2 |
 | `Form` + `FormSerializer` | 2 | 4 | 3.4 ms | N+1 (count per form) |
@@ -232,11 +232,11 @@ profs = {p.user_id: p for p in UserProfile.objects
 
 | | Queries | Time |
 |---|---|---|
-| Current (per-row lazy access) | 225 | **56.8 ms** |
-| Bulk-fetch + dict join | 3 | **3.1 ms** |
-| | | **18× faster, −54 ms** |
+| Current (per-row lazy access) | 225 | **79.8 ms** |
+| Bulk-fetch + dict join | 3 | **2.7 ms** |
+| | | **29× faster, −77 ms** |
 
-Across the four N+1 surfaces this removes roughly **0.25–0.8 s of server
+Across the four N+1 surfaces this removes roughly **0.2–0.3 s of server
 time per dashboard load**. It changes no schema, no API contract and no
 behaviour — only how rows are fetched.
 
@@ -268,16 +268,16 @@ Same pattern on `/api/career/directory/` (56.8 KB) and `/api/content/items/`.
 
 ## 11 · Finding S3 — Redis is configured but barely used for reads
 
-Measured: `cache.get()` = **0.9 ms**. A 130 ms endpoint served from Redis
-answers in about **1 ms — a 99% cut**.
+Measured: `cache.get()` = **0.29 ms**. A 127 ms endpoint served from Redis
+answers in well under a millisecond — a **99.8% cut**.
 
 Redis today holds permissions, the mail gate and portal grants (all
 signal-flushed, all correct). It is *not* used for the expensive lists:
 
 | Endpoint | Now | Cached | Invalidate on |
 |---|---|---|---|
-| `/api/career/directory/` | 638 ms | ~1 ms | member save / offboard signal |
-| `/api/career/onboarding/` | 149 ms | ~1 ms | submission `post_save` |
+| `/api/career/directory/` | 139 ms | ~0.3 ms | member save / offboard signal |
+| `/api/career/onboarding/` | 127 ms | ~0.3 ms | submission `post_save` |
 | `/api/career/hr-departments/` | 1.9 ms | ~1 ms | rare change — long TTL |
 
 Design constraints, in order of risk:
@@ -304,7 +304,7 @@ Design constraints, in order of risk:
   Django's default weak references let a locally-defined receiver be garbage
   collected while the signal keeps firing into nothing. *(This exact bug has
   bitten this codebase three times — see the form-portal notes.)*
-- **Do S1 first.** Caching a 638 ms endpoint hides the bug; fixing it first
+- **Do S1 first.** Caching a 139 ms endpoint hides the bug; fixing it first
   makes the cache cheap to build and safe to invalidate.
 
 ## 12 · Finding S4 — the connection setting, honestly rated
@@ -319,7 +319,7 @@ better justification is that per-connection PRAGMAs then persist instead of
 being re-applied. With `gthread` (3 workers × 8 threads) each thread holds
 its own connection, which WAL handles fine.
 
-Honest verdict: **a 0.06 ms fix on a 149 ms problem.** Worth doing for
+Honest verdict: **a 0.06 ms fix on a 127 ms problem.** Worth doing for
 tidiness after S1 — not as a performance measure.
 
 ## 12b · Finding S5 — the `SQLITE_BUSY` trap *(reliability, not just speed)*
@@ -392,11 +392,11 @@ this box runs 6.0.6).*
 A `304 Not Modified` carries **no body at all**, so it eliminates the
 payload *and* the serialization — not merely compresses them.
 
-Measured freshness probe on the onboarding list:
+Measured freshness probe on the onboarding list (9-run median):
 
 ```
-MAX(created_at) + COUNT probe: 0.81 ms   vs   149 ms full response
-=> a 304 saves ~148 ms and the entire 91.5 KB body
+MAX(created_at) + COUNT probe: 0.22 ms   vs   127 ms full response
+=> a 304 saves ~127 ms and the entire 91.6 KB body
 ```
 
 Django ships this: `@condition(last_modified_func=...)` short-circuits the
@@ -512,10 +512,10 @@ excluded rather than used as justification:
 | # | Change | Measured gain | Risk | Touches |
 |---|---|---|---|---|
 | 1 | **`transaction_mode: IMMEDIATE`** (§12b) | fixes a live `database is locked` bug | low — one settings line | settings |
-| 2 | **Bulk-fetch + dict join** (onboarding, directory, mail, content) | **−54 ms to −600 ms/request (18×)** | low — identical output | serializers / views |
+| 2 | **Bulk-fetch + dict join** (onboarding, directory, mail, content) | **−77 ms/request (29× on the serializer)** | low — identical output | serializers / views |
 | 3 | **Slim list serializers** (6–8 fields, not 44) | −40–70 KB payload, less CPU + parse | low — detail view untouched | serializers |
-| 4 | **ETag / 304** on the heavy lists (§12c) | −148 ms + whole body on unchanged data | low — probe must cover edits | views |
-| 5 | **Redis-cache the two heavy lists**, scope-keyed | 149 ms → ~1 ms | medium — **must** key by RBAC scope | views + signals |
+| 4 | **ETag / 304** on the heavy lists (§12c) | −127 ms + whole body on unchanged data | low — probe must cover edits | views |
+| 5 | **Redis-cache the two heavy lists**, scope-keyed | 127 ms → ~0.3 ms | medium — **must** key by RBAC scope | views + signals |
 | 6 | `annotate(Count(...))` for `response_count` | prevents a future 200-query page | none | serializer |
 | 7 | Fix the `tasks/` deleted-user 500 | correctness | none | view |
 | 8 | Retention lane + off-box backups (Part A §7) | keeps tables flat; resilience | low | scheduler |
@@ -540,9 +540,9 @@ byte-for-byte before and after.
 
 | | Now | After 1–3 |
 |---|---|---|
-| `/api/career/directory/` | 638 ms | ~1 ms cached · ~15 ms cold |
-| `/api/career/onboarding/` | 149 ms | ~1 ms cached · ~8 ms cold |
-| Dashboard server time | ~0.3–0.9 s | **~20–40 ms** |
+| `/api/career/directory/` | 139 ms | ~0.3 ms cached · ~15 ms cold |
+| `/api/career/onboarding/` | 127 ms | ~0.3 ms cached · ~10 ms cold |
+| Dashboard server time | ~0.3–0.4 s | **~20–40 ms** |
 
 On the 0.5 ms goal: that is achievable **for cached reads**, and Redis `get`
 measures 0.9 ms on this box — the practical floor for anything crossing a
@@ -570,3 +570,143 @@ ssh root@<vps> 'cd /opt/admin && .venv/bin/python manage.py shell < /tmp/profile
 *Profiled 30 Aug 2026. Re-run after any change in §15 to confirm the gain
 rather than assuming it — that is exactly how the "PRAGMAs will help" theory
 was disproved above.*
+
+---
+
+# 17 · The simple checklist — what I would do, in plain language
+
+*This section repeats everything above without jargon. Numbers are 9-run
+medians measured on the live server on 30 Aug 2026. Nothing here is built
+yet — this is the plan for you to approve or cut.*
+
+> **On the accuracy of these numbers:** the server is shared and busy
+> (2 CPUs, load average ~3), so the same request measured minutes apart
+> ranged from **76 ms to 156 ms**. I use the median of 9 runs throughout and
+> round the "after" figures **pessimistically** — the measured projection for
+> the members list was 43 ms and I have written ~50 ms. Treat every number as
+> ±30%, and treat the *ratios* (29× fewer queries) as the reliable part.
+
+## 17.1 · How fast the panel is today
+
+Each row is one thing the panel asks the server for. "Trips to the database"
+is how many separate questions the server asks per page — the smaller the
+better.
+
+| What the page loads | Time now | Trips to DB | Data sent | Feels like |
+|---|---|---|---|---|
+| Members list (Onboarding) | **127 ms** | 226 | 92 KB | slow |
+| Master Directory | **139 ms** | 158 | 57 KB | slow |
+| Content items | 19 ms | 17 | 15 KB | fine |
+| Attendance rows | 10 ms | 6 | 6 KB | fine |
+| Forms list | 5 ms | 5 | 9 KB | fast |
+| Webinar events | 2 ms | 1 | 16 KB | fast |
+| "Who am I" (`/me/`) | 1.3 ms | 1 | 0.4 KB | fast |
+
+**Two screens are slow. The rest are already fine.** Opening the panel costs
+roughly **0.3–0.4 seconds** of server thinking time, and the two slow screens
+are nearly all of it.
+
+## 17.2 · Why those two are slow (one sentence)
+
+For a list of 78 members the server asks the database **226 separate
+questions** — roughly three per member — instead of asking three questions
+once. Each question is fast on its own (about 0.02 ms); it is asking them
+226 times that costs the time.
+
+It happens because member records and login records live in **two separate
+database files**, and SQLite cannot join across two files. So the normal
+Django fix does not work, and the code quietly falls back to one-question-
+per-member.
+
+## 17.3 · The checklist — what I would do, in order
+
+| # | What I would do | Why (plain) | Time now | Time after | Risk | Effort |
+|---|---|---|---|---|---|---|
+| **1** | Add one line: `transaction_mode: IMMEDIATE` | **Fixes a real bug**, not speed. Right now the "wait 30 seconds for the database" setting is silently ignored, so someone can see *"database is locked"* while a mail campaign is sending. | error possible | error gone | Very low | 5 min |
+| **2** | Fetch member + login data **in bulk** instead of per member | Ask 3 questions once instead of 226. This is the big one. | 127 ms · 139 ms | **~50 ms · ~60 ms** | Low — same data out | Half a day |
+| **3** | Send only the columns the table shows | The members list sends **44 fields per person**; the screen shows 5. | 92 KB | **~15 KB** | Low | 2 hours |
+| **4** | Add "has anything changed?" check (ETag/304) | If nothing changed since the user last looked, reply *"nothing new"* instead of resending everything. The check costs **0.22 ms**. | 127 ms | **~2 ms** | Low | 3 hours |
+| **5** | Remember the answer in Redis for a short time | The second person to open the same screen gets the stored answer. A Redis lookup is **0.29 ms**. | 127 ms | **~1 ms** | Medium — must not mix up different people's permissions | Half a day |
+| **6** | Count form responses in one query | Fine today (2 forms). At 200 forms it becomes 200 questions. | fine now | stays fine | None | 15 min |
+| **7** | Fix the crash on Tasks page | Loading tasks throws an error if a task points to a deleted user. | 500 error | works | None | 1 hour |
+| **8** | Nightly cleanup + backups stored off the server | Keeps tables from growing forever; today backups sit on the **same disk** as the database, so one disk failure loses both. | — | — | Low | Half a day |
+
+## 17.4 · What the two slow screens look like after each step
+
+Cumulative, in the order above:
+
+| Step done | Members list | Master Directory |
+|---|---|---|
+| Today | 127 ms | 139 ms |
+| After #2 (bulk fetch) | ~50 ms | ~60 ms |
+| After #3 (fewer fields) | ~40 ms | ~45 ms |
+| After #4 (nothing-changed check) | **~2 ms** when unchanged | **~2 ms** when unchanged |
+| After #5 (Redis) | **~1 ms** on repeat visits | **~1 ms** on repeat visits |
+
+**Whole panel: ~0.3–0.4 s today → roughly 30–60 ms.** On repeat visits where
+nothing changed, a few milliseconds.
+
+## 17.5 · About "0.5 ms" — the honest answer
+
+You asked whether 0.5 ms is reachable. Splitting that honestly:
+
+| Situation | Realistic best | Why |
+|---|---|---|
+| Same screen, nothing changed | **~1–2 ms** | Redis lookup is 0.29 ms, plus login check and framework |
+| Fresh data, after fixes | **~30–50 ms** | The server still has to read and build the answer |
+| The floor for *any* logged-in request | **1.3 ms** | Measured on `/me/` — login/JWT checking alone |
+
+So **0.5 ms is not achievable for a real request** — the panel cannot go
+below about 1.3 ms because verifying the login costs that much. But going
+from 127 ms to 1–2 ms on repeat views is a **60–100× improvement**, which is
+the practical version of what you are asking for.
+
+## 17.6 · What I would NOT do, and why
+
+I tested the popular advice instead of copying it:
+
+| Popular fix | Verdict | Measured |
+|---|---|---|
+| Tune SQLite memory settings (`cache_size`, `mmap_size`) | **Skip** | saves **0.017 ms** — noise |
+| Keep database connections open (`CONN_MAX_AGE`) | **Skip** | saves **0.06 ms**; it exists for network databases, not local files |
+| Add more indexes | **Skip** | already index-backed; tables are tiny |
+| `synchronous=NORMAL` (faster writes) | **Skip** | speeds writes but can lose the last few saves in a power cut. These are HR records and there is no off-site copy yet — not worth it |
+| Switch to PostgreSQL | **Skip** | a published benchmark had tuned SQLite at **1,014 req/s vs PostgreSQL 444** on the same app. The problem is not the database |
+| `VACUUM` for speed | **Skip** | reclaims disk space; does not make queries faster |
+
+**The point:** if I had only followed the standard checklist, I would have
+saved 0.077 ms and left the real 77 ms problem untouched.
+
+## 17.7 · Will any of this break existing features?
+
+You asked specifically that nothing else be harmed. By design:
+
+| Step | Changes the database? | Changes the API? | Changes what users see? |
+|---|---|---|---|
+| 1 · IMMEDIATE | No | No | Fewer errors |
+| 2 · Bulk fetch | No | No | Same data, faster |
+| 3 · Fewer fields | No | **List only** — detail view untouched | Same screen |
+| 4 · ETag | No | Adds a header | Same |
+| 5 · Redis cache | No | No | Same, unless permissions are keyed wrong — the one real risk |
+| 6 · Count query | No | No | Same |
+| 7 · Tasks fix | No | No | Page stops crashing |
+| 8 · Cleanup | Deletes old rows only | No | Same |
+
+Steps 2 and 3 are provable: run the endpoint before and after and compare
+the JSON output character by character. If it differs, the change is wrong.
+
+**The one thing to be careful about is step 5.** These screens show different
+data depending on who is looking (HR sees everyone, a team lead sees their
+team). If the stored copy is not labelled per person's access level, one
+person could see another's view. That is why it is last on the list, and why
+I would not do it before step 2.
+
+## 17.8 · If you only pick one
+
+**Do step 1 and step 2.**
+
+Step 1 is five minutes and fixes a bug users can hit today. Step 2 is the
+one that makes the panel feel fast — it removes 77 ms of the 127 ms, needs no
+new infrastructure, and cannot change what anyone sees.
+
+Everything after that is refinement.
