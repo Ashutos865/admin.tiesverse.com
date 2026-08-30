@@ -1759,26 +1759,6 @@ function EmailsTab({ item, showToast }) {
   const [previewSubj, setPreviewSubj] = useState('');
   const [previewBusy, setPreviewBusy] = useState(false);
 
-  /* The preview is rendered by the server, using the same context builder as
-     the real send. Substituting tokens here in JS meant any token this screen
-     did not know about survived into the preview and showed as a blank line. */
-  useEffect(() => {
-    if (!showPreview || !tplKey) return undefined;
-    let alive = true;
-    setPreviewBusy(true);
-    const t = setTimeout(async () => {
-      const res = await webinarEmailPreview({
-        event_key: eKey, event_title: item.title || '',
-        template_key: tplKey, subject, extra_context: extraCtx(),
-      }).catch(() => null);
-      if (!alive) return;
-      setPreviewBusy(false);
-      if (res && !res.error) { setPreviewHtml(res.html || ''); setPreviewSubj(res.subject || ''); }
-      else setPreviewHtml('<p style="padding:24px;font-family:sans-serif;color:#c33">Could not build the preview.</p>');
-    }, 250);   // typing in a variable should not fire a request per keystroke
-    return () => { alive = false; clearTimeout(t); setPreviewBusy(false); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showPreview, tplKey, subject, eKey, joinLink, recLink, timeStr, JSON.stringify(tplVars)]);
 
   const total    = rows.length;
   const attended = rows.filter(r => Number(r.attended) === 1).length;
@@ -1810,6 +1790,27 @@ function EmailsTab({ item, showToast }) {
     });
     return out;
   };
+
+  /* The preview is rendered by the server, using the same context builder as
+     the real send. Substituting tokens here in JS meant any token this screen
+     did not know about survived into the preview and showed as a blank line. */
+  useEffect(() => {
+    if (!showPreview || !tplKey) return undefined;
+    let alive = true;
+    setPreviewBusy(true);
+    const t = setTimeout(async () => {
+      const res = await webinarEmailPreview({
+        event_key: eKey, event_title: item.title || '',
+        template_key: tplKey, subject, extra_context: extraCtx(),
+      }).catch(() => null);
+      if (!alive) return;
+      setPreviewBusy(false);
+      if (res && !res.error) { setPreviewHtml(res.html || ''); setPreviewSubj(res.subject || ''); }
+      else setPreviewHtml('<p style="padding:24px;font-family:sans-serif;color:#c33">Could not build the preview.</p>');
+    }, 250);   // typing in a variable should not fire a request per keystroke
+    return () => { alive = false; clearTimeout(t); setPreviewBusy(false); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPreview, tplKey, subject, eKey, joinLink, recLink, timeStr, JSON.stringify(tplVars)]);
   const fmt = (iso) => { if (!iso) return '—'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 
   // ── custom recipient list (CSV upload + manual entry) ──
