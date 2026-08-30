@@ -2793,10 +2793,21 @@ def webinar_broadcast(request):
 
     actor = (request.user.get_full_name() or request.user.get_username() or '')[:200]
 
+    # Resolved once per send, not per recipient.
+    try:
+        from config.webinar_vars import webinar_context
+        _webinar_ctx = webinar_context(event_key or event_title)
+    except Exception:  # noqa: BLE001 — a lookup failure must not stop the send
+        _webinar_ctx = {}
+
     def _context_for(name, row=None):
         from config.email_templates import variable_defaults
         ctx = {
-            # declared-variable defaults first, so any {{token}} the admin defined
+            # This webinar's own title/date/time/speakers/link, so an invite
+            # template carries the real event instead of whatever was hardcoded
+            # in its HTML. Overridden by anything typed on the send screen.
+            **_webinar_ctx,
+            # declared-variable defaults next, so any {{token}} the admin defined
             # a default for is filled even when not supplied here (no leaks).
             **variable_defaults(getattr(tpl, 'variables', None)),
             'name': name or 'there',

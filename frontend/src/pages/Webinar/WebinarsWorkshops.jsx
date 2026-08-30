@@ -1777,7 +1777,25 @@ function EmailsTab({ item, showToast }) {
   const unpaid   = total - paid;
   const audienceCount = { attended, not_attended: noShow, paid, unpaid }[audience] ?? total;
 
-  const extraCtx = () => ({ join_link: joinLink, recording_link: recLink, time: timeStr, date: item.date || '' });
+  // Whatever else the CHOSEN template declares. The three fixed inputs below
+  // cover join link / recording / time; everything else a template asks for
+  // is rendered from its own `variables` list, so a template that adds a
+  // token stops being invisible on this screen.
+  const [tplVars, setTplVars] = useState({});          // { name: typed override }
+  const chosenTpl = templates.find((t) => t.key === tplKey) || null;
+  const FIXED_VARS = ['join_link', 'recording_link', 'time', 'date', 'name', 'email'];
+  const declaredVars = (chosenTpl?.variables || [])
+    .filter((v) => v && v.name && !FIXED_VARS.includes(v.name));
+
+  const extraCtx = () => {
+    const out = { join_link: joinLink, recording_link: recLink, time: timeStr, date: item.date || '' };
+    // Only send what was actually typed: an empty value must fall through to
+    // the server's own auto-fill rather than blanking it.
+    Object.entries(tplVars).forEach(([k, v]) => {
+      if (String(v || '').trim()) out[k] = v;
+    });
+    return out;
+  };
   const fmt = (iso) => { if (!iso) return '—'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 
   // ── custom recipient list (CSV upload + manual entry) ──
@@ -2094,6 +2112,34 @@ function EmailsTab({ item, showToast }) {
             <input style={S.input} value={timeStr} onChange={e => setTimeStr(e.target.value)} placeholder="6:00 PM IST" />
           </div>
         </div>
+
+        {/* Everything else this template uses. Left blank, each one is filled
+            from the event itself at send time; typing here overrides that for
+            this send only, without editing the template. */}
+        {declaredVars.length > 0 && (
+          <div style={{ marginTop: 2 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase',
+                          color: '#a0a0b4', margin: '2px 0 8px' }}>
+              From this webinar &mdash; leave blank to fill automatically
+            </div>
+            <div style={S.row}>
+              {declaredVars.map((v) => (
+                <div key={v.name} style={{ flex: '1 1 30%' }}>
+                  <label style={S.label}>
+                    {(v.label || v.name).replace(/\s*\(auto\)\s*$/i, '')}{' '}
+                    <span style={{ fontWeight: 400, color: '#a0a0b4' }}>{`{{${v.name}}}`}</span>
+                  </label>
+                  <input
+                    style={S.input}
+                    value={tplVars[v.name] || ''}
+                    onChange={(e) => setTplVars((s) => ({ ...s, [v.name]: e.target.value }))}
+                    placeholder="Auto from this webinar"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* live email preview */}
         <div style={{ borderTop: '1px solid #f0f0f5', paddingTop: 14, marginTop: 4 }}>
