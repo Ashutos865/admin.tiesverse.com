@@ -431,3 +431,160 @@ it into gentle recognition rather than only management reporting.
 they also turn outreach into a competition, and someone in a non-outreach
 role will always be at the bottom of a list they never opted into. **A or B**
 would be my recommendation, with **B** if you want the recognition effect.
+
+---
+
+# 10 · Non-crew sharers — their own analytics section
+
+*You clarified: the section in §9 covers crew, and this is the **not-crew**
+case — outside attendees who share. They get their own section in the
+analytics, connected to their registration record the same way.*
+
+## 10.1 · Why this deserves a separate section, not a footnote
+
+§9 reports crew referrals **by name** because crew are known people with a
+Crew ID and an HR record. My first draft reported everyone else as a single
+lump — *"23 people shared, 7 registrations"* — which loses the most
+commercially interesting fact in the whole feature: **which outside person is
+bringing you an audience.**
+
+Checking the live data, that lump is hiding a lot:
+
+| | Count |
+|---|---|
+| Unique registrants | 65 |
+| Crew | 19 |
+| **Non-crew (outside people)** | **46** |
+| Non-crew who registered more than once (repeat attendees) | 4 |
+| **Non-crew who have paid** | **35** |
+| Non-crew with an organisation recorded | 43 of 46 |
+| Non-crew with a country recorded | 43 of 46 |
+
+**46 outside people, 43 of them with an organisation on file.** That is a
+real audience, and a non-crew person who brings five registrations is worth
+knowing about by name — they are an advocate, a potential partner, or someone
+worth inviting to speak.
+
+## 10.2 · What the non-crew section shows
+
+### Section B — Attendee (non-crew) referrals
+
+| Person | Organisation | Shares | Brought | Their history | |
+|---|---|---|---|---|---|
+| Ahalya M | Jinvara | 6 | **4** | 2 regs · 2 paid | → Master Sheet |
+| Sumantra Choudhury | Tezpur University | 3 | **2** | 2 regs · 1 paid | → Master Sheet |
+| Yellanki Jyothirmai | St Xavier's University | 2 | **1** | 2 regs · 1 paid | → Master Sheet |
+| **Non-crew total** | | **29** | **7** | | |
+
+Each row links to that person's **Master Sheet** record — the same
+click-through as the crew section, and it works identically because the
+Master Sheet already groups **everyone** by lowercase email, not just crew.
+
+### Why organisation is on this table
+
+It is the one column that turns a name into a decision. *"Someone brought 4
+registrations"* is a statistic; *"someone at Tezpur University brought 4
+registrations"* tells you where your audience actually is, and whether an
+institutional relationship is worth pursuing.
+
+43 of 46 non-crew registrants already have it recorded, so the column will
+be populated, not mostly empty.
+
+## 10.3 · The two sections side by side
+
+| | §9 · Crew | §10 · Non-crew |
+|---|---|---|
+| Who | 19 people, current TIES crew | 46 people, outside attendees |
+| Identified by | Crew ID + name | Name + organisation |
+| Resolved from | `crew_free_access(email)` → HR record | the registration row itself |
+| Links to | Master Sheet **and** member profile | Master Sheet |
+| What it means | team advocacy — recognise it | organic reach — cultivate it |
+| Extra data available | department, role, employment type | organisation, country, city, paid history |
+
+**They are deliberately not merged.** A crew member sharing is doing their
+job; an outside attendee sharing is unpaid advocacy. One number covering both
+would let strong crew performance hide weak organic reach, or the reverse.
+
+## 10.4 · Perfect-registration analytics *(the "perfect registration" point)*
+
+You asked that this also feed the registration analytics properly. The
+non-crew section is where the funnel actually closes, so it carries the
+quality measures too:
+
+| Measure | Meaning | From |
+|---|---|---|
+| Referred registrations | signed up through someone's link | `utm_content` |
+| **Referred and paid** | the referral produced revenue | `payment_status` |
+| **Referred and attended** | they actually turned up | `attended` |
+| Referral → paid rate | quality of referred traffic vs other sources | both |
+
+This matters because **a referral that never pays or never attends is not a
+win**, and today the funnel cannot tell the difference.
+
+**Payment data is solid** — 35 of 46 non-crew have paid, so "referred and
+paid" can be a headline number immediately.
+
+**Attendance data is not, and this is a finding in its own right.** Checking
+every event:
+
+```
+Water, War and Words: Pakistan's Indus Hydro...   69 regs   attended = 0
+A Japanese Perspective for India ...               3 regs   attended = 0
+The Bharat Age: UPSC Strategy Meetup               1 reg    attended = 0
+Test                                               1 reg    attended = 1
+```
+
+The **only** row ever marked attended is one literally titled "Test". A
+69-person webinar records zero attendance. The `attended` column exists and
+is wired, but **nobody is marking it** — so attendance is not being captured
+for any real event.
+
+**Recommendation:** report *referred registrations* and *referred + paid* as
+the two headline numbers. **Do not** show *attended* until it is actually
+being recorded — every referral would look like a failure, and the number
+would be wrong rather than merely missing.
+
+**Separate from this feature:** the attendance gap is worth fixing on its own.
+It affects certificates (who earned one), the funnel (did anyone turn up), and
+any future no-show follow-up. Worth raising as its own task.
+
+## 10.5 · Edge cases — non-crew specific
+
+| Edge case | Decision |
+|---|---|
+| A sharer has no organisation recorded (3 of 46) | show "—", never blank the row |
+| Same person, two email addresses | they appear as two people. Master Sheet has the same limitation today; the audit already lists this as known |
+| A test row (`test@example.com` is in the live data) | filter obvious test addresses out of the leaderboard, keep them in raw exports |
+| A non-crew person later joins as crew | future shares attribute as crew; past ones stay non-crew (stamped at share time, §9.4) |
+| Someone shares but never pays for their own seat | still counted — they brought someone. Their own payment status is separate |
+| A person brings 20 registrations | genuinely valuable; flag them for outreach rather than hiding them behind a "top 5" cut-off |
+| Refunded referral | count the registration, but exclude it from "referred and paid" so revenue is not overstated |
+| Privacy | this section shows people who registered **to TIES staff only** — the same data already on the Master Sheet, no new exposure and no new consent question |
+
+## 10.6 · What this adds to the build
+
+| # | Step | Effort |
+|---|---|---|
+| 6c | Non-crew referral table + Master Sheet links | 1.5 h |
+| 6d | Paid / attended columns on both sections | 1 h |
+
+**About 2.5 hours** on top of §9.7. It reuses the same `share_events` query
+and the same Master Sheet link — only the grouping and two extra columns are
+new.
+
+Revised total for the full build: **roughly two and a half days**.
+
+## 10.7 · Still open — the questions I need answered before building
+
+1. **Referral credit window** (§8): session-only, 7-day cookie, or 30-day?
+   *My recommendation: 7-day.*
+2. **Should crew see their own count?** (§9.8): admin-only, self-visible, or
+   leaderboard? *My recommendation: admin-only or self-visible; a public
+   leaderboard makes outreach a competition someone in a non-outreach role
+   never opted into.*
+3. **Build scope:** full (~2.5 days, both sections + tracking) or the
+   half-day version first (sharing works, referrals tracked through existing
+   UTM reports, no per-person sections)?
+
+**Nothing is implemented. Answer those three and I will build it step by
+step, testing each stage before moving to the next.**
