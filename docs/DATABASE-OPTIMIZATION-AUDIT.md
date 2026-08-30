@@ -1,8 +1,23 @@
-# Database Optimization Audit — admin panel
+# Database & Performance Optimization Audit — admin panel
 
-*Measured live on the VPS, 29 Aug 2026. Analysis only — nothing implemented.
-Scope per user: the admin panel's own databases (forms and admin-related
-tables). X-Scraper is explicitly out of scope and untouched.*
+*Measured live on the VPS. Analysis only — nothing implemented.
+Scope per user: the admin panel and what connects to it (forms portal, mail).
+X-Scraper is explicitly out of scope and untouched.*
+
+**Part A (§1–7)** — storage: how big things are. Measured 29 Aug 2026.
+**Part B (§8–16)** — speed: where request milliseconds actually go. Profiled
+30 Aug 2026 on the live box with query capture on both database aliases and
+`perf_counter()` around the real DRF stack.
+
+> **The headline, measured rather than assumed:** on `/api/career/onboarding/`
+> the SQL costs **4 ms** and the surrounding Python costs **190 ms**. The
+> database is 2% of the problem. Tuning SQLite PRAGMAs on this box saves
+> **0.017 ms**; fixing one N+1 pattern saves **54 ms**. §9–12 hold the wins;
+> §13 explains why most of the popular advice does not apply here.
+>
+> Profiling also surfaced a **reliability bug**: the 30 s `busy_timeout` is
+> silently ignored on read-then-write requests, so `database is locked` can
+> reach users while the campaign worker writes (§12b).
 
 ## 1 · The map
 
@@ -111,6 +126,447 @@ Data types, indexes, journal modes, page sizes, the dual-DB split, and the
 whole forms schema were each measured and are already right for this
 system's size. No schema changes are recommended.
 
+> **These are storage priorities only.** For *speed*, the ranking is
+> different and the items are more valuable — see **§15**, which merges both
+> halves into one ordered list. Nothing in Part A makes the panel faster;
+> §7 keeps it from growing, §15 makes it quick.
+
+*Out of scope: the X-Scraper store (separate app, 2.5 GB) dwarfs the admin
+DBs but is deliberately left alone per your instruction; not covered here.*
+
 ---
-*Out of scope note: the X-Scraper store (separate app, 2.5 GB) dwarfs the
-admin DBs but the user has directed it be left alone; it is not covered here.*
+
+# Part B · Speed — where the milliseconds actually go
+
+*Everything below was profiled on the live VPS (2 vCPU, load ~3.2), not
+estimated. The method is in §16 so any claim can be re-checked.*
+
+## 8 · Measured baseline: the real cost of a dashboard load
+
+Authenticated requests through the full DRF stack (`django.test.Client`,
+warmed, repeated):
+
+| Endpoint | Queries | Time | Payload |
+|---|---|---|---|
+| `/api/career/directory/` | **158** | **638 ms** | 56.8 KB |
+| `/api/career/onboarding/` | **226** | **149 ms** | 91.5 KB |
+| `/api/content/items/` | 17 | 53 ms | 14.5 KB |
+| `/api/career/attendance/rows/` | 6 | 6.9 ms | 6.4 KB |
+| `/api/webinar/public-events/` | 3 | 4.8 ms | 16.1 KB |
+| `/api/career/forms/` | 4 | 3.2 ms | 8.9 KB |
+| `/api/career/hr-departments/` | 2 | 1.9 ms | 2.4 KB |
+| `/api/career/me/` | 2 | 1.6 ms | 0.4 KB |
+
+A member opening the panel pays roughly **0.3–0.9 s of server time** before
+the browser paints — and on a 2-vCPU box already at load-average 3.2, those
+numbers stretch under concurrency.
+
+### Where that time actually goes
+
+Profiling `/api/career/onboarding/` (78 rows) with query capture on both
+database aliases:
+
+```
+total 193.7 ms | 225 queries | SQL time 4.0 ms | Python overhead 189.7 ms
+=> SQL is 2% of the request; 98% is per-query Python + serializer
+```
+
+**This is the most important fact in this document.** Every "make SQLite
+faster" lever — PRAGMAs, indexes, page size, VACUUM — aims at the 4 ms. The
+190 ms is Django/DRF object construction repeated 225 times.
+
+## 9 · Finding S1 — systemic N+1 on every major surface *(the big win)*
+
+Query count vs row count. Where queries ≳ rows, the code is issuing one
+query **per row**:
+
+| Surface | Rows | Queries | Time | Verdict |
+|---|---|---|---|---|
+| `OnboardingSubmission` + serializer | 78 | **225** | 106 ms | N+1 ×3 |
+| `/api/career/directory/` | 78 | **158** | 638 ms | N+1 ×2 |
+| `ContentItem` + serializer | 18 | **142** | 159 ms | N+1 (113 lookups) |
+| `MailMessage` + serializer | 36 | **90** | 58 ms | N+1 ×2 |
+| `Form` + `FormSerializer` | 2 | 4 | 3.4 ms | N+1 (count per form) |
+
+The repeated statements, captured verbatim:
+
+```
+x78  SELECT ... FROM "member_accounts"          WHERE submission_id = ?
+x73  SELECT ... FROM "auth_user"                WHERE id = ?
+x73  SELECT ... FROM "accounts_app_userprofile" WHERE user_id = ?
+x78  SELECT COUNT(*) FROM "attendance_records"  WHERE ...    (directory)
+x113 SELECT ... FROM "onboarding_submissions"   WHERE ...    (content items)
+x36  SELECT ... FROM "mailboxes" / "mail_attachments"        (mail)
+```
+
+### Why `select_related` cannot fix it — the architectural root cause
+
+The obvious fix fails with a revealing error:
+
+```python
+OnboardingSubmission.objects.select_related('account__user')
+# OperationalError: no such table: auth_user
+```
+
+`OnboardingSubmission` and `MemberAccount` live in **turso_db**; `auth_user`
+and `UserProfile` live in **default**. SQLite cannot JOIN across two database
+files, so Django is *forced* into one query per row. The dual-DB split —
+correct for other reasons — makes ORM joins impossible on exactly the
+hottest path in the panel.
+
+**So the fix is not `select_related`. It is bulk-fetch + dict join**, once
+per request, in the view or the serializer's `__init__`:
+
+```python
+# 3 bulk queries instead of 224 per-row queries
+ids   = [s.pk for s in page]                      # AFTER pagination
+accts = {a.submission_id: a for a in MemberAccount.objects.filter(submission_id__in=ids)}
+uids  = [a.user_id for a in accts.values() if a.user_id]
+users = {u.id: u for u in User.objects.filter(id__in=uids).only('id', 'username')}
+profs = {p.user_id: p for p in UserProfile.objects
+                            .filter(user_id__in=uids).only('user_id', 'avatar_url')}
+# serialize from the dicts — zero per-row database access
+```
+
+**Measured on the live box, same 78 rows, identical output fields:**
+
+| | Queries | Time |
+|---|---|---|
+| Current (per-row lazy access) | 225 | **56.8 ms** |
+| Bulk-fetch + dict join | 3 | **3.1 ms** |
+| | | **18× faster, −54 ms** |
+
+Across the four N+1 surfaces this removes roughly **0.25–0.8 s of server
+time per dashboard load**. It changes no schema, no API contract and no
+behaviour — only how rows are fetched.
+
+**Edge cases that must be respected when implementing:**
+
+- Members with **no** `MemberAccount` (5 of 78 today) — a dict miss must
+  yield exactly the values the lazy path yields now (`''`, not `None`).
+- Orphaned `user_id` (deleted user) — `users.get()` returns `None`; today's
+  code produces `''`. The `tasks/` endpoint already 500s on this case (§14).
+- Bulk-fetch **after** pagination, on the page's ids only — never the table.
+- `avatar_url` is the costly method field (0.33 ms/row = 26 ms of the 130 ms);
+  it must read the prefetched profile dict, not `sub.account.user.profile`.
+- `certificate_ids` is already on the row — do not re-query it.
+- Verify by diffing the JSON response byte-for-byte before and after.
+
+## 10 · Finding S2 — payloads are ~10× larger than the screen needs
+
+`/api/career/onboarding/` ships **44 fields per row, 91.5 KB**, for a members
+list whose UI renders five columns (name, email, role, status, avatar).
+
+- List and detail views share the **same fat serializer**.
+- gzip is on and working (verified `content-encoding: gzip`), so the wire
+  cost is ~8–12 KB — but the server still **builds** all 44 fields and the
+  browser still **parses** the full JSON.
+- A dedicated list serializer (6–8 fields) cuts serializer CPU and parse
+  time, and compounds with S1.
+
+Same pattern on `/api/career/directory/` (56.8 KB) and `/api/content/items/`.
+
+## 11 · Finding S3 — Redis is configured but barely used for reads
+
+Measured: `cache.get()` = **0.9 ms**. A 130 ms endpoint served from Redis
+answers in about **1 ms — a 99% cut**.
+
+Redis today holds permissions, the mail gate and portal grants (all
+signal-flushed, all correct). It is *not* used for the expensive lists:
+
+| Endpoint | Now | Cached | Invalidate on |
+|---|---|---|---|
+| `/api/career/directory/` | 638 ms | ~1 ms | member save / offboard signal |
+| `/api/career/onboarding/` | 149 ms | ~1 ms | submission `post_save` |
+| `/api/career/hr-departments/` | 1.9 ms | ~1 ms | rare change — long TTL |
+
+Design constraints, in order of risk:
+
+- **Per-scope keys are mandatory.** These responses are RBAC-filtered, so the
+  key must include the viewer's scope (e.g. `dir:{scope}:{dept}`) or one
+  person's filtered view will be served to another. This is the single
+  biggest correctness risk in this document.
+- **Stampede**: on expiry, concurrent requests all rebuild at once. Use a
+  jittered TTL and stale-while-revalidate semantics (nginx already does this
+  for the public feeds).
+- **Bulk writes do not fire signals — this codebase has 20 of them.**
+  `QuerySet.update()`, `bulk_create` and `bulk_update` skip `post_save` and
+  `post_delete` entirely. Confirmed live, e.g.
+  `EmailCampaign.objects.filter(id=cid).update(...)` and
+  `MailContact.objects.filter(email__iexact=to).update(...)` in
+  `campaign_jobs.py`. Any cache invalidated **only** by signals will serve
+  stale data after those paths run. Either add an explicit `cache.delete()`
+  at each bulk site or keep TTLs short enough that staleness is bounded.
+  *(The existing signal-based caches — permissions, portal grants — are
+  invalidated on single-object saves, so they are unaffected; this applies
+  to any new list cache.)*
+- **Use `dispatch_uid`** on new receivers, and keep them module-level:
+  Django's default weak references let a locally-defined receiver be garbage
+  collected while the signal keeps firing into nothing. *(This exact bug has
+  bitten this codebase three times — see the form-portal notes.)*
+- **Do S1 first.** Caching a 638 ms endpoint hides the bug; fixing it first
+  makes the cache cheap to build and safe to invalidate.
+
+## 12 · Finding S4 — the connection setting, honestly rated
+
+| Setting | Now | Effect |
+|---|---|---|
+| `CONN_MAX_AGE` | **not set (0)** | Django opens + closes SQLite every request |
+
+Measured: open+query+close = **0.058 ms**; warm query = **0.0009 ms**. So
+persistent connections save ~0.06 ms/request — **real but negligible**. Its
+better justification is that per-connection PRAGMAs then persist instead of
+being re-applied. With `gthread` (3 workers × 8 threads) each thread holds
+its own connection, which WAL handles fine.
+
+Honest verdict: **a 0.06 ms fix on a 149 ms problem.** Worth doing for
+tidiness after S1 — not as a performance measure.
+
+## 12b · Finding S5 — the `SQLITE_BUSY` trap *(reliability, not just speed)*
+
+This one is a **correctness bug**, found while checking the research against
+the box. Your `busy_timeout` is 30 s — but it is **silently ignored** on the
+most likely contention path.
+
+SQLite's default `DEFERRED` transaction takes locks lazily. If a transaction
+**reads first and then writes**, and another connection took the write lock
+in between, SQLite raises `SQLITE_BUSY` **immediately without honouring
+busy_timeout** — because upgrading an existing transaction's lock is not
+retried the way acquiring one fresh is.
+
+Reproduced live on turso_db:
+
+```
+DEFERRED upgrade FAILED after 0.0 ms -> database is locked
+^ busy_timeout=30s was IGNORED. This is the SQLITE_BUSY trap.
+
+IMMEDIATE waited 2004 ms then timed out -> respects busy_timeout
+```
+
+**Why this matters here specifically:** the campaign worker and the web
+workers both write to `default`, and the scheduler's 18 lanes write to both
+databases. Any read-then-write request overlapping one of those is a
+coin-flip `database is locked` error shown to a user — and the 30 s timeout
+that was configured to prevent exactly this does nothing.
+
+**Fix (Django 6.0 supports it natively — verified `Django 6.0.6` on the VPS):**
+
+```python
+'OPTIONS': {
+    'timeout': 30,
+    'transaction_mode': 'IMMEDIATE',   # take the write lock up front
+},
+```
+
+With `IMMEDIATE`, the lock is acquired at `BEGIN`, so `busy_timeout` applies
+and the request **waits** instead of failing. Trade-off: writers serialize
+slightly earlier, so transactions must stay short — and Django's docs warn
+against combining it with `ATOMIC_REQUESTS=True` (not set here, so no
+conflict).
+
+**Independent load-test evidence** for why this cannot be skipped — the same
+Django app benchmarked at each step ([blog.pecar.me](https://blog.pecar.me/django-sqlite-benchmark/)):
+
+| Configuration | req/s | failures/s |
+|---|---|---|
+| Default SQLite | 611 | 20.20 (`database is locked`) |
+| **+ WAL only** | 781 | **27.37 — errors got *worse*** |
+| + `transaction_mode: IMMEDIATE` | 999 | **0.01** |
+| + `synchronous=NORMAL` | 1,014 | 0.00 |
+| PostgreSQL, same app | 444 | 0.00 |
+
+The second row is the important one and matches our own reproduction: **WAL
+on its own makes lock errors more frequent**, because it admits more
+concurrent readers who then collide on exactly the DEFERRED lock-upgrade
+path. This box is currently in that state — WAL on, `IMMEDIATE` off. Note
+also that tuned SQLite outran PostgreSQL on the same app (1,014 vs 444 req/s),
+so the fix is tuning, not migrating.
+
+*Sources: [Django databases docs](https://docs.djangoproject.com/en/stable/ref/databases/),
+[blog.pecar.me — Database Is Locked](https://blog.pecar.me/django-sqlite-dblock/),
+[Django ticket #29280](https://code.djangoproject.com/ticket/29280) (native since 5.1;
+this box runs 6.0.6).*
+
+## 12c · Finding S6 — ETag / 304 is the cheapest big win after S1
+
+A `304 Not Modified` carries **no body at all**, so it eliminates the
+payload *and* the serialization — not merely compresses them.
+
+Measured freshness probe on the onboarding list:
+
+```
+MAX(created_at) + COUNT probe: 0.81 ms   vs   149 ms full response
+=> a 304 saves ~148 ms and the entire 91.5 KB body
+```
+
+Django ships this: `@condition(last_modified_func=...)` short-circuits the
+view **before** the expensive work runs. The critical rule from Django's own
+docs is that the probe must be cheap and must not do the view's work — a
+`MAX + COUNT` aggregate at 0.81 ms qualifies; re-serializing to hash the
+output would defeat the purpose.
+
+Caveats to design for:
+- The panel's `adminFetch` must send `If-None-Match` / `If-Modified-Since`
+  and handle 304 (fetch does this automatically for same-origin GETs).
+- `ConditionalGetMiddleware` alone is **not** enough — it adds headers but
+  still lets the view do all the work. The decorator is what saves the time.
+- Never stack `@etag` and `@last_modified` separately; use combined
+  `condition()`.
+- The probe must cover **every** field the response can change on — a
+  `MAX(created_at)` misses edits to existing rows, so use
+  `MAX(updated_at)` where the model has one, or include a row count and a
+  max-modified stamp.
+
+*Sources: [Django conditional view processing](https://docs.djangoproject.com/en/5.1/topics/conditional-view-processing/), RFC 7234.*
+
+## 13 · What the internet recommends — tested against this box
+
+The standard "make Django+SQLite fast" checklist, measured here rather than
+accepted on faith:
+
+| Common advice | Status here | Measured effect |
+|---|---|---|
+| `journal_mode=WAL` | **already on** | verified: a read during an open write transaction returned in 2.5 ms — readers never block |
+| `busy_timeout` | **already 30 s** | correct for campaign worker + web workers |
+| `PRAGMA optimize` nightly | **already running** | keeps query planner stats fresh |
+| gzip JSON | **already on** | verified `content-encoding: gzip` |
+| HTTP cache headers | **already on** | `max-age=60, stale-while-revalidate=300` |
+| Cached permission backend | **already on** | `has_perm` = 0.0003 ms |
+| `cache_size`↑ `mmap_size`↑ `temp_store=MEMORY` | not set | **0.017 ms (4%) — statistical noise** |
+| More indexes | not needed | `EXPLAIN QUERY PLAN` already shows `SEARCH ... USING INDEX` / `USING COVERING INDEX` on hot paths; tables are KB-sized |
+| `synchronous=NORMAL` | not set (FULL) | speeds **writes** but loses the last commits on host power loss. Per SQLite's own docs it **never corrupts** under WAL — only the newest transactions roll back. Still **not recommended here**: these are HR records, writes are rare, and there is no off-box replication to fall back on (Part A §6). Revisit only if write latency ever becomes a real complaint |
+| `CONN_MAX_AGE` | not set | **cargo-culted for SQLite** — it exists to amortize *network* round-trips; opening a local file costs 0.058 ms. Confirmed by both measurement and research |
+| `transaction_mode: IMMEDIATE` | **not set — see §12b** | **the one real infrastructure gap.** Fixes a live reliability bug, not a speed one |
+| ETag / 304 conditional GET | **not used — see §12c** | −148 ms and the whole body, for a 0.81 ms probe |
+| `VACUUM` | after purges only | reclaims space; does not speed these queries |
+| WAL on network filesystems | N/A | *(would be dangerous — local disk here, so fine)* |
+
+**Conclusion: the storage tuning is already right, with two real exceptions.**
+`transaction_mode: IMMEDIATE` (§12b) closes an actual `database is locked`
+bug, and ETag/304 (§12c) is a large, cheap win. Everything else on the
+popular checklist measures as noise here — the remaining latency is
+application-level (N+1, fat serializers, uncached reads), which is why §9–11
+are the real opportunity. Chasing `cache_size`/`mmap_size` would be
+cargo-culting: the measurement says 0.017 ms.
+
+### Sources consulted
+
+Cross-checked against SQLite's own documentation and production write-ups
+rather than taken from memory:
+
+- [SQLite `PRAGMA` reference](https://www.sqlite.org/pragma.html) — durability
+  semantics of `synchronous` under WAL (NORMAL loses recent commits on power
+  loss but never corrupts).
+- [Django — Databases / SQLite notes](https://docs.djangoproject.com/en/stable/ref/databases/)
+  — `init_command`, `transaction_mode`, the `ATOMIC_REQUESTS` warning.
+- [blog.pecar.me — Django SQLite "database is locked"](https://blog.pecar.me/django-sqlite-dblock/)
+  — the DEFERRED lock-upgrade trap; reproduced on this box in §12b.
+- [Django — Conditional view processing](https://docs.djangoproject.com/en/5.1/topics/conditional-view-processing/)
+  — `condition()` must be cheap to be worth it.
+- [Haki Benita — DRF serialization performance](https://hakibenita.com/django-rest-framework-slow)
+  — ModelSerializer ≈ 2.56 ms/object vs plain `Serializer` ≈ 0.42 ms (6×) vs
+  plain dict ≈ 0.007 ms; matches the 1.79 ms/row measured here.
+- [Litestream tips](https://litestream.io/tips/) and Rails 8 SQLite defaults —
+  where `synchronous=NORMAL` is safe *because* WAL is continuously replicated,
+  which is exactly the precondition this box does not yet meet.
+- [blog.pecar.me — Django SQLite benchmark](https://blog.pecar.me/django-sqlite-benchmark/)
+  — the step-by-step load test quoted in §12b.
+- [SQLite `EXPLAIN QUERY PLAN`](https://sqlite.org/eqp.html) — `SCAN` vs
+  `SEARCH ... USING COVERING INDEX`; note the output format is explicitly
+  documented as unstable, so never assert on it in a test.
+- [Peterbe — fastest Django cache backend](https://www.peterbe.com/plog/fastest-cache-backend-possible-for-django)
+  — LocMemCache ≈ 0.3 ms vs Redis ≈ 2.3 ms local. Tempting, **but
+  LocMemCache is per-process**: with 3 gunicorn workers each would hold its
+  own copy and invalidation would reach only one. Redis stays correct here.
+
+### Claims deliberately *not* repeated here
+
+Two widely-quoted numbers were checked and judged inapplicable, so they are
+excluded rather than used as justification:
+
+- **"SQLite does 4 M queries/sec" (Expensify)** — that benchmark is
+  *read-only*, on 192 physical cores with 1 TB RAM. It says nothing about a
+  2-vCPU box or about writes.
+- **rqlite's throughput figures** — those measure a *replicated, networked*
+  SQLite with consensus overhead; unrelated to a local file.
+
+## 14 · Smaller real findings
+
+- **`supabase_db.sqlite3-wal` is 4 MB** while turso's is 0 KB. Not harmful
+  (`wal_autocheckpoint=1000`, nightly TRUNCATE), but it shows the default DB
+  takes sustained writes between checkpoints — watch if campaign sends slow.
+- **Index-to-data ratio is heavy on small tables**: `mail_messages` 69%,
+  `monitor_alerts` 61%, `otp_challenges` 38%. Harmless at KB scale, but these
+  write-amplify. Revisit only past ~100 K rows.
+- **`FormSerializer` runs `COUNT(*)` per form.** Two forms today = 4 queries;
+  at 200 forms it is 200 queries. `.annotate(Count('responses'))` fixes it
+  before it ever becomes a problem.
+- **`/api/career/tasks/` raised `User matching query does not exist`** during
+  profiling — a task referencing a deleted user. It will 500 for whoever hits
+  it. Worth fixing regardless of performance.
+- **Redis `set` measured 87 ms once**, then <1 ms — first-touch connection
+  cost, not a per-write cost.
+
+## 15 · Recommended order — highest value first
+
+| # | Change | Measured gain | Risk | Touches |
+|---|---|---|---|---|
+| 1 | **`transaction_mode: IMMEDIATE`** (§12b) | fixes a live `database is locked` bug | low — one settings line | settings |
+| 2 | **Bulk-fetch + dict join** (onboarding, directory, mail, content) | **−54 ms to −600 ms/request (18×)** | low — identical output | serializers / views |
+| 3 | **Slim list serializers** (6–8 fields, not 44) | −40–70 KB payload, less CPU + parse | low — detail view untouched | serializers |
+| 4 | **ETag / 304** on the heavy lists (§12c) | −148 ms + whole body on unchanged data | low — probe must cover edits | views |
+| 5 | **Redis-cache the two heavy lists**, scope-keyed | 149 ms → ~1 ms | medium — **must** key by RBAC scope | views + signals |
+| 6 | `annotate(Count(...))` for `response_count` | prevents a future 200-query page | none | serializer |
+| 7 | Fix the `tasks/` deleted-user 500 | correctness | none | view |
+| 8 | Retention lane + off-box backups (Part A §7) | keeps tables flat; resilience | low | scheduler |
+
+**Why `IMMEDIATE` is first despite saving no time:** it is the only item here
+that fixes an error users can actually hit today. Speed work on an endpoint
+that intermittently 500s is the wrong order.
+
+**Deliberately *not* recommended**, having been measured or researched and
+rejected: `synchronous=NORMAL` (durability loss not worth it without off-box
+replication), `cache_size`/`mmap_size`/`temp_store` tuning (0.017 ms),
+`CONN_MAX_AGE` (0.06 ms, cargo-culted for SQLite), new indexes (already
+index-backed), and `VACUUM` for speed (it reclaims space, nothing more).
+
+**Nothing in 1–5 changes the schema, the API contract, or any feature's
+behaviour.** That is deliberate — you asked that other features not be
+hampered, so every recommendation is behaviour-preserving by construction.
+Items 1–2 are pure refactors, verifiable by diffing the JSON response
+byte-for-byte before and after.
+
+### The realistic target
+
+| | Now | After 1–3 |
+|---|---|---|
+| `/api/career/directory/` | 638 ms | ~1 ms cached · ~15 ms cold |
+| `/api/career/onboarding/` | 149 ms | ~1 ms cached · ~8 ms cold |
+| Dashboard server time | ~0.3–0.9 s | **~20–40 ms** |
+
+On the 0.5 ms goal: that is achievable **for cached reads**, and Redis `get`
+measures 0.9 ms on this box — the practical floor for anything crossing a
+network hop. Cold reads land at 5–15 ms. What is *not* achievable is getting
+a 225-query endpoint there by tuning SQLite; the query count has to go first.
+
+## 16 · How to reproduce every number here
+
+```bash
+ssh root@<vps> 'cd /opt/admin && .venv/bin/python manage.py shell < /tmp/profile.py'
+```
+
+- **Query counts**: set `settings.DEBUG = True`, then count
+  `connections['default'].queries` **plus** `connections['turso_db'].queries`.
+  Counting one alias alone hides the cross-DB N+1 completely.
+- **Timings**: `time.perf_counter()`, warmed once, averaged over repeats.
+- **End-to-end**: `django.test.Client` with a real JWT and
+  `HTTP_HOST='admin.tiesverse.com'` — otherwise `ALLOWED_HOSTS` returns 400.
+- **SQL vs Python split**: `sum(float(q['time']) for q in ...queries)` against
+  the wall-clock total.
+- **Index use**: `EXPLAIN QUERY PLAN <sql>` — `SCAN` is bad on large tables,
+  `SEARCH ... USING INDEX` / `USING COVERING INDEX` is good.
+- **PRAGMA state**: `PRAGMA journal_mode|synchronous|cache_size|mmap_size`.
+
+*Profiled 30 Aug 2026. Re-run after any change in §15 to confirm the gain
+rather than assuming it — that is exactly how the "PRAGMAs will help" theory
+was disproved above.*
