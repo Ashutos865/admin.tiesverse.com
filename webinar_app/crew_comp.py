@@ -71,6 +71,9 @@ def crew_free_access(email):
         return None
 
     return {
+        # The row id lets callers link straight to the member's record; crew_id
+        # is the stable public identifier. Both are cheap and already loaded.
+        'id': member.id,
         'crew_id': member.crew_id or '',
         'name': member.candidate_name or '',
         'employment_type': member.employment_type or '',

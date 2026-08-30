@@ -8,12 +8,13 @@ from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from django.utils.text import slugify
 from rest_framework import viewsets, status
-from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, DjangoModelPermissions, IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.response import Response
 
 from django.db import models
-from .models import (WebinarEvent, RegistrationForm, CalendarEvent,
+from .models import (WebinarEvent, RegistrationForm, CalendarEvent, ShareEvent,
                      EventFormQuestion, EventFormSection, DEFAULT_SECTIONS)
 from .serializers import (
     WebinarEventSerializer, RegistrationFormSerializer,
@@ -341,6 +342,185 @@ def validate_coupon(request):
             None if result.get('max_redemptions') in (None, '')
             else max(int(result['max_redemptions']) - int(result.get('redeemed_count') or 0), 0)
         ),
+    })
+
+
+# ── share nudge (post-registration "invite a friend") ──────────────────
+
+class _ShareThrottle(AnonRateThrottle):
+    scope = 'public_form'          # reuse the existing public rate, 20/min per IP
+
+
+def _sharer_identity(email):
+    """Who is sharing: crew, or a member of the public?
+
+    Resolved SERVER-side from the email. The browser sends an address; it does
+    not get to declare itself crew — the same rule the free-seat check follows.
+    Returns a dict ready to stamp onto the ShareEvent row.
+    """
+    email = (email or '').strip().lower()
+    out = {
+        'sharer_kind': ShareEvent.KIND_PUBLIC,
+        'sharer_crew_id': '', 'sharer_member_id': None,
+        'sharer_name': '', 'sharer_organization': '',
+    }
+    if not email or '@' not in email:
+        return out
+
+    # 1) Crew? crew_free_access matches only CURRENT (ACTIVE) crew, which is
+    #    deliberately the same definition used for free seats — one rule, not two.
+    try:
+        from .crew_comp import crew_free_access
+        crew = crew_free_access(email)
+    except Exception:  # noqa: BLE001 — a lookup failure must not lose the share
+        crew = None
+    if crew:
+        out.update(sharer_kind=ShareEvent.KIND_CREW,
+                   sharer_crew_id=crew.get('crew_id') or '',
+                   sharer_member_id=crew.get('id'),
+                   sharer_name=crew.get('name') or '')
+        return out
+
+    # 2) Not crew — name them from their own registration, which is the only
+    #    place we know them from. Most recent row wins (their latest details).
+    try:
+        rows = turso_client.execute(
+            'SELECT name, organization FROM registrations '
+            'WHERE lower(trim(email))=:e ORDER BY id DESC LIMIT 1', {'e': email}) or []
+        if rows:
+            out['sharer_name'] = (rows[0].get('name') or '').strip()
+            out['sharer_organization'] = (rows[0].get('organization') or '').strip()
+    except Exception:  # noqa: BLE001 — unnamed is fine; the click still counts
+        pass
+    return out
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([_ShareThrottle])
+def share_click(request):
+    """Record one press of a share button, with the sharer resolved to crew or public.
+
+    Fire-and-forget by design: the response never blocks the share itself, and a
+    failure here must never cost the user their share action.
+    """
+    data = request.data or {}
+    email = str(data.get('email') or '').strip().lower()
+    if not email or '@' not in email:
+        return Response({'ok': False, 'error': 'A valid email is required.'}, status=400)
+
+    channel = str(data.get('channel') or '')[:24]
+    identity = _sharer_identity(email)
+    try:
+        ShareEvent.objects.create(
+            sharer_email=email,
+            event_id=str(data.get('event_id') or '')[:255],
+            event_title=str(data.get('event_title') or '')[:255],
+            channel=channel,
+            ip=(request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
+                or request.META.get('REMOTE_ADDR', ''))[:64],
+            **identity,
+        )
+    except Exception as exc:  # noqa: BLE001 — telemetry must never break the UI
+        logger.warning('share_click write failed for %s: %s', email, exc)
+        return Response({'ok': False}, status=200)
+
+    return Response({'ok': True, 'kind': identity['sharer_kind']})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
+def share_analytics(request):
+    """Who is sharing this event, split into crew and public.
+
+    Two sections, deliberately not merged: a crew member sharing is team
+    advocacy you can recognise; an outside attendee sharing is unpaid
+    advocacy worth cultivating. One combined number would let either hide
+    the other.
+
+    GET /api/webinar/share-analytics/?event_id=<id>   (omit for all events)
+    """
+    event_id = (request.query_params.get('event_id') or '').strip()
+    qs = ShareEvent.objects.all()
+    if event_id:
+        qs = qs.filter(event_id=event_id)
+
+    # Which registrations arrived through a share? The link carries
+    # utm_content=<ref_code>, but until ref_codes exist we count the medium.
+    referred_by_email = {}
+    try:
+        turso_client.setup_tables()
+        sql = ("SELECT email, payment_status, utm_content FROM registrations "
+               "WHERE lower(coalesce(utm_medium,''))='share'")
+        params = {}
+        if event_id:
+            sql += ' AND event_id=:e'
+            params['e'] = event_id
+        for r in turso_client.execute(sql, params) or []:
+            code = (r.get('utm_content') or '').strip().lower()
+            if not code:
+                continue
+            bucket = referred_by_email.setdefault(code, {'count': 0, 'paid': 0})
+            bucket['count'] += 1
+            if str(r.get('payment_status') or '').lower() in ('paid', 'refunded'):
+                bucket['paid'] += 1
+    except Exception as exc:  # noqa: BLE001 — referral counts are a bonus, not the point
+        logger.warning('share_analytics referral read failed: %s', exc)
+
+    people = {}
+    for ev in qs:
+        key = ev.sharer_email
+        p = people.get(key)
+        if p is None:
+            p = people[key] = {
+                'email': ev.sharer_email,
+                'name': ev.sharer_name or '',
+                'kind': ev.sharer_kind,
+                'crew_id': ev.sharer_crew_id or '',
+                'member_id': ev.sharer_member_id,
+                'organization': ev.sharer_organization or '',
+                'shares': 0, 'channels': {}, 'last_shared': None,
+            }
+        p['shares'] += 1
+        p['channels'][ev.channel or 'other'] = p['channels'].get(ev.channel or 'other', 0) + 1
+        if p['last_shared'] is None or ev.created_at > p['last_shared']:
+            p['last_shared'] = ev.created_at
+        # A person who was crew at any click is shown as crew: status is
+        # stamped per click, and the most recent identity wins for display.
+        if ev.sharer_kind == ShareEvent.KIND_CREW:
+            p['kind'] = ShareEvent.KIND_CREW
+            p['crew_id'] = ev.sharer_crew_id or p['crew_id']
+            p['member_id'] = ev.sharer_member_id or p['member_id']
+
+    rows = []
+    for p in people.values():
+        ref = referred_by_email.get((p['email'] or '').lower(), {'count': 0, 'paid': 0})
+        p['referred'] = ref['count']
+        p['referred_paid'] = ref['paid']
+        p['last_shared'] = p['last_shared'].isoformat() if p['last_shared'] else ''
+        rows.append(p)
+
+    crew = sorted([r for r in rows if r['kind'] == ShareEvent.KIND_CREW],
+                  key=lambda r: (-r['referred'], -r['shares']))
+    public = sorted([r for r in rows if r['kind'] != ShareEvent.KIND_CREW],
+                    key=lambda r: (-r['referred'], -r['shares']))
+
+    def totals(group):
+        return {
+            'people': len(group),
+            'shares': sum(r['shares'] for r in group),
+            'referred': sum(r['referred'] for r in group),
+            'referred_paid': sum(r['referred_paid'] for r in group),
+        }
+
+    return Response({
+        'event_id': event_id,
+        'crew': {'rows': crew, 'totals': totals(crew)},
+        'public': {'rows': public, 'totals': totals(public)},
+        # Attendance is deliberately absent: the `attended` column is not being
+        # recorded for real events (only a row titled "Test" has it set), so a
+        # referred-and-attended figure would report every referral as a failure.
     })
 
 

@@ -15,6 +15,7 @@ from .views import (
     mark_attended, list_registrations_extended,
     event_certificate_link,
     list_public_events,
+    share_click, share_analytics,
     webinar_broadcast, webinar_send_history,
     generate_webinar_meeting, webinar_meeting_guests, webinar_meeting_guest_manage,
     webinar_revenue,
@@ -29,6 +30,9 @@ router.register(r'calendar-events', CalendarEventViewSet)
 urlpatterns = [
     # Public endpoints (no auth required)
     path('public-events/', list_public_events, name='webinar-public-events'),
+    # Share nudge: one row per share button press, split crew vs public.
+    path('share-click/', share_click, name='webinar-share-click'),
+    path('share-analytics/', share_analytics, name='webinar-share-analytics'),
     path('register/', register_for_event, name='webinar-register'),
     path('registrations/', list_registrations, name='webinar-registrations'),
     path('answers-summary/', answers_summary, name='answers-summary'),
