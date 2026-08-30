@@ -531,10 +531,15 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             template_key=tpl.key, template_name=tpl.name,
             subject=render_tokens(subject_src, {}),
             from_name=from_name, from_email=from_email_only,
-            body_html=render_tokens(body_src, defaults),   # representative content (defaults filled)
+            body_html=render_tokens(body_src, {**webinar_context(request.data.get('event_key') or ''), **defaults}),   # representative content
             recipient_count=len(recipients),
             created_by=actor,
         )
+
+        # Same as the queued path: the webinar's own title/date/time/speakers/link
+        # fill the template's {{webinar_*}} tokens, resolved once for the send.
+        from config.webinar_vars import webinar_context
+        webinar_ctx = webinar_context(request.data.get('event_key') or '')
 
         email_re = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
         sent = failed = skipped = 0
@@ -560,7 +565,7 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             seen.add(to.lower())
             # Per-recipient values win; declared-variable defaults fill the gaps;
             # anything still unresolved is stripped (never shipped as {{token}}).
-            merged = {**defaults, **row}
+            merged = {**webinar_ctx, **defaults, **row}
             subject = render_tokens(subject_src, merged)
             body = render_tokens(body_src, merged)
 

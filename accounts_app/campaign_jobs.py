@@ -869,6 +869,14 @@ def process_campaign(camp):
                 except Exception:  # noqa: BLE001
                     blank_pdf = None
 
+        # The webinar this campaign is aimed at, resolved once. Its title, date,
+        # time, speakers and registration link fill the template's
+        # {{webinar_*}} tokens, so the same invite template can be reused for
+        # the next event without editing the HTML. Sender-supplied values and
+        # per-row data both still win over these.
+        from config.webinar_vars import webinar_context
+        webinar_ctx = webinar_context(event_key)
+
         lock = threading.Lock()
         seen = set(logged_prior)   # first occurrence sends; later duplicates skip
 
@@ -876,7 +884,7 @@ def process_campaign(camp):
             row = row if isinstance(row, dict) else {}
             to = str(row.get(email_field, '')).strip()
             name = str(row.get('name', ''))[:200]
-            merged = {**defaults, **row}
+            merged = {**webinar_ctx, **defaults, **row}
             subject = render_tokens(subject_src, merged)
 
             with lock:
