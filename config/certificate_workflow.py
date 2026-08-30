@@ -52,11 +52,13 @@ def _certificate_id(source_type: str, subject: str, source_ref: str) -> str:
 
 def record_certificate(cert_id, person_name, subject_title, *, source_type='hr',
                        source_ref='', person_email='', template_id='', template_name='',
-                       position='', extra=None):
+                       position='', extra=None, email_status='sent'):
     """Insert one certificate into `certificate_records` so the public verify page
     can confirm it. Idempotent on certificate_id (skips duplicates). Safe no-op if
     Turso isn't configured. `position` and any `extra` go into data_json so the
-    verify page can show the person's role. Returns True if written."""
+    verify page can show the person's role. `email_status` defaults to 'sent';
+    pass 'not_sent' when the number is minted without delivering anything.
+    Returns True if written."""
     cert_id = (cert_id or '').strip()
     if not cert_id or not turso_client.is_configured():
         return False
@@ -72,7 +74,7 @@ def record_certificate(cert_id, person_name, subject_title, *, source_type='hr',
                 subject_title,template_id,template_name,data_json,email_status,
                 created_at,updated_at)
                VALUES (:id,:certificate_id,:source_type,:source_ref,:person_name,:person_email,
-                       :subject_title,:template_id,:template_name,:data_json,'sent',
+                       :subject_title,:template_id,:template_name,:data_json,:email_status,
                        :created_at,:updated_at)""",
             {
                 'id': str(uuid4()), 'certificate_id': cert_id, 'source_type': source_type,
@@ -80,6 +82,7 @@ def record_certificate(cert_id, person_name, subject_title, *, source_type='hr',
                 'person_email': person_email or '', 'subject_title': subject_title or '',
                 'template_id': str(template_id or ''), 'template_name': template_name or '',
                 'data_json': json.dumps(data, ensure_ascii=False),
+                'email_status': email_status or 'sent',
                 'created_at': now, 'updated_at': now,
             },
         )

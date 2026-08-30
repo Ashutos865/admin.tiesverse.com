@@ -23,7 +23,7 @@ from .views import (
     InitiateOnboardingView, OnboardingListView, OnboardingDetailView,
     OnboardingVerifyView, OnboardingDocView, ManualAddMemberView,
     OnboardingPublicInfoView, OnboardingPublicUploadView,
-    CertificateIssueView, SendCertificateEmailView, DocumentAuditLogListView,
+    CertificateIssueView, CertificateNumberView, SendCertificateEmailView, DocumentAuditLogListView,
     MeView, DirectorySearchView, ArticleAccessManagementView,
     MemberIdentityClassView, MemberAccountStatusView, MemberIdentityHistoryView,
     MyNotificationPrefsView,
@@ -105,6 +105,7 @@ urlpatterns = [
 
     # ── Certificates & Audit Logs ─────────────────────────────────────────
     path('onboarding/<int:pk>/certificate/', CertificateIssueView.as_view(), name='certificate-issue'),
+    path('onboarding/<int:pk>/certificate-number/', CertificateNumberView.as_view(), name='certificate-number'),
     path('onboarding/<int:pk>/send-certificate/', SendCertificateEmailView.as_view(), name='certificate-send'),
     path('onboarding/<int:pk>/audit-log/', DocumentAuditLogListView.as_view(), name='document-audit-log'),
 

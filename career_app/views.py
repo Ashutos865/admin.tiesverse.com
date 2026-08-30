@@ -1045,6 +1045,106 @@ class OnboardingDocView(APIView):
 
 # ── Certificate issuance ──────────────────────────────────────────────────────
 
+class CertificateNumberView(APIView):
+    """Give a member's certificate a number without sending anything.
+
+    HR often records a document that was handed over in person or signed
+    elsewhere — it still needs a verifiable ID. This mints one collision-free
+    ID, writes the public verify record, and ticks the matrix cell. No PDF is
+    built and no email goes out, so the verify record is stored as
+    'not_sent' rather than pretending a mail was delivered.
+    """
+    permission_classes = [IsAuthenticated]
+
+    # Offer Letter has no issued_at pair on the model — its cell is driven by
+    # the ID map alone, so it is valid here even though CERT_FIELD_MAP omits it.
+    DOC_LABELS = {
+        'offer_letter':    'Offer Letter',
+        'internship_cert': 'Internship Certificate',
+        'lor':             'Letter of Recommendation',
+        'noc':             'No Objection Certificate',
+    }
+
+    def post(self, request, pk):
+        denied = _perm_denied(request, 'add_onboardingsubmission')   # HR/Admin only
+        if denied:
+            return denied
+        try:
+            sub = OnboardingSubmission.objects.get(pk=pk)
+        except OnboardingSubmission.DoesNotExist:
+            return Response({'error': 'Not found'}, status=404)
+
+        cert_key = request.data.get('cert_key')
+        if cert_key not in self.DOC_LABELS:
+            return Response({'error': 'Invalid cert_key'}, status=400)
+
+        # Never overwrite a number that already exists — an issued ID is
+        # permanent, and a second click must not burn a new one.
+        existing = (sub.certificate_ids or {}).get(cert_key)
+        if existing:
+            return Response({'certificate_id': existing, 'created': False,
+                             'certificate_ids': sub.certificate_ids or {}})
+
+        from accounts_app.campaign_jobs import _fallback_cert_id
+        cert_id = _fallback_cert_id()
+        if not cert_id:
+            return Response({'error': 'Could not generate a unique number.'}, status=503)
+
+        label = self.DOC_LABELS[cert_key]
+        actor = _actor_name(request.user)
+
+        # Record first: an ID nobody can verify is worse than no ID at all.
+        recorded = False
+        try:
+            from config.certificate_workflow import record_certificate
+            avatar = ''
+            try:
+                if getattr(sub, 'account', None) and sub.account.user_id:
+                    from accounts_app.models import UserProfile
+                    pr = UserProfile.objects.filter(user_id=sub.account.user_id).first()
+                    avatar = (pr.avatar_url if pr else '') or ''
+            except Exception:  # noqa: BLE001 — avatar is decoration on the verify page
+                avatar = ''
+            recorded = record_certificate(
+                cert_id, sub.candidate_name or sub.candidate_email, label,
+                source_type='hr',
+                source_ref=f'matrix:{sub.pk}:{cert_key}',
+                person_email=sub.candidate_email or '',
+                position=sub.role_offered or '',
+                extra={'doc_type': label, 'avatar_url': avatar,
+                       'issued_by': actor, 'issued_without_email': True},
+                email_status='not_sent',
+            )
+        except Exception:  # noqa: BLE001 — verify store down must not lose the number
+            recorded = False
+
+        sub.set_certificate_id(cert_key, cert_id)
+
+        # Mark the issue date for the three types that track one, so the cell
+        # reads as issued even if the ID map is later cleared.
+        at_field = {'internship_cert': 'cert_internship_issued_at',
+                    'lor': 'cert_lor_issued_at',
+                    'noc': 'cert_noc_issued_at'}.get(cert_key)
+        if at_field and not getattr(sub, at_field, None):
+            by_field = at_field.replace('_issued_at', '_issued_by')
+            setattr(sub, at_field, timezone.now())
+            setattr(sub, by_field, actor)
+            sub.save(update_fields=[at_field, by_field])
+
+        DocumentAuditLog.objects.create(
+            submission=sub,
+            doc_type=cert_key,
+            action=DocumentAuditLog.ACTION_ISSUED,
+            performed_by_name=actor,
+            performed_by_user=request.user,
+            note=f'Number generated without sending: {cert_id}',
+        )
+
+        return Response({'certificate_id': cert_id, 'created': True,
+                         'recorded': recorded,
+                         'certificate_ids': sub.certificate_ids or {}})
+
+
 class CertificateIssueView(APIView):
     """Issue or revoke a certificate for a verified member, with full audit trail."""
     permission_classes = [IsAuthenticated]

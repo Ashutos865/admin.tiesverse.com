@@ -729,6 +729,8 @@ export const deleteFeatured = (id) => adminFetch(`/api/accounts/featured/${id}`,
 // CERTIFICATES & AUDIT LOG
 export const issueCertificate = (memberId, data) =>
     adminFetch(`/api/career/onboarding/${memberId}/certificate`, 'PATCH', data);
+export const generateCertificateNumber = (memberId, cert_key) =>
+    adminFetch(`/api/career/onboarding/${memberId}/certificate-number`, 'POST', { cert_key });
 export const sendCertificateEmail = (memberId, data) =>
     adminFetch(`/api/career/onboarding/${memberId}/send-certificate`, 'POST', data);
 export const getDocumentAuditLog = (memberId) =>

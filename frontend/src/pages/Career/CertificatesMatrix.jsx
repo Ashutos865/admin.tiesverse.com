@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getOnboardingList } from '../../apiClient';
+import { getOnboardingList, generateCertificateNumber } from '../../apiClient';
 import { listCertificateRecords } from '../Certificates/certificateApi';
 import { Search, Check, X, Award, Megaphone, ExternalLink } from 'lucide-react';
 
@@ -21,6 +21,9 @@ const td = { padding: '12px 12px', borderBottom: '1px solid var(--outline-varian
 export default function CertificatesMatrix() {
   const [members, setMembers] = useState(null);
   const [q, setQ] = useState('');
+  // Cells currently minting a number — keyed `${memberId}:${certKey}`.
+  const [minting, setMinting] = useState({});
+  const [mintErr, setMintErr] = useState('');
 
   // Has this person had ANY document issued (offer / internship / LOR / NOC)?
   const hasAnyDoc = (m) => {
@@ -57,6 +60,37 @@ export default function CertificatesMatrix() {
     return { issued: Boolean(issuedAt || ids[key]), id: ids[key] || '' };
   };
 
+  /* Click an empty cell to give that document a verifiable number without
+     sending anything. The ID is permanent once minted, so there is no undo —
+     the button is disabled while the request is in flight so a double-click
+     cannot burn two numbers. */
+  const mintNumber = async (m, certKey) => {
+    const cellKey = `${m.id}:${certKey}`;
+    if (minting[cellKey]) return;
+    setMinting((s) => ({ ...s, [cellKey]: true }));
+    setMintErr('');
+    try {
+      const res = await generateCertificateNumber(m.id, certKey);
+      if (res?.error || !res?.certificate_id) {
+        setMintErr(res?.error || 'Could not generate a number. Try again.');
+        return;
+      }
+      // Patch the row in place — a reload would lose the scroll position.
+      setMembers((list) => (list || []).map((row) => (
+        row.id === m.id
+          ? { ...row, certificate_ids: res.certificate_ids || { ...(row.certificate_ids || {}), [certKey]: res.certificate_id } }
+          : row
+      )));
+      if (res.recorded === false) {
+        setMintErr(`Number ${res.certificate_id} saved, but the public verify record could not be written — it will not verify until re-synced.`);
+      }
+    } catch {
+      setMintErr('Could not generate a number. Try again.');
+    } finally {
+      setMinting((s) => { const n = { ...s }; delete n[cellKey]; return n; });
+    }
+  };
+
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     const list = members || [];
@@ -86,6 +120,12 @@ export default function CertificatesMatrix() {
         />
         {q && <X size={15} style={{ cursor: 'pointer', color: 'var(--text-muted)' }} onClick={() => setQ('')} />}
       </div>
+
+      {mintErr && (
+        <div role="alert" style={{ margin: '0 0 12px', padding: '10px 14px', borderRadius: 10, fontSize: 13, background: 'color-mix(in srgb,#ba1a1a 10%,transparent)', color: '#ba1a1a', border: '1px solid color-mix(in srgb,#ba1a1a 30%,transparent)' }}>
+          {mintErr}
+        </div>
+      )}
 
       {members === null ? (
         <p style={{ color: 'var(--text-muted)' }}>Loading…</p>
@@ -127,9 +167,16 @@ export default function CertificatesMatrix() {
                             )}
                           </div>
                         ) : (
-                          <span style={{ display: 'grid', placeItems: 'center', width: 20, height: 20, borderRadius: '50%', background: 'color-mix(in srgb,#ba1a1a 12%,transparent)' }}>
-                            <X size={13} style={{ color: '#ba1a1a' }} />
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => mintNumber(m, c.key)}
+                            disabled={Boolean(minting[`${m.id}:${c.key}`])}
+                            title={`Generate a certificate number for ${m.candidate_name} — ${c.label}. No email is sent.`}
+                            style={{ display: 'grid', placeItems: 'center', width: 20, height: 20, borderRadius: '50%', border: 'none', padding: 0, cursor: 'pointer', background: 'color-mix(in srgb,#ba1a1a 12%,transparent)' }}>
+                            {minting[`${m.id}:${c.key}`]
+                              ? <span style={{ fontSize: 10, color: '#ba1a1a', fontWeight: 700 }}>…</span>
+                              : <X size={13} style={{ color: '#ba1a1a' }} />}
+                          </button>
                         )}
                       </td>
                     );
