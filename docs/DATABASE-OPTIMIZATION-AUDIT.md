@@ -1007,3 +1007,233 @@ correctness terms. They will simply leave first-load at 127 ms instead of
 
 **Nothing above is implemented. Tell me which number to start with and I will
 do that one, test it, show you the before and after, and stop.**
+
+---
+
+# 19 · Rate limits, retries and timeouts — a full scan
+
+*You asked whether our rate limits, their resets, and their timeouts are safe,
+and whether they could all reset at the same moment and overwhelm the
+database. I scanned every limit, retry loop, external call and scheduled job
+in the admin panel, the mail system and the forms portal. **Nothing changed —
+this is findings only.***
+
+**Short answer:** most of it is in good shape, and two of the traps you were
+worried about were already solved deliberately. But the scan found **one
+serious problem** (a Redis outage takes the whole panel down, not just the
+cache) and **three smaller ones**.
+
+## 19.1 · Every limit that exists, and whether it is safe
+
+### Our own limits on incoming requests (DRF throttles)
+
+| Limit | Rate | Resets | Safe? |
+|---|---|---|---|
+| `login` | 10/min per IP | rolling | ✅ sliding window, no shared reset moment |
+| `signup` | 8/min per IP | rolling | ✅ |
+| `otp` | 12/min per IP | rolling | ✅ |
+| `password_reset` | 5/min per IP | rolling | ✅ |
+| `public_form` | 20/min per IP | rolling | ✅ |
+| `verify` (certificates) | 30/min per IP | rolling | ✅ |
+
+**On your "do they all reset together?" question:** they do not. DRF keeps a
+*list of timestamps* per client and drops entries older than the window, so
+every user's limit frees up gradually on their own clock. There is no shared
+"top of the hour" moment when everyone's allowance resets at once and they all
+retry together. This is the good design, and it is what we have.
+
+### OTP limits (the strongest code in the system)
+
+`tiesverse_app/otp_views.py` — resend cooldown, plus hourly ceilings per
+destination and per IP.
+
+This one is worth highlighting because **someone already hit and fixed
+exactly the problem you are asking about.** The code comment records it:
+
+> *"This used to be cache counters keyed to the clock hour, which had two
+> faults in production: without Redis the cache is per-process, so three
+> gunicorn workers kept three separate tallies and the limit was whatever
+> worker you happened to hit; and a clock-hour bucket meant the 'try again
+> later' could be anything from one second to a full hour."*
+
+It now counts **rows in a rolling window** and tells the user the exact number
+of seconds until a slot frees. ✅ Exact, shared across workers, survives
+restarts, and no synchronized reset.
+
+### Outgoing limits (services we depend on)
+
+| Service | Their limit | What we do | Safe? |
+|---|---|---|---|
+| **Amazon SES** | 50,000/day, **14/sec** | Reads the live quota and paces each batch to it; sleeps only the remainder of the second; abortable on cancel | ✅ well built |
+| SES (current usage) | 3,733 of 50,000 used (7.5%) | — | ✅ lots of headroom |
+| **YouTube (Nimble)** | free quota, 403/429 when exceeded | Detects it, shows a friendly message | ⚠️ **no backoff — see R2** |
+| **X / Instagram** | blocks with 429 | Instagram already disabled for this reason | ⚠️ same gap |
+| **Certificate generator** (onrender free tier) | cold starts, can be slow | 30–120 s timeouts | ✅ generous, correct |
+| **WordPress / Cloudflare / Turso** | — | all calls have timeouts (10–90 s) | ✅ no infinite hangs |
+
+I checked **every** external call in the codebase: all 20 have an explicit
+timeout. There is no call that can hang forever and block a worker.
+
+### Retries
+
+| Where | Behaviour | Safe? |
+|---|---|---|
+| Campaign email send | 1 retry after 1.5 s, then gives up and records the failure | ✅ bounded |
+| Webinar reminders | up to 5 retries, **fixed 10 s apart** | ⚠️ **no jitter — see R3** |
+| Certificate ID minting | up to 25 regenerations on collision | ✅ bounded, in-memory |
+| Scheduler lanes | never retries a failed lane; alerts after 5 failures | ✅ deliberate |
+
+## 19.2 · The scheduled jobs — do they collide?
+
+This was your specific worry, so I tested it properly.
+
+**The daily jobs are staggered on purpose** — 00:20, 00:30, 00:45, 00:50,
+00:55, 01:05, 02:30, 03:00, 09:00, 21:30. No two run at the same minute. ✅
+
+**The repeating jobs mathematically do align.** Every 3,600 s, five of them
+come due in the same tick:
+
+```
+flush_mail_outbox (10s) + ingest_portal_mail (120s) + send_webinar_reminders
+(600s) + poll_nimble_monitor (900s) + flip_past_events (3600s) +
+notify_subscribers (3600s) + steal_watch (300s)   -> all due together
+```
+
+**But this is safe, for a structural reason.** All 18 lanes run in **one
+process, in one loop, one after another** — there are no threads. When five
+lanes come due together they simply queue and run in sequence. Alignment
+means "a slightly longer tick", not "five jobs hammering SQLite at once".
+
+Two further protections are already in place:
+- Lanes reschedule from **when they finished** (`now + interval`), not from a
+  fixed grid, so they naturally drift apart rather than locking into
+  lockstep.
+- The first run of each lane is offset (`5 + i × 7` seconds), so they do not
+  even start together after a restart.
+
+**Verdict: ✅ safe by design.** This is the one place I expected to find your
+problem and did not.
+
+## 19.3 · What the scan actually found
+
+### 🔴 R1 — A Redis outage takes down the whole panel *(the serious one)*
+
+**Plain words:** Redis is meant to be a speed-up. Right now, if it stops, the
+admin panel does not get *slower* — it **stops working entirely**. Nobody can
+log in and nobody can load any page.
+
+**Technical:** two unguarded `cache.get()` calls on the hot path.
+
+1. **DRF throttling** — `SimpleRateThrottle.allow_request()` calls
+   `self.cache.get(self.key, [])` with no exception handling. If Redis is
+   unreachable this raises, and the request becomes **HTTP 500**. That hits
+   `login`, `signup`, `otp`, `password_reset`, `public_form` and `verify` —
+   i.e. **the login page itself**.
+2. **Cached permissions** — `accounts_app/cached_perms.py:43` does
+   `perms = cache.get(_key(user_obj.pk))` unguarded. This runs on **every
+   authenticated request**, so a Redis blip 500s the entire panel, not just
+   the throttled endpoints.
+
+I verified both by reading the actual code paths, not by assuming.
+
+**Why this matters for your question:** this is the "everything fails at
+once" scenario, and it is not caused by rate limits at all — it is caused by
+the cache being treated as if it can never fail. Redis currently also has
+**no `maxmemory` limit**, so a runaway cache could be OOM-killed and trigger
+exactly this.
+
+**Fix:** wrap both in `try/except` and fall back — throttle fails *open*
+(allow the request) or *closed* (deny) as a deliberate choice, and permissions
+fall back to the database query that already exists as `super()`. Roughly ten
+lines, plus setting `maxmemory 64mb` + `allkeys-lru`.
+
+### 🟠 R2 — No cooldown after a platform blocks us (Nimble)
+
+**Plain words:** when YouTube or X says "too many requests", we note it and
+then ask again 15 minutes later, and again, and again. We never wait longer
+after being told to slow down.
+
+**Technical:** `nimble_app/platforms.py` maps 429/403 to a friendly message
+only. There is no `cooldown_until` / `skip_until` field on `MonitorChannel`,
+so `poll_nimble_monitor` (every 900 s) retries a blocked channel indefinitely.
+Instagram was **permanently disabled** for exactly this reason — which shows
+the pattern has already bitten once.
+
+**Risk:** low for the database, real for the integration — repeatedly hitting
+a rate-limited API is how a free quota turns into a longer or permanent block.
+
+**Fix:** on 429/403, set `cooldown_until = now + (1h, then 2h, then 4h…)` and
+skip that channel until then. Exponential backoff with a ceiling.
+
+### 🟠 R3 — Retries without jitter (webinar reminders)
+
+**Plain words:** if the database is briefly busy, this job waits exactly 10
+seconds and tries again, five times. If several things retry on the same fixed
+rhythm they can keep colliding with each other.
+
+**Technical:** `send_webinar_reminders.py:78` — `_time.sleep(10)` with no
+randomness. This is the "thundering herd" shape you described. Today only one
+job does it and it runs alone, so the practical risk is low — but it is the
+exact anti-pattern.
+
+**Fix:** `sleep(10 * attempt + random.uniform(0, 3))` — exponential with
+jitter. Two lines.
+
+**Related and better:** this retry exists *because* of the `database is
+locked` bug documented in §12b. **Item 1 of the plan (`transaction_mode:
+IMMEDIATE`) removes the root cause**, which makes this retry rarely fire at
+all.
+
+### 🟡 R4 — Retry/failure tables grow forever
+
+**Plain words:** every send attempt and every verification code is recorded
+and never deleted. A retry storm would write a lot of rows.
+
+**Technical:** `email_send_logs` is now **13,082 rows**, up from 9,353 on
+29 Aug. I checked whether that jump was a retry storm — it was not. Daily
+counts:
+
+```
+2026-08-30      3
+2026-08-29   3726     <- campaign send
+2026-08-28   3769     <- campaign send
+2026-08-27    175
+2026-08-26    271
+2026-08-22    554
+```
+
+So growth is **campaign-driven bursts, not retries** — one send to ~3,700
+recipients writes ~3,700 rows, which is correct behaviour. The earlier
+"~4.5K/month" estimate in Part A §4 was low: two send days alone produced
+7,500 rows. `otp_challenges` also keeps expired rows forever. Neither table
+has a purge.
+
+**Risk:** steady growth, not an outage — and *not* caused by the retry
+behaviour, which is what I was checking for. Already covered by **Item 8**;
+this scan just corrects the growth rate used to size it.
+
+## 19.4 · What is already safe — so we do not "fix" it
+
+| Concern you raised | Finding |
+|---|---|
+| "Do all rate limits reset at the same time?" | **No.** DRF uses rolling windows per client; OTP counts rows in a rolling window. There is no shared reset moment anywhere. |
+| "Do the scheduled jobs pile onto the database together?" | **They align in time but run sequentially** in one process. Alignment costs a longer tick, not concurrent load. |
+| "Are the timeouts set properly?" | **Yes.** All 20 external calls have explicit timeouts (10–120 s), scaled to what they call. Nothing can hang forever. |
+| "Could a free tier being exceeded hurt us?" | SES has 92% headroom. The generator's free tier is handled with long timeouts. Only the Nimble pollers lack backoff (R2). |
+| "Could retries destroy the database?" | Not destroy — but they can bloat log tables (R4), and the fixed-interval retry (R3) is the wrong shape. |
+
+## 19.5 · Recommended order for these
+
+| # | Item | Severity | Effort | Why now |
+|---|---|---|---|---|
+| **R1** | Guard the two `cache.get()` calls + set Redis `maxmemory` | 🔴 **High** | 30 min | A Redis blip currently takes the entire panel offline |
+| **R3** | Jitter + exponential backoff on the reminder retry | 🟠 Medium | 10 min | Trivial, and Item 1 mostly removes the need |
+| **R2** | Cooldown on 429/403 for Nimble channels | 🟠 Medium | 2 hours | Protects the integration from a longer ban |
+| **R4** | Purge lane for send logs and expired OTPs | 🟡 Low | (Item 8) | Growth is faster than first measured |
+
+**R1 belongs with Item 1 of the main plan** — both are reliability fixes that
+cost minutes and prevent user-visible outages. If you approve the
+optimization work, doing R1 alongside Item 1 makes sense.
+
+**None of this is implemented. Say which ones to do and I will do them one at
+a time, with before/after evidence, and stop.**
