@@ -13,6 +13,7 @@ overrides, so a one-off wording change is still possible without editing the
 template.
 """
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -108,9 +109,15 @@ def webinar_context(event_key):
         from tiesverse_app.models import EventRegistration, EventSpeaker
 
         qs = EventRegistration.objects.using('turso_db')
-        # Campaigns identify an event by the slug of its title (that is what
-        # the registrations table stores), but an id or the exact title should
-        # work too — this is called from several places.
+        # Callers identify an event by id, exact title, or a slug of the title.
+        # The slug cannot be compared with Django's slugify alone: the browser
+        # builds its key with its own JS slugifier, and the two disagree on
+        # punctuation — "China's" becomes "chinas" here and "china-s" there, so
+        # an exact comparison silently matched nothing and every token came
+        # back empty. Compare on letters and digits only, which both agree on.
+        def _fold(text):
+            return re.sub(r'[^a-z0-9]+', '', (text or '').lower())
+
         ev = None
         if key.isdigit():
             ev = qs.filter(id=int(key)).first()
@@ -118,6 +125,15 @@ def webinar_context(event_key):
             ev = qs.filter(title__iexact=key).first()
         if ev is None:
             ev = next((e for e in qs.all() if slugify(e.title or '') == slugify(key)), None)
+        if ev is None:
+            folded = _fold(key)
+            ev = next((e for e in qs.all() if _fold(e.title) == folded), None)
+        if ev is None:
+            # Last resort: a key that is a prefix of the title (long titles get
+            # truncated by some callers).
+            folded = _fold(key)
+            if len(folded) >= 12:
+                ev = next((e for e in qs.all() if _fold(e.title).startswith(folded)), None)
         if ev is None:
             logger.info('webinar_context: no event matched %r', key)
             return {}
