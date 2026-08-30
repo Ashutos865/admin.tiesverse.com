@@ -685,15 +685,22 @@ You asked specifically that nothing else be harmed. By design:
 |---|---|---|---|
 | 1 · IMMEDIATE | No | No | Fewer errors |
 | 2 · Bulk fetch | No | No | Same data, faster |
-| 3 · Fewer fields | No | **List only** — detail view untouched | Same screen |
+| 3 · Fewer fields | No | **List only** — detail view untouched | **Yes — see the correction below** |
 | 4 · ETag | No | Adds a header | Same |
 | 5 · Redis cache | No | No | Same, unless permissions are keyed wrong — the one real risk |
 | 6 · Count query | No | No | Same |
 | 7 · Tasks fix | No | No | Page stops crashing |
 | 8 · Cleanup | Deletes old rows only | No | Same |
 
-Steps 2 and 3 are provable: run the endpoint before and after and compare
-the JSON output character by character. If it differs, the change is wrong.
+> **Correction to step 3, made after reading the code properly (see §18,
+> Item 3).** I first called this low-risk. It is not. **13 pages** use this
+> one endpoint and they read *different* fields — Team Directory alone uses
+> about 25. A slim serializer would leave those columns silently blank. My
+> revised advice is to **skip step 3** unless a screen still feels slow after
+> step 2.
+
+Step 2 is provable: run the endpoint before and after and compare the JSON
+character by character. If it differs at all, the change is wrong.
 
 **The one thing to be careful about is step 5.** These screens show different
 data depending on who is looking (HR sees everyone, a team lead sees their
@@ -710,3 +717,293 @@ one that makes the panel feel fast — it removes 77 ms of the 127 ms, needs no
 new infrastructure, and cannot change what anyone sees.
 
 Everything after that is refinement.
+
+---
+
+# 18 · Implementation checklist — one item at a time, with edge cases
+
+*Written after re-reading the actual code and testing the risky assumptions in
+a real browser. Each item states: what it is in plain words, what it is
+technically, exactly what changes, what could break, and how we prove it did
+not. **Nothing is built yet — this is for approval.***
+
+> **You asked for #4 and #5 first.** I checked whether that is possible, and
+> the answer is **yes for #4, partly for #5** — but the order matters for a
+> reason worth one paragraph:
+>
+> **#4 (nothing-changed check) and #5 (Redis) both make the *repeat* visit
+> fast. Neither makes the *first* visit fast.** If we do them before #2, the
+> first person to open the page each minute still waits 127 ms, and every
+> cache rebuild still costs 127 ms of server work. Doing #2 first makes the
+> rebuild cost ~50 ms instead, so #4 and #5 then sit on a cheap base.
+>
+> **My recommendation: #1 → #2 → #4 → #5.** That is a two-item detour of about
+> half a day that makes the other two better. But if you want #4 and #5
+> straight away, they are safe to do first — they just leave the first-load
+> number where it is. Say which you prefer.
+
+---
+
+## Item 1 · Stop the "database is locked" error
+
+| | |
+|---|---|
+| **Plain words** | Right now, if two things try to save at the same moment, one can fail with *"database is locked"* even though we told it to wait 30 seconds. This makes it actually wait. |
+| **Technical** | Set `OPTIONS['transaction_mode'] = 'IMMEDIATE'` on both databases. SQLite's default DEFERRED mode takes the write lock lazily; a read-then-write transaction that finds the lock taken raises `SQLITE_BUSY` **without honouring `busy_timeout`**. IMMEDIATE takes the lock at `BEGIN`, so the timeout applies. |
+| **Files** | `config/settings.py` — 2 lines |
+| **Speed change** | None. This is a **reliability** fix. |
+
+**Edge cases checked:**
+
+| Edge case | Finding |
+|---|---|
+| Does `ATOMIC_REQUESTS` conflict? | **No** — it is not set in this project. Django's docs warn against combining them; we are clear. |
+| Will writes get slower? | Slightly — writers queue earlier. Our writes are rare (a few per minute), so this is invisible. |
+| Could it deadlock? | No. It converts an instant failure into a wait of up to `timeout` (30 s), then the same error. |
+| Does the campaign worker break? | It is the main *cause* of contention. It gets safer, not worse. |
+| Long-running requests? | A slow request inside a write transaction now holds the lock longer. Checked: no view holds a transaction open across an external API call. |
+
+**Proof it worked:** re-run the reproduction in §12b — the DEFERRED upgrade
+must go from *"failed after 0.0 ms"* to *"waited, then succeeded"*.
+
+**Rollback:** delete the two lines. No data changes, no migration.
+
+---
+
+## Item 2 · Fetch member data in bulk *(the big speed win)*
+
+| | |
+|---|---|
+| **Plain words** | To show 78 members, the server currently asks the database 226 small questions — about three per person. This asks three questions once and matches them up in memory. Same information, same screen. |
+| **Technical** | Replace lazy per-row `obj.account` / `.user` / `UserProfile` lookups in `OnboardingSubmissionSerializer` with a prefetch built once per request. Cannot use `select_related` — `auth_user` is in `default`, `member_accounts` in `turso_db`, and SQLite cannot JOIN across files. |
+| **Files** | `career_app/serializers.py` (the 4 method fields), `career_app/views.py` (`OnboardingListView`) |
+| **Speed change** | Serializer **79.8 ms → 2.7 ms** (29×). Whole request **127 ms → ~43–50 ms**. |
+
+**Edge cases checked — these are the ones that would silently corrupt output:**
+
+| Edge case | Today's behaviour | What the new code must do |
+|---|---|---|
+| Member with **no** login account (5 of 78) | `has_account: false`, `account_username: null`, `avatar_url: ''` | dict miss → **identical** values; note `null` vs `''` differ per field |
+| Account exists but `user_id` is null | `account_username: null` | same |
+| Account points to a **deleted** user | `.user` raises `DoesNotExist` → currently **500s** (same bug as item 7) | must return `null`, not crash |
+| User exists but has no `UserProfile` | `avatar_url: ''` | same |
+| `avatar_url` is null in the profile | `''` (via `or ''`) | same |
+| Empty list (scope=self, no member) | `[]` | same |
+| Team scope (4 users today) | filtered subset | prefetch must run **on the filtered set**, not all rows |
+| Duplicate `submission_id` in accounts | `OneToOne` — cannot happen | n/a |
+
+**What could be hampered:** **13 pages** call this endpoint — Admin, Assets,
+Attendance, Certificates Matrix, HR Departments, Leave, Offboarding,
+Onboarding Management, Project Detail, Projects, Tasks, Team Directory and
+Tiesverse Admin. All keep working **because the JSON does not change** — only
+how it is assembled.
+
+**Proof it worked:** save the JSON before, apply, save after, `diff` them.
+They must be **byte-identical**. Plus query count 226 → ~5.
+
+**Rollback:** revert one file. No schema, no migration, no API change.
+
+---
+
+## Item 3 · Send only the fields the screen uses
+
+| | |
+|---|---|
+| **Plain words** | The members list sends 44 pieces of information per person. Most screens show five. |
+| **Technical** | A separate `OnboardingListSerializer` for list views; the detail view keeps the full one. |
+| **Speed change** | 92 KB → ~15 KB, and less CPU building it. |
+
+> ⚠️ **I am downgrading my own earlier advice on this one.** In §17 I called it
+> "low risk, 2 hours". Having now read all 13 consumers, that was wrong.
+
+**What I found:** the 13 pages do **not** use the same fields. `TeamDirectory`
+alone reads ~25 (`crew_id`, `identity_class`, `emergency_name`,
+`emergency_phone`, `emergency_relation`, `hr_notes`, `legacy_id`,
+`verified_at`, all three `cert_*_issued_at`, …). `CertificatesMatrix` needs
+`certificate_ids` plus the three cert dates. `HRDepartments` needs
+`assigned_departments`. A 6-field serializer would **silently blank out**
+those screens — no error, just empty columns.
+
+**Revised options:**
+
+- **3a (safe):** keep one serializer but add `?fields=` so a caller opts in to
+  a slim payload; migrate pages one at a time.
+- **3b (skip):** do nothing. After item 2 the payload already gzips to ~10 KB
+  on the wire and costs little CPU.
+
+**My advice: 3b — skip it**, or defer until 2/4/5 are measured. The benefit is
+small once #2 lands, and the risk of a silently missing field across 13
+screens is real.
+
+---
+
+## Item 4 · "Has anything changed?" check *(you asked for this first)*
+
+| | |
+|---|---|
+| **Plain words** | When you reopen a screen you already looked at, the server answers *"nothing has changed"* instead of sending everything again, and the browser shows its own copy instantly. |
+| **Technical** | ETag / `Last-Modified` conditional GET. Django's `@condition()` computes a cheap stamp; if the browser's `If-None-Match` matches, the view body never runs and a `304` returns with no payload. |
+| **Files** | `career_app/views.py` (2 views) + a small stamp helper |
+| **Speed change** | **127 ms → ~2 ms**, and 92 KB → 0 bytes, when nothing changed. Probe measured **0.22 ms**. |
+
+**The dangerous assumption I tested.** `adminFetch` does
+`JSON.parse(await res.text())`. A 304 has an **empty body** — so if the
+frontend ever saw a raw 304, every screen would show *"Server error (304)"*.
+I ran a real browser against a real 304-serving endpoint:
+
+```
+SERVER LOG                        BROWSER JavaScript SAW
+req 1: if-none-match=(none)  ->   status 200, body 23 bytes, parsed OK
+req 2: if-none-match="v1"    ->   status 200, body 23 bytes, parsed OK   <- server sent 304
+req 3: if-none-match="v1"    ->   status 200, body 23 bytes, parsed OK   <- server sent 304
+```
+
+**The browser handles the 304 transparently** — it re-serves its cached body
+and reports `200` to JavaScript. `adminFetch` never sees a 304, so **no
+frontend change is required**. This is the single most important thing I
+verified for this item; without it, item 4 would have broken all 13 screens.
+
+**Edge cases:**
+
+| Edge case | Handling |
+|---|---|
+| Someone **edits** an existing member (no new row) | `MAX(created_at)` would miss it. **Must use `MAX(updated_at)`**, or combine `COUNT(*)` with a `MAX` over every date column the response exposes. **This is the correctness crux of item 4.** |
+| A member is **deleted** | `COUNT(*)` changes → stamp changes ✅ |
+| Different users see different rows | The stamp must include the **viewer's scope**, or an HR user's "unchanged" could suppress a member's different view |
+| Certificate issued (updates `certificate_ids`) | Not a new row and may touch no date column — the stamp must cover it, or the matrix shows stale IDs |
+| Two changes in the same second | Second-resolution `Last-Modified` can miss one — use the **ETag** (hash of count + max + scope), not bare `Last-Modified` |
+| User presses refresh | Browser sends `Cache-Control: no-cache` → full response ✅ |
+| Log out, log in as someone else | Scope is in the key → different ETag ✅ |
+
+**What could be hampered:** if the stamp misses a change, users see **stale
+data** — worse than slow. Hence the stamp must be over-inclusive. Mitigated
+with `max-age=0, must-revalidate` so the browser always asks and only the
+*body* is skipped.
+
+**Proof it worked:** open the members list, watch the network tab — the second
+load shows `304` and ~0 bytes. Then edit a member and confirm the next load is
+`200` with the change visible.
+
+**Rollback:** remove the decorator. Stale copies expire immediately because
+`max-age=0`.
+
+---
+
+## Item 5 · Remember the answer for a short time (Redis) *(you asked for this first)*
+
+| | |
+|---|---|
+| **Plain words** | When one person loads a screen, keep the answer for a minute so the next person gets it instantly instead of the server rebuilding it. |
+| **Technical** | Cache the serialized payload in Redis under a **scope-specific** key, invalidated by signals plus a short TTL. |
+| **Files** | `career_app/views.py` (2 views) + a signals module |
+| **Speed change** | **127 ms → ~1 ms** on a hit (Redis measured **0.29 ms**). |
+
+**The risk, stated plainly: this is the only item that can show one person
+another person's data if done wrong.** The members list is filtered by who is
+asking. I counted the distinct filters on your live system:
+
+| Scope | Users | Sees |
+|---|---|---|
+| `all` | 18 | everyone |
+| `self` | 54 | only their own row |
+| `team:8`, `team:12`, `team:17`, `team:27` | 1 each | their own team |
+
+**6 distinct cache keys** — small and manageable, but the key **must** include
+the scope. A single shared key would leak the full member list to all 54
+`self`-scope users. Key shape: `onb:v1:{scope}:{member_id or '-'}`.
+
+Good news for the second endpoint: **`/directory/` returns 403 to anyone who
+is not `all`**, so it needs exactly **one** key and carries almost none of
+this risk.
+
+**Edge cases:**
+
+| Edge case | Handling |
+|---|---|
+| Someone's role changes (team → all) | Scope changes → different key → correct view immediately ✅ |
+| A member is added or edited | `post_save` must clear **all 6 keys**, not just one |
+| **Bulk updates** (`QuerySet.update()`) | **Signals do not fire.** This codebase has **20 such call sites**. Any touching members leaves the cache stale → the short TTL (60 s) is the backstop |
+| Offboarding removes someone | Must clear on that signal too, or a removed member stays listed for up to a minute |
+| Two people load at once on expiry | Both rebuild (stampede). Harmless at 50 users; a jittered TTL avoids it |
+| Redis is down | Must fall back to computing normally, never error |
+| Redis memory fills | `maxmemory` is currently unset (Part A §6) — set `64mb` + `allkeys-lru` **before** adding more cache entries |
+| Search/filter query params | Each `?q=` variation needs its own key, or must bypass the cache |
+
+**What could be hampered:** stale data for up to the TTL after a bulk write —
+and, if the key is wrong, a privacy incident. That is why it is last.
+
+**Proof it worked:** load as an `all` user, then as a `self` user, and confirm
+the second sees only their own row. Automated: two clients, different scopes,
+assert the row counts differ.
+
+**Rollback:** delete the cache keys and remove the wrapper; behaviour returns
+instantly.
+
+---
+
+## Item 6 · Count form responses in one query
+
+| | |
+|---|---|
+| **Plain words** | The forms list counts each form's responses separately. Fine with 2 forms; at 200 forms it becomes 200 questions. |
+| **Technical** | `.annotate(response_count=Count('responses'))` instead of a per-object `COUNT(*)` inside the serializer. |
+| **Speed change** | None today (5 ms). Prevents a future 200-query page. |
+
+**Edge cases:** a form with zero responses must give `0`, not `null`
+(`Coalesce`); deleted responses must not be counted; the portal and the panel
+share this serializer, so both need checking. **Nothing else is affected.**
+
+---
+
+## Item 7 · Fix the Tasks page crash
+
+| | |
+|---|---|
+| **Plain words** | Loading Tasks throws a server error if a task refers to a user who was deleted. |
+| **Technical** | `User matching query does not exist`, reproduced during profiling — a `.get()` on a dangling FK (`db_constraint=False` across databases means no referential integrity). |
+| **Speed change** | None — a correctness fix. |
+
+**Edge cases:** deleted user, null assignee, user living in the other
+database, member without an account. Each must render as "Unassigned" rather
+than raising. **Same class of bug as item 2's third edge case** — sensible to
+fix together.
+
+---
+
+## Item 8 · Nightly cleanup + off-site backups
+
+| | |
+|---|---|
+| **Plain words** | Delete old logs automatically, and copy the backup somewhere other than the same disk as the database. |
+| **Technical** | A new scheduler lane (18 exist already); push nightly dumps to R2. |
+| **Speed change** | None. Prevents growth and removes a data-loss risk. |
+
+**Edge cases:** never delete rows a report still needs (archive send-logs to
+CSV first); the purge must be idempotent and resumable; it must not run during
+a campaign send; deleting in one huge transaction would hold the write lock —
+batch it. **The backup must be verified restorable**, not merely uploaded.
+
+---
+
+## 18.9 · Summary — order, effect, and what it touches
+
+| # | Item | Time now → after | Risk | Can it change what users see? |
+|---|---|---|---|---|
+| 1 | IMMEDIATE lock mode | error → no error | Very low | Fewer errors only |
+| 2 | Bulk fetch | 127 → ~50 ms | Low | **No** — byte-identical JSON |
+| 4 | Nothing-changed check | 127 → ~2 ms (repeat) | Medium | Only if the stamp misses an edit |
+| 5 | Redis cache | 127 → ~1 ms (repeat) | **Highest** | **Yes, if keyed wrong** — privacy |
+| 3 | Slim payload | 92 → 15 KB | **Higher than I first said** | Yes — 13 pages use different fields |
+| 6 | Count in one query | no change now | None | No |
+| 7 | Tasks crash | 500 → works | None | The page stops failing |
+| 8 | Cleanup + backups | no change | Low | No |
+
+**Recommended sequence:** **1 → 2 → 4 → 5 → 7 → 6 → 8**, with **3 skipped**
+unless a specific screen still feels slow afterwards.
+
+**If you want 4 and 5 first**, that works — they are independent of 2 in
+correctness terms. They will simply leave first-load at 127 ms instead of
+~50 ms, and every cache rebuild will cost the full 127 ms.
+
+**Nothing above is implemented. Tell me which number to start with and I will
+do that one, test it, show you the before and after, and stop.**
