@@ -451,7 +451,7 @@ def share_analytics(request):
     referred_by_email = {}
     try:
         turso_client.setup_tables()
-        sql = ("SELECT email, payment_status, utm_content FROM registrations "
+        sql = ("SELECT name, email, payment_status, utm_content FROM registrations "
                "WHERE lower(coalesce(utm_medium,''))='share'")
         params = {}
         if event_id:
@@ -461,10 +461,17 @@ def share_analytics(request):
             code = (r.get('utm_content') or '').strip().lower()
             if not code:
                 continue
-            bucket = referred_by_email.setdefault(code, {'count': 0, 'paid': 0})
+            bucket = referred_by_email.setdefault(code, {'count': 0, 'paid': 0, 'people': []})
             bucket['count'] += 1
             if str(r.get('payment_status') or '').lower() in ('paid', 'refunded'):
                 bucket['paid'] += 1
+            # Who they brought. This list is what gets cleared once the event
+            # is over (see purge_share_referrals); the count above survives.
+            bucket['people'].append({
+                'name': (r.get('name') or '').strip(),
+                'email': (r.get('email') or '').strip(),
+                'paid': str(r.get('payment_status') or '').lower() in ('paid', 'refunded'),
+            })
     except Exception as exc:  # noqa: BLE001 — referral counts are a bonus, not the point
         logger.warning('share_analytics referral read failed: %s', exc)
 
@@ -481,6 +488,10 @@ def share_analytics(request):
                 'member_id': ev.sharer_member_id,
                 'organization': ev.sharer_organization or '',
                 'shares': 0, 'channels': {}, 'last_shared': None,
+                # Credit banked when the event ended and its referral list was
+                # cleared. Added to whatever is still live.
+                'referred_kept': ev.referred_archived or 0,
+                'referred_paid_kept': ev.referred_paid_archived or 0,
             }
         p['shares'] += 1
         p['channels'][ev.channel or 'other'] = p['channels'].get(ev.channel or 'other', 0) + 1
@@ -495,9 +506,14 @@ def share_analytics(request):
 
     rows = []
     for p in people.values():
-        ref = referred_by_email.get((p['email'] or '').lower(), {'count': 0, 'paid': 0})
-        p['referred'] = ref['count']
-        p['referred_paid'] = ref['paid']
+        ref = referred_by_email.get((p['email'] or '').lower(),
+                                    {'count': 0, 'paid': 0, 'people': []})
+        # The count is permanent credit. The list of who they brought is
+        # cleared after the event, so it may legitimately be empty while
+        # `referred` is not — that is the retention rule working, not data loss.
+        p['referred'] = p['referred_kept'] + ref['count']
+        p['referred_paid'] = p['referred_paid_kept'] + ref['paid']
+        p['referred_people'] = ref['people']
         p['last_shared'] = p['last_shared'].isoformat() if p['last_shared'] else ''
         rows.append(p)
 

@@ -180,6 +180,9 @@ LANES = [
     Lane('send_webinar_reminders', 'send_webinar_reminders', interval=600),
     Lane('poll_nimble_monitor', 'poll_nimble_monitor', interval=900, timeout=600),
     Lane('flip_past_events', 'flip_past_events', interval=3600),
+    # Right behind flip_past_events: once an event is marked past, forget who
+    # each sharer brought while keeping how many (purge_share_referrals).
+    Lane('purge_share_referrals', 'purge_share_referrals', interval=3600),
     Lane('notify_subscribers', 'notify_subscribers', interval=3600),
     Lane('autosync_payments', 'autosync_payments', interval=21600, args=('--quiet',), timeout=900),
     Lane('steal_watch', _steal_watch, interval=300, timeout=60),

@@ -159,6 +159,13 @@ class ShareEvent(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     ip = models.CharField(max_length=64, blank=True)
 
+    # Once the event is over, the list of WHO registered under this sharer is
+    # deleted, but the credit is not. These bank the totals at that moment, so
+    # "Ahalya brought 4" survives while the four names do not.
+    referred_archived = models.IntegerField(default=0)
+    referred_paid_archived = models.IntegerField(default=0)
+    referrals_purged_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = 'share_events'
         ordering = ['-created_at']
