@@ -477,6 +477,8 @@ export const getWebinarMeetingGuests = (event_pk) =>
 
 // WEBINAR — Per-webinar mail automation (broadcast) + send analytics
 export const webinarBroadcast = (payload) => adminFetch('/api/webinar/broadcast/', 'POST', payload);
+// Rendered by the same code as the real send, so the preview cannot drift.
+export const webinarEmailPreview = (payload) => adminFetch('/api/webinar/email-preview/', 'POST', payload);
 export const getWebinarSendHistory = (event_key) =>
   adminFetch(`/api/webinar/send-history/?event_key=${encodeURIComponent(event_key)}`)
     .catch(() => ({ summary: {}, recipients: [], log: [] }));

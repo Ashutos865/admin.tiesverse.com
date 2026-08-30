@@ -17,7 +17,7 @@ import {
   deleteFormSection, reorderFormSections,
   getEventGuests, createEventSpeaker, deleteEventSpeaker, webinarRegistrationQrUrl,
   getWebinarRegistrationsFull, markAttended, getMasterSheetAudience,
-  webinarBroadcast, getWebinarSendHistory, getWebinarMyAccess,
+  webinarBroadcast, webinarEmailPreview, getWebinarSendHistory, getWebinarMyAccess,
   generateWebinarMeeting, getWebinarMeetingGuests,
   getEmailTemplates, getSESSenders,
   uploadImage, uploadFile,
@@ -1755,16 +1755,30 @@ function EmailsTab({ item, showToast }) {
   useEffect(() => { setSubject(currentTpl?.subject || ''); }, [tplKey]); // eslint-disable-line
 
   const [showPreview, setShowPreview] = useState(false);
-  const previewHtml = (currentTpl?.body_html || '<p style="padding:24px;font-family:sans-serif;color:#888">Pick a template to preview.</p>')
-    .replace(/{{\s*(\w+)\s*}}/g, (m, k) => {
-      const vals = {
-        name: 'Aarav Sharma', topic: item.title, event_title: item.title,
-        date: item.date || 'Jul 20, 2026', time: timeStr || '6:00 PM IST',
-        join_link: joinLink || 'https://meet.google.com/abc-defg-hij',
-        recording_link: recLink || 'https://youtu.be/xxxxxxxx',
-      };
-      return vals[k] != null ? vals[k] : m;
-    });
+  const [previewHtml, setPreviewHtml] = useState('');
+  const [previewSubj, setPreviewSubj] = useState('');
+  const [previewBusy, setPreviewBusy] = useState(false);
+
+  /* The preview is rendered by the server, using the same context builder as
+     the real send. Substituting tokens here in JS meant any token this screen
+     did not know about survived into the preview and showed as a blank line. */
+  useEffect(() => {
+    if (!showPreview || !tplKey) return undefined;
+    let alive = true;
+    setPreviewBusy(true);
+    const t = setTimeout(async () => {
+      const res = await webinarEmailPreview({
+        event_key: eKey, event_title: item.title || '',
+        template_key: tplKey, subject, extra_context: extraCtx(),
+      }).catch(() => null);
+      if (!alive) return;
+      setPreviewBusy(false);
+      if (res && !res.error) { setPreviewHtml(res.html || ''); setPreviewSubj(res.subject || ''); }
+      else setPreviewHtml('<p style="padding:24px;font-family:sans-serif;color:#c33">Could not build the preview.</p>');
+    }, 250);   // typing in a variable should not fire a request per keystroke
+    return () => { alive = false; clearTimeout(t); setPreviewBusy(false); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPreview, tplKey, subject, eKey, joinLink, recLink, timeStr, JSON.stringify(tplVars)]);
 
   const total    = rows.length;
   const attended = rows.filter(r => Number(r.attended) === 1).length;
@@ -2148,7 +2162,15 @@ function EmailsTab({ item, showToast }) {
           </button>
           {showPreview && (
             <div style={{ marginTop: 10, border: '1px solid #e6e6ef', borderRadius: 10, overflow: 'hidden', background: '#f4f4f8' }}>
-              <iframe title="Email preview" srcDoc={previewHtml} style={{ width: '100%', height: 460, border: 'none', background: '#fff' }} />
+              {previewSubj && (
+                <div style={{ padding: '8px 12px', borderBottom: '1px solid #eee', fontSize: 12.5,
+                              background: '#fafafa', color: '#3f3f46' }}>
+                  <strong style={{ color: '#71717a', fontWeight: 600 }}>Subject:</strong> {previewSubj}
+                </div>
+              )}
+              <iframe title="Email preview" srcDoc={previewBusy && !previewHtml
+                ? '<p style="padding:24px;font-family:sans-serif;color:#888">Building preview…</p>'
+                : previewHtml} style={{ width: '100%', height: 460, border: 'none', background: '#fff' }} />
             </div>
           )}
         </div>

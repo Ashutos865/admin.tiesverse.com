@@ -16,7 +16,7 @@ from .views import (
     event_certificate_link,
     list_public_events,
     share_click, share_analytics,
-    webinar_broadcast, webinar_send_history,
+    webinar_broadcast, webinar_send_history, webinar_email_preview,
     generate_webinar_meeting, webinar_meeting_guests, webinar_meeting_guest_manage,
     webinar_revenue,
     webinar_my_access, webinar_access_admin,
@@ -79,6 +79,7 @@ urlpatterns = [
 
     # Per-webinar mail automation + send analytics
     path('broadcast/', webinar_broadcast, name='webinar-broadcast'),
+    path('email-preview/', webinar_email_preview, name='webinar-email-preview'),
     path('send-history/', webinar_send_history, name='webinar-send-history'),
 
     # Meeting (one Google Meet per event)
