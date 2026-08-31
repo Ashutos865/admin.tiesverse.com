@@ -427,9 +427,15 @@ export const getWebinarSourceAnalytics = (eventKey = '') =>
     .catch(() => ({ sources: [], totals: {} }));
 
 // WEBINAR — How many people a master-sheet broadcast would actually reach.
-export const getMasterSheetAudience = (eventKey = '') =>
-  adminFetch(`/api/webinar/master-sheet-audience/${eventKey ? `?event_key=${encodeURIComponent(eventKey)}` : ''}`)
-    .catch(() => ({}));
+export const getMasterSheetAudience = (eventKey = '', templateKey = '') => {
+  const q = new URLSearchParams();
+  if (eventKey) q.set('event_key', eventKey);
+  // With a template the server also reports how many of this audience already
+  // had this email FOR THIS EVENT, so an interrupted send can be resumed.
+  if (templateKey) q.set('template_key', templateKey);
+  const qs = q.toString();
+  return adminFetch(`/api/webinar/master-sheet-audience/${qs ? `?${qs}` : ''}`).catch(() => ({}));
+};
 
 // MAIL — put someone back on the list, or mark them off it.
 export const setMailContactStatus = (email, status) =>

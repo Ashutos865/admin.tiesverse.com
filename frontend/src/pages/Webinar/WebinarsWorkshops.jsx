@@ -1822,11 +1822,11 @@ function EmailsTab({ item, showToast }) {
   useEffect(() => {
     if (recipMode !== 'master') return;
     let cancelled = false;
-    getMasterSheetAudience(item?.slug || item?.title || '').then((r) => {
+    getMasterSheetAudience(item?.slug || item?.title || '', tplKey).then((r) => {
       if (!cancelled && r && !r.error) setMasterCounts(r);
     });
     return () => { cancelled = true; };
-  }, [recipMode, item]);
+  }, [recipMode, item, tplKey]);
 
   const masterCount = audience === 'master_sheet_all'
     ? masterCounts.all_active
@@ -2058,6 +2058,27 @@ function EmailsTab({ item, showToast }) {
                 </div>
               ))}
             </div>
+
+            {/* An interrupted send leaves the audience split in two. Say which
+                is which, so re-running is an informed click rather than a
+                gamble on whether people get it twice. */}
+            {masterCounts.already_sent > 0 && (
+              <div style={{ marginTop: 10, padding: '10px 14px', borderRadius: 10,
+                            background: '#fff8ee', border: '1px solid #f2d9b0', fontSize: 12.5 }}>
+                <strong style={{ color: '#8a5a00' }}>
+                  {masterCounts.already_sent} already received this email for this webinar
+                </strong>
+                {typeof masterCounts.remaining === 'number' && (
+                  <> &middot; <strong style={{ color: '#0f766e' }}>
+                    {masterCounts.remaining} still to go
+                  </strong></>
+                )}
+                <div style={{ marginTop: 3, color: '#7a6a55' }}>
+                  Sending again skips the ones already done and mails only the rest.
+                  A different webinar always starts fresh.
+                </div>
+              </div>
+            )}
             <p className="ww-tab-hint" style={{ margin: '10px 0 0' }}>
               One mail per person, however many times they registered.
               {masterCounts.suppressed

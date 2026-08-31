@@ -1837,12 +1837,35 @@ def master_sheet_audience_count(request):
     """
     from accounts_app.models import MailContact
 
+    from accounts_app.models import EmailSendLog
+
     event_key = request.query_params.get('event_key', '').strip()
+    template_key = request.query_params.get('template_key', '').strip()
     try:
         fresh = _load_master_sheet_audience(event_key, exclude_registered=True)
         everyone = _load_master_sheet_audience(event_key, exclude_registered=False)
     except Exception as exc:  # noqa: BLE001
         return Response({'error': str(exc)}, status=503)
+
+    # If a send was interrupted, the useful question is not "how many people
+    # are there" but "who still has not had it". Split the audience into
+    # already-sent and remaining for THIS template on THIS event, so a re-run
+    # can be understood before it is clicked.
+    already_sent = remaining = None
+    if template_key and event_key:
+        done = {
+            (e or '').strip().lower()
+            for e in EmailSendLog.objects
+            .filter(template_key=template_key, status='sent',
+                    event_key__in=_slug_variants(event_key))
+            .values_list('recipient_email', flat=True)
+        }
+        if done:
+            pool = {r['email'] for r in fresh}
+            already_sent = len(pool & done)
+            remaining = len(pool - done)
+        else:
+            already_sent, remaining = 0, len(fresh)
 
     return Response({
         'not_registered': len(fresh),
@@ -1851,6 +1874,9 @@ def master_sheet_audience_count(request):
         'suppressed': MailContact.objects.exclude(
             status=MailContact.ACTIVE).count(),
         'total_contacts': MailContact.objects.count(),
+        # None when no template was named — the screen then shows the plain count.
+        'already_sent': already_sent,
+        'remaining': remaining,
     })
 
 
@@ -3014,17 +3040,27 @@ def webinar_broadcast(request):
             for item in send_list if item.get('email')
         ]
 
-        # Anyone this template has already reached is dropped before queueing.
-        # The worker's own de-duplication is per campaign, so it cannot know
-        # about an earlier run that was cut off part-way — which is exactly the
-        # situation a resend is for. Opt out with skip_already_sent=false.
+        # Anyone who already had THIS email FOR THIS EVENT is dropped before
+        # queueing, so a re-run after an interruption sends only the rest.
+        #
+        # This used to match on template_key alone, with no event: an invite
+        # template is reused for every webinar, so once someone received one
+        # invitation they were skipped for every future webinar forever. On the
+        # real data that silently cut an audience of 3,703 down to 11. Scoping
+        # to the event is what makes "send the remaining people" work while
+        # still letting the next webinar reach everybody.
         skipped_already = 0
         if str(data.get('skip_already_sent', 'true')).lower() not in ('false', '0', 'no'):
+            done_q = EmailSendLog.objects.filter(template_key=template_key, status='sent')
+            if event_key:
+                done_q = done_q.filter(event_key__in=_slug_variants(event_key))
+            else:
+                # No event to scope by: fall back to this campaign's own history
+                # rather than every send this template has ever made.
+                done_q = done_q.none()
             done = {
                 (e or '').strip().lower()
-                for e in EmailSendLog.objects
-                .filter(template_key=template_key, status='sent')
-                .values_list('recipient_email', flat=True)
+                for e in done_q.values_list('recipient_email', flat=True)
             }
             if done:
                 before_n = len(job_recipients)
