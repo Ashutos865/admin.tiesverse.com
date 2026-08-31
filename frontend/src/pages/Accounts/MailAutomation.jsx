@@ -183,9 +183,32 @@ export default function MailAutomation() {
         watchRef.current = campaignId;
         setSending(true); setResults(null);
         setGenProgress({ done: 0, total: total || 0, status: 'queued', batchIndex: 0, batchTotal: 0, eta: null, campaignId, notifyEmail: notifyEmail || '' });
+        let misses = 0;                 // consecutive unreadable polls
         const poll = async () => {
             if (watchRef.current !== campaignId) return;   // superseded / stopped watching
-            const s = await getCampaignStatus(campaignId).catch(() => null);
+            const raw = await getCampaignStatus(campaignId).catch(() => null);
+            /* adminFetch answers 401/403/500 with {error}, which is a TRUTHY
+               object carrying no `status`. Treating that as a reading left
+               `status: undefined`, which is not in the terminal list, so the
+               loop polled forever and the screen kept showing the last numbers
+               even though the send had finished. Anything without a status is
+               a failed read, not a state. */
+            const s = (raw && typeof raw.status === 'string') ? raw : null;
+            if (!s) {
+                misses += 1;
+                // A blip should not tear the progress bar down; a real outage
+                // (or an expired session) must not freeze it forever either.
+                if (misses >= 5) {
+                    watchRef.current = null;
+                    setGenProgress(null); setSending(false);
+                    showToast('Lost contact with the campaign — it keeps sending on the server. Reopen this page to see the result.', true);
+                    load();
+                    return;
+                }
+                setTimeout(poll, 2000);
+                return;
+            }
+            misses = 0;
             if (s) setGenProgress({
                 done: s.processed || 0, total: s.total || total || 0, status: s.status,
                 batchIndex: s.batch_index || 0, batchTotal: s.batch_total || 0,
@@ -193,12 +216,13 @@ export default function MailAutomation() {
                 notifyEmail: notifyEmail || s.notify_email || '',
                 canceling: !!s.cancel_requested,
             });
-            if (!s || ['done', 'error', 'canceled'].includes(s.status)) {
+            if (!s || ['done', 'error', 'canceled', 'stalled'].includes(s.status)) {
                 watchRef.current = null;
                 setGenProgress(null); setSending(false);
                 if (s && s.status === 'done') { setResults({ sent: s.sent, skipped: s.skipped, failed: s.failed }); showToast(`Sent ${s.sent}, skipped ${s.skipped}, failed ${s.failed}`); }
                 else if (s && s.status === 'canceled') { setResults({ sent: s.sent, skipped: s.skipped, failed: s.failed }); showToast(`Stopped — ${s.sent} sent of ${s.total}`); }
                 else if (s && s.status === 'error') showToast('Campaign was interrupted. Re-run it — only the remaining recipients will be sent.', true);
+                else if (s && s.status === 'stalled') showToast(`Campaign has not moved for a while — ${s.sent} of ${s.total} sent. Re-run it and only the rest will go.`, true);
                 else showToast('Lost track of the campaign.', true);
                 load();
                 return;

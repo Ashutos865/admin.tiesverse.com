@@ -1123,9 +1123,13 @@ def process_campaign(camp):
         chunks = [pending[i:i + batch_size] for i in range(0, len(pending), batch_size)]
 
         def checkpoint(**extra):
+            # .update() bypasses auto_now, so updated_at has to be set by hand.
+            # Without it every campaign looked untouched since creation, and a
+            # job whose worker died was indistinguishable from one still going.
             EmailCampaign.objects.filter(id=cid).update(
                 processed_count=counters['processed'], sent_count=counters['sent'],
-                failed_count=counters['failed'], skipped_count=counters['skipped'], **extra)
+                failed_count=counters['failed'], skipped_count=counters['skipped'],
+                updated_at=timezone.now(), **extra)
 
         checkpoint(batch_size=batch_size, batch_total=len(chunks), batch_index=0)
 

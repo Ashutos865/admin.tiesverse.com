@@ -724,8 +724,18 @@ class EmailCampaignViewSet(viewsets.ReadOnlyModelViewSet):
                 if rate > 0:
                     eta_seconds = int((total - processed) / rate)
 
+        # A queued/running job whose worker died would otherwise be polled
+        # forever. If nothing has moved for 10 minutes, say so plainly rather
+        # than leave the screen spinning on a job that is not coming back.
+        status_out = c.status
+        if c.status in ('queued', 'running'):
+            last = c.updated_at or c.started_at or c.created_at
+            if last and (timezone.now() - last).total_seconds() > 600:
+                status_out = 'stalled'
+
         return response.Response({
-            'status': c.status, 'processed': processed, 'total': total,
+            'status': status_out, 'stalled': status_out == 'stalled',
+            'processed': processed, 'total': total,
             'sent': c.sent_count, 'failed': c.failed_count, 'skipped': c.skipped_count,
             'batch_index': c.batch_index, 'batch_total': c.batch_total, 'batch_size': c.batch_size,
             'cancel_requested': c.cancel_requested, 'notify_email': c.notify_email,
