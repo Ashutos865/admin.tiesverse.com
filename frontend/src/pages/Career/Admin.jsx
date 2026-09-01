@@ -1190,49 +1190,53 @@ const CareerAdmin = ({ tab = 'positions' }) => {
 
                 {openings.length > 0 && (
                     <div className="form-gate-grid">
-                        {openings.map((o) => (
-                            <div className="form-gate-card is-custom" key={o.key}>
-                                <div className="form-gate-card-head">
-                                    <h3>{o.label}</h3>
-                                    <p>{o.department} · {o.questions?.length || 0} question{(o.questions?.length || 0) === 1 ? '' : 's'}</p>
-                                </div>
-                                <div className="form-gate-card-foot">
-                                    <span className={`form-gate-pill ${gateDraft[o.key] !== false ? 'is-open' : 'is-closed'}`}>
-                                        {gateDraft[o.key] !== false ? 'OPEN' : 'CLOSED'}
-                                    </span>
-                                    <button
-                                        type="button"
-                                        className="form-gate-switch"
-                                        role="switch"
-                                        aria-checked={gateDraft[o.key] !== false}
-                                        aria-label={`${gateDraft[o.key] !== false ? 'Close' : 'Open'} ${o.label}`}
-                                        data-on={gateDraft[o.key] !== false}
-                                        onClick={() => handleFormGateToggle(o.key, gateDraft[o.key] === false)}
-                                    >
-                                        <span />
-                                    </button>
-                                </div>
-                                <div className="opening-card-actions">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setOpeningError('');
-                                            setOpeningDraft({
-                                                key: o.key,
-                                                label: o.label,
-                                                department: o.department,
-                                                questions: (o.questions || []).join('\n'),
-                                            });
-                                        }}
-                                    >
-                                        Edit
-                                    </button>
-                                    <button type="button" className="is-danger" onClick={() => removeOpening(o)}>
-                                        Delete
-                                    </button>
-                                </div>
-                            </div>
-                        ))}
+                        {openings.map((o) => {
+                            const isOpen = gateDraft[o.key] !== false;
+                            return (
+                                <article
+                                    className={`form-gate-card is-position is-custom ${isOpen ? 'is-open' : 'is-closed'}`}
+                                    key={o.key}
+                                >
+                                    <div className="opening-card-main">
+                                        <h3>{o.label}</h3>
+                                        <p>{o.department} · {o.questions?.length || 0} question{(o.questions?.length || 0) === 1 ? '' : 's'}</p>
+                                        <div className="opening-card-actions">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setOpeningError('');
+                                                    setOpeningDraft({
+                                                        key: o.key,
+                                                        label: o.label,
+                                                        department: o.department,
+                                                        questions: (o.questions || []).join('\n'),
+                                                    });
+                                                }}
+                                            >
+                                                Edit
+                                            </button>
+                                            <button type="button" className="is-danger" onClick={() => removeOpening(o)}>
+                                                Delete
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="form-gate-card-actions">
+                                        <span className={`form-gate-badge ${isOpen ? 'is-open' : 'is-closed'}`}>
+                                            {isOpen ? 'Open' : 'Closed'}
+                                        </span>
+                                        <label className="form-gate-switch">
+                                            <input
+                                                type="checkbox"
+                                                checked={isOpen}
+                                                onChange={(event) => handleFormGateToggle(o.key, event.target.checked)}
+                                                aria-label={`${isOpen ? 'Close' : 'Open'} ${o.label} applications`}
+                                            />
+                                            <span />
+                                        </label>
+                                    </div>
+                                </article>
+                            );
+                        })}
                     </div>
                 )}
             </div>

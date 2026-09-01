@@ -556,25 +556,36 @@
     color: var(--text-muted);
 }
 
-.form-gate-card.is-custom { position: relative; }
+/* A custom opening is a POSITION card with an actions row. It keeps the base
+   card's horizontal layout — title and controls on one line — and grows only
+   enough for Edit/Delete underneath the title. */
+.form-gate-card.is-custom {
+    min-height: 92px;
+    align-items: center;
+}
+.opening-card-main {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.opening-card-main h3 { overflow-wrap: anywhere; }
+
 .opening-card-actions {
     display: flex;
-    gap: 8px;
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--outline-variant);
+    gap: 6px;
+    margin-top: 9px;
 }
 .opening-card-actions button {
-    flex: 1;
-    padding: 7px 10px;
+    padding: 5px 12px;
     border: 1px solid var(--outline-variant);
-    border-radius: 7px;
+    border-radius: 6px;
     background: var(--surface-container-lowest);
-    color: var(--text-main);
+    color: var(--text-muted);
     font: inherit;
-    font-size: 0.75rem;
+    font-size: 11px;
     font-weight: 700;
+    line-height: 1.4;
     cursor: pointer;
+    transition: border-color 160ms ease, color 160ms ease;
 }
 .opening-card-actions button:hover { border-color: var(--primary); color: var(--primary); }
 .opening-card-actions .is-danger:hover { border-color: #b4472e; color: #b4472e; }
