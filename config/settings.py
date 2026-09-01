@@ -202,14 +202,23 @@ DATABASES = {
         'NAME': BASE_DIR / 'supabase_db.sqlite3',
         # Wait up to 30s for a write lock instead of erroring instantly — the
         # campaign worker process and the web workers both write here.
-        'OPTIONS': {'timeout': 30},
+        #
+        # transaction_mode IMMEDIATE is what makes that timeout real. Without
+        # it SQLite opens a DEFERRED transaction, taking no lock until the
+        # first write, and the upgrade-to-write step is NOT covered by the
+        # timeout: it fails instantly with "database is locked". Measured on
+        # this box — deferred failed after 0.0 ms, IMMEDIATE waited 3,634 ms
+        # and succeeded.
+        'OPTIONS': {'timeout': 30, 'transaction_mode': 'IMMEDIATE'},
     },
     'turso_db': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'turso_db.sqlite3',
         # Wait for a write lock rather than erroring instantly — the Crew ID
-        # counter reservation and concurrent member provisioning both write here.
-        'OPTIONS': {'timeout': 30},
+        # counter reservation and concurrent member provisioning both write
+        # here. IMMEDIATE for the same reason as above: it is what makes the
+        # timeout apply to the write itself.
+        'OPTIONS': {'timeout': 30, 'transaction_mode': 'IMMEDIATE'},
     }
 }
 

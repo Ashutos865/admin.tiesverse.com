@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from .models import (
     Position, Enrollment, OfferLetter, HRDepartment, OnboardingSubmission,
@@ -64,24 +65,84 @@ class OnboardingSubmissionSerializer(serializers.ModelSerializer):
         # studying — so a submission is complete without it.
         return obj.has_aadhaar and obj.has_photo
 
+    # --- bulk lookup -------------------------------------------------
+    # Member records live in turso_db; the login and profile they point at
+    # live in the default database. SQLite cannot join across two files, so
+    # asking per member costs 3 queries each (226 for 78 people). Instead the
+    # view calls bulk_context() once and passes the two maps in, turning the
+    # whole list into 3 queries.
+    #
+    # Every accessor below falls back to querying on its own when the maps are
+    # absent, so OnboardingDetailView and any other caller that serializes a
+    # single object keeps working untouched.
+
+    @staticmethod
+    def bulk_context(subs):
+        """{'usernames': {user_id: username}, 'avatars': {user_id: url}}
+
+        Safe on an empty list, and never raises: a failure here must degrade to
+        the per-object path, not break the page.
+        """
+        ctx = {'usernames': {}, 'avatars': {}}
+        try:
+            uids = [s.account.user_id for s in subs
+                    if getattr(s, 'account', None) and s.account.user_id]
+            if not uids:
+                return ctx
+            uids = list(set(uids))
+            from django.contrib.auth.models import User
+            from accounts_app.models import UserProfile
+            ctx['usernames'] = dict(
+                User.objects.filter(id__in=uids).values_list('id', 'username'))
+            ctx['avatars'] = dict(
+                UserProfile.objects.filter(user_id__in=uids)
+                .values_list('user_id', 'avatar_url'))
+        except Exception:  # noqa: BLE001 — fall back to per-object lookups
+            return {'usernames': {}, 'avatars': {}}
+        return ctx
+
+    def _account(self, obj):
+        """The member's login record, or None. select_related makes this free."""
+        try:
+            return getattr(obj, 'account', None)
+        except ObjectDoesNotExist:
+            # hasattr() swallows this; getattr does not. A member with no
+            # account is normal (5 of 78 today), not an error.
+            return None
+
     def get_avatar_url(self, obj):
         # The member's profile picture (set in Profile settings, stored on UserProfile).
+        acc = self._account(obj)
+        if not acc or not acc.user_id:
+            return ''
+        avatars = self.context.get('avatars')
+        if avatars is not None:
+            return avatars.get(acc.user_id) or ''
         try:
-            if hasattr(obj, 'account') and obj.account and obj.account.user_id:
-                from accounts_app.models import UserProfile
-                pr = UserProfile.objects.filter(user_id=obj.account.user_id).first()
-                return (pr.avatar_url if pr else '') or ''
+            from accounts_app.models import UserProfile
+            pr = UserProfile.objects.filter(user_id=acc.user_id).first()
+            return (pr.avatar_url if pr else '') or ''
         except Exception:  # noqa: BLE001
-            pass
-        return ''
+            return ''
 
     def get_has_account(self, obj):
-        return hasattr(obj, 'account')
+        return self._account(obj) is not None
 
     def get_account_username(self, obj):
-        if hasattr(obj, 'account') and obj.account.user:
-            return obj.account.user.username
-        return None
+        acc = self._account(obj)
+        if not acc or not acc.user_id:
+            return None
+        usernames = self.context.get('usernames')
+        if usernames is not None:
+            # A map miss means the login row is gone; fall through rather than
+            # reporting None, which the UI reads as "no account".
+            hit = usernames.get(acc.user_id)
+            if hit is not None:
+                return hit
+        try:
+            return acc.user.username if acc.user else None
+        except ObjectDoesNotExist:
+            return None
 
 
 class MemberAccountSerializer(serializers.ModelSerializer):

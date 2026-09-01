@@ -842,7 +842,10 @@ class OnboardingListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        subs = OnboardingSubmission.objects.all()
+        # select_related pulls the login record in the same query — it lives in
+        # the same database. The username and avatar do not, so they are
+        # fetched in two bulk lookups instead of two per member.
+        subs = OnboardingSubmission.objects.select_related('account')
         # Team directory scoping: leads see their team, members see themselves,
         # org-wide roles see everyone. `id` is the member itself here.
         scope, member = access.get_access_scope(request.user)
@@ -850,7 +853,11 @@ class OnboardingListView(APIView):
             subs = subs.filter(id__in=access.team_member_ids(member))
         elif scope == 'self':
             subs = subs.filter(id=member.id) if member else subs.none()
-        return Response(OnboardingSubmissionSerializer(subs, many=True).data)
+        subs = list(subs)
+        return Response(OnboardingSubmissionSerializer(
+            subs, many=True,
+            context=OnboardingSubmissionSerializer.bulk_context(subs),
+        ).data)
 
 
 class OnboardingDetailView(APIView):
@@ -1814,7 +1821,24 @@ class DirectorySearchView(APIView):
             return (not q) or q in f"{name or ''} {email or ''}".lower()
 
         # 1) Members / employees
-        for s in OnboardingSubmission.objects.all():
+        #
+        # Two bulk lookups replace two queries per member. select_related pulls
+        # the login record in the same query (same database); the present-day
+        # counts come back as one grouped query instead of one per person.
+        member_rows = [
+            s for s in OnboardingSubmission.objects.select_related('account')
+            if matches(s.candidate_name, s.candidate_email)
+        ]
+        from django.db.models import Count
+        present_days = dict(
+            AttendanceRecord.objects
+            .filter(member_id__in=[s.id for s in member_rows],
+                    status=AttendanceRecord.STATUS_PRESENT)
+            .values_list('member_id')
+            .annotate(n=Count('id'))
+            .values_list('member_id', 'n')
+        )
+        for s in member_rows:
             if not matches(s.candidate_name, s.candidate_email):
                 continue
             b = bucket(s.candidate_email, s.candidate_name)
@@ -1831,10 +1855,15 @@ class DirectorySearchView(APIView):
                 'departments': s.assigned_departments or [],
                 'joined': (s.joining_date.isoformat() if s.joining_date
                            else (s.verified_at.isoformat() if s.verified_at else None)),
+                # hasattr(), not s.account: a one-to-one with no row RAISES
+                # RelatedObjectDoesNotExist rather than returning None, and 5
+                # of 78 members have no login account. select_related has
+                # already loaded it, so this costs no query.
                 'has_account': hasattr(s, 'account'), 'certs': certs,
             }
-            b['attendance_days'] = s.attendance_records.filter(
-                status=AttendanceRecord.STATUS_PRESENT).count()
+            # .get() not [] — a member with no present days is absent from the
+            # grouped result, which is not an error.
+            b['attendance_days'] = present_days.get(s.id, 0)
             cert_ids = s.certificate_ids or {}
             for title, key, val in [('Internship Certificate', 'internship_cert', s.cert_internship_issued_at),
                                     ('Letter of Recommendation', 'lor', s.cert_lor_issued_at),
