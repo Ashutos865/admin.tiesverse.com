@@ -4011,7 +4011,12 @@ class FormViewSet(viewsets.ModelViewSet):
         return access.get_access_scope(self.request.user)[0] == 'all'
 
     def get_queryset(self):
-        return Form.objects.all().order_by('-updated_at')
+        # Count responses in the same query instead of one COUNT(*) per form.
+        # Two forms today makes this invisible; at 200 forms it is 200 queries.
+        from django.db.models import Count
+        return (Form.objects.all()
+                .annotate(response_n=Count('responses'))
+                .order_by('-updated_at'))
 
     def _deny_if_reader(self):
         if not self._can_manage():

@@ -372,9 +372,7 @@ class PolicySerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at', 'updated_at', 'created_by_user']
 
     def get_created_by_name(self, obj):
-        if obj.created_by_user:
-            return obj.created_by_user.get_full_name() or obj.created_by_user.username
-        return ''
+        return person_name(safe_fk(obj, 'created_by_user'))
 
 
 class FormSerializer(serializers.ModelSerializer):
@@ -394,12 +392,15 @@ class FormSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'token', 'created_by_name', 'response_count', 'created_at', 'updated_at']
 
     def get_created_by_name(self, obj):
-        if obj.created_by_user:
-            return obj.created_by_user.get_full_name() or obj.created_by_user.username
-        return ''
+        return person_name(safe_fk(obj, 'created_by_user'))
 
     def get_response_count(self, obj):
-        return obj.responses.count()
+        # The view annotates this so a list of N forms costs one query, not
+        # N. Falling back to .count() keeps every single-object caller
+        # working unchanged — two forms today, but this is 200 queries at
+        # 200 forms.
+        n = getattr(obj, 'response_n', None)
+        return n if n is not None else obj.responses.count()
 
 
 class PublicFormSerializer(serializers.ModelSerializer):
