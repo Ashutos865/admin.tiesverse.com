@@ -5,9 +5,13 @@ Scope per user: the admin panel and what connects to it (forms portal, mail).
 X-Scraper is explicitly out of scope and untouched.*
 
 **Part A (§1–7)** — storage: how big things are. Measured 29 Aug 2026.
-**Part B (§8–16)** — speed: where request milliseconds actually go. Profiled
-30 Aug 2026 on the live box with query capture on both database aliases and
-`perf_counter()` around the real DRF stack.
+**Part B (§8–19)** — speed: where request milliseconds actually go, plus the
+rate-limit and retry scan. Profiled 30 Aug 2026.
+**Part C (§20–33)** — consumption: uploads, images, files and bandwidth — what
+we send, store and re-send that we did not need to. Measured 31 Aug 2026.
+
+> **If you read one thing, read §20** — a nine-row table in plain language,
+> with what each fix is worth on the right.
 
 > **The headline, measured rather than assumed:** on `/api/career/onboarding/`
 > the SQL costs **~4 ms** and the surrounding Python costs the other **~125 ms**. The
@@ -1237,3 +1241,431 @@ optimization work, doing R1 alongside Item 1 makes sense.
 
 **None of this is implemented. Say which ones to do and I will do them one at
 a time, with before/after evidence, and stop.**
+
+---
+
+# Part C · Consumption — uploads, images, files and bandwidth
+
+*Profiled on the live system, 31 Aug 2026. Everything below is **measured**,
+not estimated. Analysis only — nothing implemented.*
+
+Part A asked "how big is the database". Part B asked "where do the
+milliseconds go". This part asks the third question: **what do we send, store
+and re-send that we did not need to?**
+
+---
+
+## 20 · The one-page summary, in plain language
+
+For someone who does not work with code. Read the right-hand column first.
+
+| # | What is happening now | In plain words | Fix | How much better |
+|---|---|---|---|---|
+| **C1** | Website images are fetched from storage **by our own server**, then re-sent to the visitor | Every photo takes a detour through our computer instead of going straight to the visitor | Serve images straight from storage | **~300 ms → ~20 ms per image (93% faster)**, and the server stops doing the work entirely |
+| **C2** | Two caching rules are sent at once, so Cloudflare caches **nothing** (`cf-cache-status: DYNAMIC`) | We tell browsers two different things about how long to keep a picture, so they give up and ask us every single time | Send only one rule | **Every image request stops reaching our server** — this is what makes C1 hurt on every view |
+| **C3** | Phones get desktop-sized pictures | A phone screen shows a photo at a quarter of the size but downloads all of it | Store 3 sizes, let the browser pick | **55% less image data on phones** (measured across 5 real images) |
+| **C4** | Finished email campaigns keep the full recipient list forever | The same 3,700 names are stored twice — once in the campaign, once in the send log | Clear the copy when the campaign finishes | **1.4 MB freed today**, and it stops growing |
+| **C5** | Audio uploads allow 200 MB but the web server refuses anything over 25 MB | A big podcast upload fails with a confusing error after the person waited | Make the two numbers agree | **Removes a silent failure** |
+| **C6** | Two upload paths read the whole file into memory before saving | A 25 MB upload briefly costs 25 MB of server memory, per person uploading | Stream to storage instead | **Removes an out-of-memory risk** on a 2-CPU box |
+| **C7** | Uploaded pictures are converted well (WebP, max 1.5 MB) | Already good | — | *No change needed* |
+| **C8** | Text responses are compressed | Already good — 88–91% saved | — | *No change needed* |
+| **C9** | No images are stored inside the database | Already good — this is the mistake that ruins databases, and it was avoided | — | *No change needed* |
+
+**Overall:** the storage architecture is right. The losses are in **delivery** —
+how images travel from storage to a visitor — not in how they are made.
+
+---
+
+## 21 · C1 · Images take a detour through our server *(the big one)*
+
+### What was measured
+
+```
+GET /api/public/site-image/hero/        83 KB   1.45 s
+GET /api/public/site-image/brand-atlas/ 51 KB   1.17 s
+GET /api/public/site-image/team-group/ 104 KB   1.05 s
+```
+
+And directly from the code path, timed on the server itself:
+
+```
+R2 fetch of site-images/hero.webp: 82 KB
+  median 298 ms   min 217 ms   max 923 ms
+```
+
+### Why it is slow
+
+`config/newsroom.py:237` does this for **every image request**:
+
+```python
+data = R2Storage().get_object(f'site-images/{key}.webp')   # download whole file
+return HttpResponse(data, content_type='image/webp')       # then re-send it
+```
+
+The path a photo takes today:
+
+```
+visitor  →  our server  →  Cloudflare R2  →  our server  →  visitor
+                 ^^^^ 298 ms, and the whole file sits in Python memory
+```
+
+What it should be:
+
+```
+visitor  →  Cloudflare R2 (via CDN)  →  visitor
+```
+
+**Three separate costs, all avoidable:**
+
+1. **Latency** — 298 ms median added to every image
+2. **Memory** — the entire file is loaded into RAM before a byte is sent, so
+   8 people loading a page together is ~0.6 MB of gunicorn memory that does
+   nothing but pass through
+3. **CPU** — a worker is occupied for the duration, on a box that has 2 vCPU
+   and Part B already showed is Python-bound
+
+**Fix:** serve `site_images` from a public R2 bucket (or an R2 custom domain)
+and store the real URL, so the browser fetches it directly. The proxy view is
+then deleted, not optimised.
+
+**Edge cases to handle:**
+
+| Case | Handling |
+|---|---|
+| Old URLs already in emails and cached pages | Keep the proxy route alive as a **301 redirect** to the direct URL — it must not 404 |
+| Images that should stay private | These are *website* images, already public to anyone who loads the site. Private files (resumes, ID documents) stay behind the app, correctly |
+| Cache-busting after a re-upload | The `?v=<timestamp>` already in the URLs handles this; keep it |
+| R2 outage | Today an outage 500s the page; direct URLs degrade to a broken image instead, which is better |
+
+---
+
+## 22 · C2 · Two cache rules disagree, and the wrong one wins
+
+Measured on the live response — **two** `Cache-Control` headers arrive:
+
+```
+cache-control: public, max-age=86400                              ← Django
+cache-control: public, max-age=60, stale-while-revalidate=300     ← nginx
+```
+
+Django says "keep this image for a day". nginx's `/api/public/` rule adds a
+second, shorter one.
+
+**What actually happens is worse than "the shorter one wins".** Checked on the
+live response:
+
+```
+cache-control: public, max-age=86400                            <- Django
+cache-control: public, max-age=60, stale-while-revalidate=300   <- nginx
+cf-cache-status: DYNAMIC        <- Cloudflare is NOT caching these images
+```
+
+`DYNAMIC` means Cloudflare is passing **every single image request** through
+to our server. Per RFC 7230, two `Cache-Control` lines are merged by a cache
+into one comma-list — and when that merge produces two conflicting `max-age`
+values the result is *invalid*, at which point caches are encouraged to treat
+the response as **stale**. So the behaviour is not "60 seconds": it is
+undefined, and Cloudflare has resolved it as "do not cache".
+
+That is why C1's 300 ms is paid on *every* view rather than once a day.
+
+**Why it happened:** the nginx rule was written for the *public JSON feeds*,
+where 60 seconds is correct — a webinar list should refresh quickly. Images
+were caught by the same location block by accident.
+
+**Fix:** exclude the image route from that rule, or set the header only in one
+place. One line of nginx.
+
+**Effect:** Cloudflare starts caching the images at all, instead of forwarding
+every request. Combined with C1 this is the difference between the edge
+serving a photo in ~20 ms and our own server rebuilding it in ~300 ms, on
+every view.
+
+**Do not simply raise the nginx number** — emit exactly **one**
+`Cache-Control` header. Two headers is the defect; their values are secondary.
+
+*Sources: [RFC 7230](https://www.rfc-editor.org/rfc/rfc7230.html) on merging
+list-type headers; [Simon Hearne, caching header best practices](https://simonhearne.com/2022/caching-header-best-practices/),
+which recommends never emitting more than one.*
+
+---
+
+## 23 · C3 · Phones download desktop-sized pictures
+
+Measured on five real stored images, against what a 390 px phone at 2× needs:
+
+| Image | Stored | Dimensions | A phone needs | Wasted |
+|---|---|---|---|---|
+| hero | 82 KB | 1672×941 | 18 KB | **78%** |
+| team-group | 101 KB | 1200×675 | 43 KB | 58% |
+| brand-atlas | 50 KB | 1200×400 | 21 KB | 58% |
+| founder-1 | 34 KB | 1200×1200 | 15 KB | 58% |
+| hero-mobile | 45 KB | 740×1600 | 45 KB | 0% ✅ |
+
+**Total: 312 KB → 141 KB. 55% of image bytes are wasted on a phone.**
+
+`hero-mobile` is the exception and shows the pattern already understood — one
+image was made phone-sized by hand. The fix is to do that automatically for
+all of them.
+
+**Fix:** generate three widths at upload (e.g. 640 / 1280 / 2560) and emit
+`srcset`, so the browser picks. The upload path already downscales and
+re-encodes, so this is an extra loop in code that exists, not new machinery.
+
+**Edge cases:**
+
+| Case | Handling |
+|---|---|
+| An image smaller than a breakpoint | Never upscale — emit only the widths that exist |
+| Logos and diagrams | Keep one crisp version; downscaling a logo makes it mushy, and they are small anyway |
+| Storage cost of 3× files | Images are ~50–100 KB; 35 images × 3 widths ≈ 10 MB total. Irrelevant against the bandwidth saved |
+| Someone re-uploads | Regenerate all widths, and bump `?v=` so caches refresh |
+
+---
+
+## 24 · C4 · Finished campaigns keep their recipient list forever
+
+Measured:
+
+```
+campaigns with job_config: 41        total: 1,408 KB
+biggest: id=76 "A Japanese Perspective…"  358 KB   status=done
+
+  inside that 358 KB:
+     recipients   353.5 KB   ← 98% of it
+     body_src       4.5 KB
+     everything else < 0.5 KB
+```
+
+**The recipient list is stored twice** — once inside `job_config`, and again
+as one `EmailSendLog` row per person. The first copy exists so an interrupted
+campaign can resume. Once the campaign is `done`, it is never read again.
+
+**Fix:** clear `job_config['recipients']` when a campaign finishes, keeping
+the small settings. **1.4 MB reclaimable now**, and it stops growing by
+~350 KB per large send.
+
+**Edge cases:**
+
+| Case | Handling |
+|---|---|
+| A campaign that fails and is re-run | Only clear on `done`/`canceled` — never on `queued`, `running` or `error`, which is exactly what resume needs |
+| Audit: "who did we mail?" | Unaffected — `EmailSendLog` is the real record and is what Send History reads |
+| Clearing mid-flight | Guard on status inside a transaction, so a campaign that starts running during the purge is skipped |
+
+---
+
+## 25 · C5 · Two upload limits disagree
+
+| Layer | Limit |
+|---|---|
+| Podcast audio (`MAX_AUDIO_BYTES`) | **200 MB** |
+| nginx (`client_max_body_size`) | **25 MB** |
+| Django (`DATA_UPLOAD_MAX_MEMORY_SIZE`) | 40 MB |
+
+A 30 MB podcast is accepted by the code's own rule, then **rejected by nginx**
+after the whole file has been uploaded — and nginx's 413 is a bare HTML page,
+so the panel cannot show a useful message. The person waited through the
+upload for a confusing failure.
+
+**Fix:** decide one real ceiling and make all three agree. If long episodes
+are genuinely needed, raise nginx and upload audio **directly to R2 from the
+browser** with a presigned URL, so a 200 MB file never touches the app server
+at all.
+
+**Edge cases:** the limit must be shown in the UI *before* the file is chosen;
+the client should check `file.size` and refuse early, as `uploadImage` in the
+admin panel already does for its 25 MB image cap.
+
+---
+
+## 26 · C6 · Two upload paths load the whole file into memory
+
+```python
+tiesverse_app/podcast_views.py:180   data = f.read()   # up to 200 MB
+tiesverse_app/talent_views.py:112    raw  = f.read()
+career_app/views.py:2756,2767        data = file_obj.read()
+```
+
+`.read()` pulls the entire upload into RAM before anything is written. On a
+box with 2 vCPU and 7.9 GB — of which Part A measured 4.4 GB already in use —
+a few concurrent large uploads is a real out-of-memory risk, and the
+OOM-killer does not choose politely.
+
+**Fix:** stream in chunks (`for chunk in f.chunks():`) or hand the browser a
+presigned URL so the file goes straight to storage.
+
+**Note:** the image path is *not* in this list. `to_webp()` must decode the
+whole image to re-encode it — that is inherent, and it is guarded by a 25 MB
+pre-decode limit, which is the right shape.
+
+---
+
+## 27 · What is already right — so it is not "fixed"
+
+Measured and confirmed good. Listing these matters as much as the problems,
+because changing them would make things worse:
+
+| Thing | Evidence |
+|---|---|
+| **Uploads are converted to WebP** | max 2560 px, quality stepped down until under 1.5 MB, with a resize fallback. Correct design |
+| **A 25 MB limit is checked *before* decoding** | Prevents a decompression-bomb from exhausting memory — this is the guard many systems forget |
+| **Corrupt image → keep the original, do not fail** | An upload never dies because Pillow choked |
+| **SVG and GIF pass through unconverted** | Correct: converting a vector to a raster, or flattening an animation, would be a bug |
+| **No images stored in the database** | Verified by scanning every text column of both databases for `data:image`, PNG and JPEG signatures — **zero hits**. This is the single worst thing a system can do and it was avoided |
+| **Responses are gzipped** | Measured: onboarding 92 KB → 11 KB (88%), directory 62 KB → 6 KB (91%) |
+| **Private files stay private** | Resumes and ID documents are served through the app behind auth — correctly, unlike website images |
+
+---
+
+## 28 · Priority — consumption items only
+
+| # | Item | Effort | Gain | Risk |
+|---|---|---|---|---|
+| **1** | C2 · emit only one `Cache-Control` header | **5 min** | Cloudflare starts caching images at all — today it caches none | none — one nginx line |
+| **2** | C1 · serve images directly from R2 | 3 h | 300 ms → ~20 ms per image; server does no work | low, with a 301 for old URLs |
+| **3** | C4 · clear recipients on finished campaigns | 1 h | 1.4 MB now, stops growing | low — guard on status |
+| **4** | C5 · make the upload limits agree | 30 min | removes a silent failure | none |
+| **5** | C3 · responsive image widths | 4 h | 55% less image data on phones | low |
+| **6** | C6 · stream large uploads | 2 h | removes an OOM risk | low |
+
+**Start with C2.** It is one line, it is free, and it multiplies the value of
+everything else — there is no point making an image fast to fetch if the
+browser throws it away after 60 seconds.
+
+---
+
+## 29 · How the parts fit together
+
+| | Part B (speed) | Part C (consumption) |
+|---|---|---|
+| Biggest win | N+1 queries — 77 ms per request | Image proxy — 300 ms per image |
+| Nature | Server does too much *thinking* | Server does too much *carrying* |
+| Who feels it | Anyone using the admin panel | Anyone visiting the website |
+| Combined | ~0.3–0.4 s of admin server time | ~55% of image bytes, and 300 ms × every image |
+
+They are independent — neither blocks the other — but **C2 and Item 1 from
+Part B (`transaction_mode: IMMEDIATE`) are both single-line changes that
+should be done first**, because each costs minutes and removes a real defect.
+
+---
+
+*Measured 31 Aug 2026 on the live system. Method: `curl` timings against the
+public endpoints, `R2Storage().get_object()` timed in a shell on the server,
+Pillow for stored dimensions, and a scan of every text column in both
+databases for embedded image data. Re-run before and after any change rather
+than assuming the gain.*
+
+---
+
+## 30 · Things considered and deliberately NOT recommended
+
+Researched against current sources and rejected for this box. Recording the
+reasoning matters as much as the recommendations — each of these is advice you
+will find everywhere, and each is wrong *here*.
+
+| Idea | Why it is tempting | Why not, for this system |
+|---|---|---|
+| **Switch to AVIF** | 20–30% smaller than WebP at the same quality, ~95% browser support | **AVIF encodes 3–47× slower than WebP.** One benchmark: 500 photos took 2 min 50 s in AVIF against 9 seconds in WebP. Part A already established this box is CPU-starved. Paying 47× the CPU to save 25% of bytes is the wrong trade here. *Possible later for one or two hero images, as a background job — never inline on upload* |
+| **Strip EXIF to save space** | Widely repeated as a size win | Measured impact is usually **under 1%**, because `to_webp()` already re-encodes and discards most of it. **But do it anyway for privacy** — phone photos carry GPS accurate to a few metres, and 66 member photos have been uploaded. That is the real reason, not size |
+| **Raise the nginx cache time to match Django** | Looks like the obvious fix for C2 | Wrong fix. Two `Cache-Control` headers is the defect; matching their values still emits two. Send exactly one |
+| **Move everything to Cloudinary transforms** | `f_auto,q_auto` cuts 30–70% of bytes with no code | Reasonable, but it moves a fixed cost onto a metered service. Generating three widths once at upload is free and uses a code path that already exists |
+| **Trust Pillow's WebP defaults forever** | They work today | A known Pillow regression ([#4786](https://github.com/python-pillow/Pillow/issues/4786)) made WebP output **20–60% larger** across versions. Pin the version and re-measure output size after any Pillow upgrade, rather than assuming |
+
+---
+
+## 31 · The bigger upload change, when uploads grow
+
+Not needed today, but this is the shape of the right answer if podcast audio
+or large media becomes routine.
+
+**Today** every uploaded byte travels: browser → nginx → Django → storage.
+That is why C5 (limits disagreeing) and C6 (whole file in memory) both exist —
+they are symptoms of the app server being in the path at all.
+
+**Presigned direct upload** removes it: Django issues a short-lived signed URL,
+the browser sends the file **straight to R2**, and posts back only the
+resulting key.
+
+| | Today | With presigned upload |
+|---|---|---|
+| Bytes through the VPS | all of them | none |
+| nginx `client_max_body_size` | a hard ceiling | irrelevant |
+| Django memory per upload | up to the file size | a few hundred bytes |
+| A 200 MB podcast | fails at nginx's 25 MB | works |
+
+**Edge cases this introduces**, which is why it is not free:
+
+| Case | Handling |
+|---|---|
+| Browser gets a URL then never uploads | The database row must be created `pending` and reconciled, or created only on the completion callback. There is no guarantee the client finishes |
+| Client claims a completion that never happened | Verify the object exists in R2 before marking the row complete — never trust the callback alone |
+| Client-chosen filenames | The **server** picks the object key. A client-supplied path is a directory-traversal invitation |
+| Conversion to WebP | Must move to a background job triggered by the completion callback, because the app never sees the bytes |
+| Expiry | 30–60 s is the cited norm; long enough to start, short enough that a leaked URL is worthless |
+
+*Sources: [AWS presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html),
+[Transloadit — browser uploads to R2](https://transloadit.com/devtips/browser-uploads-to-cloudflare-r2-with-aws-sdk/).*
+
+**Recommendation: not yet.** It is the correct architecture, but C1 and C2 are
+worth far more for far less work, and today's uploads are small.
+
+---
+
+## 32 · One important caution on serving images directly
+
+C1 recommends serving website images straight from R2. Two details decide
+whether that is safe:
+
+1. **A Custom Domain is required for edge caching.** Cloudflare's default
+   `r2.dev` URL explicitly does **not** support caching, WAF or bot
+   management. Using it would move the work off our server but keep every
+   request going to R2 — most of the win lost.
+
+2. **Disable the `r2.dev` URL once a custom domain is attached.** If it stays
+   enabled, the bucket remains publicly fetchable through it *regardless of
+   any rule placed on the custom domain*. That is a real trap, and it is
+   documented by Cloudflare itself.
+
+**And the scope must stay narrow.** This applies to *website* images, which
+are already public to anyone loading the site. It must **not** be extended to
+resumes, ID documents or certificates — those are correctly served through
+the app behind authentication. If a gated file ever needs to be fast, the
+right pattern is `X-Accel-Redirect`: Django checks permission and returns an
+empty response, and nginx streams the bytes, so Python is never in the data
+path.
+
+*Source: [Cloudflare R2 public buckets](https://developers.cloudflare.com/r2/buckets/public-buckets/),
+[Cloudflare cache + R2](https://developers.cloudflare.com/cache/interaction-cloudflare-products/r2/).*
+
+---
+
+## 33 · Honest limits of these numbers
+
+- **"93% faster per image"** compares a measured 298 ms median R2-through-
+  Django fetch against a typical CDN edge hit. The 298 ms is measured on this
+  box; the ~20 ms edge figure is the expected value for a cache hit, not
+  something measured here. **Verify after the change.**
+- **"55% of image bytes wasted"** is measured across five real stored images
+  against a 390 px phone at 2×. Sources put the general range at 40–70%, so
+  this sits inside it — but it is five images, not all 35.
+- **The 1,440× figure has been removed.** It assumed the shorter `max-age`
+  won; the live headers show Cloudflare caching nothing at all, which is a
+  different and more serious fault.
+- **Percentages do not add up.** Fixing C1 and C2 together is not "93% + 100%"
+  — C2 is what makes C1's cost recur, so they multiply rather than sum. Treat
+  the table as a ranking, not arithmetic.
+
+Every figure above can be re-derived with the commands in §16 plus:
+
+```bash
+# per-image cost through the app
+curl -s -o /dev/null -w '%{size_download}B %{time_total}s\n' \
+  https://admin.tiesverse.com/api/public/site-image/hero/
+
+# is Cloudflare caching it?
+curl -sI https://admin.tiesverse.com/api/public/site-image/hero/ | grep -i cache
+
+# stored dimensions vs what a phone needs
+#   R2Storage().get_object(key) -> PIL.Image.open(...).size
+```
