@@ -84,6 +84,86 @@ class CloudflareD1Provider:
             [],
         )
 
+    # ---- custom departments ----------------------------------------------
+    # The four built-ins stay in code: 114 existing applications carry those
+    # names, and moving them into the database would put live data behind a
+    # table that can be edited. New ones live here.
+
+    def ensure_departments_table(self):
+        self.query(
+            """
+            CREATE TABLE IF NOT EXISTS custom_departments (
+                name TEXT PRIMARY KEY,
+                hint TEXT NOT NULL DEFAULT '',
+                created_at TEXT
+            )
+            """,
+            [],
+        )
+
+    def read_departments(self):
+        """[{name, hint}] for the CUSTOM ones only. Never raises."""
+        try:
+            self.ensure_departments_table()
+            rows = self.query_rows(
+                "SELECT name, hint FROM custom_departments ORDER BY name")
+        except Exception:  # noqa: BLE001 — the screen must render regardless
+            return []
+        return [{"name": str(r.get("name") or ""), "hint": str(r.get("hint") or "")}
+                for r in rows if str(r.get("name") or "").strip()]
+
+    def all_departments(self):
+        """Built-in first, then custom — the order people already know."""
+        return list(CATEGORY_KEYS) + [d["name"] for d in self.read_departments()]
+
+    def create_department(self, payload):
+        from datetime import datetime, timezone as _tz
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            return {"status": "error", "message": "A department name is required."}
+        # The name IS the key here (it is what applications store), so it is
+        # held to what a stored value can safely be.
+        if len(name) > 40:
+            return {"status": "error", "message": "Keep the name under 40 characters."}
+        if not all(c.isalnum() or c in " &-/" for c in name):
+            return {"status": "error",
+                    "message": "Use letters, numbers, spaces, & - / only."}
+        existing = {d.lower() for d in self.all_departments()}
+        if name.lower() in existing:
+            return {"status": "error", "message": f"'{name}' already exists."}
+        self.ensure_departments_table()
+        self.query(
+            "INSERT INTO custom_departments (name, hint, created_at) VALUES (?, ?, ?)",
+            [name, str(payload.get("hint") or "").strip()[:80],
+             datetime.now(_tz.utc).isoformat()],
+        )
+        # Open by default, like a new opening — an invisible new department
+        # reads as a bug.
+        self.query(
+            """
+            INSERT INTO form_gates (key, is_open, updated_at) VALUES (?, 1, ?)
+            ON CONFLICT(key) DO UPDATE SET is_open = 1, updated_at = excluded.updated_at
+            """,
+            [name, datetime.now(_tz.utc).isoformat()],
+        )
+        return {"status": "success", "name": name}
+
+    def delete_department(self, name):
+        name = str(name or "").strip()
+        if not name:
+            return {"status": "error", "message": "Which department?"}
+        if name in CATEGORY_KEYS:
+            return {"status": "error", "message": "Built-in departments cannot be removed."}
+        # Refuse while openings still point at it, rather than silently
+        # orphaning them into a department that no longer exists.
+        using = [o["label"] for o in self.read_openings() if o.get("department") == name]
+        if using:
+            return {"status": "error",
+                    "message": f"Move or delete these first: {', '.join(using[:4])}."}
+        self.ensure_departments_table()
+        self.query("DELETE FROM custom_departments WHERE name = ?", [name])
+        return {"status": "success"}
+
     def read_openings(self):
         """Never raises: the gates screen must render even if this table does not."""
         import json
@@ -115,9 +195,9 @@ class CloudflareD1Provider:
         department = str(payload.get("department") or "").strip()
         if not label:
             return {"status": "error", "message": "A title is required."}
-        if department not in self.VALID_DEPARTMENTS:
+        if department not in self.all_departments():
             return {"status": "error",
-                    "message": "Department must be one of: " + ", ".join(self.VALID_DEPARTMENTS)}
+                    "message": "Department must be one of: " + ", ".join(self.all_departments())}
 
         key = self.slugify_key(payload.get("key") or label)
         if not key:
@@ -174,6 +254,11 @@ class CloudflareD1Provider:
     def read_form_gates(self):
         gates = {key: True for key in DEFAULT_GATE_KEYS}
         extra = {}
+        for d in self.read_departments():
+            gates.setdefault(d["name"], True)
+            # Seed an empty list so a department with no openings YET is still
+            # treated as a category rather than being dropped.
+            extra.setdefault(d["name"], [])
         for o in self.read_openings():
             gates.setdefault(o["key"], True)
             extra.setdefault(o["department"], []).append(o["key"])
@@ -182,7 +267,7 @@ class CloudflareD1Provider:
         return normalize_gate_hierarchy(gates, extra_positions=extra)
 
     def write_form_gates(self, gates):
-        extra = {}
+        extra = {d["name"]: [] for d in self.read_departments()}
         for o in self.read_openings():
             extra.setdefault(o["department"], []).append(o["key"])
         normalized = normalize_gate_hierarchy(gates, extra_positions=extra)
@@ -392,7 +477,12 @@ def normalize_gate_hierarchy(incoming, extra_positions=None):
     extra_positions = extra_positions or {}
     for key in incoming or {}:
         merged.setdefault(str(key), True)
-    for category in CATEGORY_KEYS:
+
+    # A CUSTOM department is a category too. Iterating CATEGORY_KEYS alone
+    # meant closing one left its openings open — the switch appeared to do
+    # nothing, which is worse than not offering the switch.
+    categories = list(CATEGORY_KEYS) + [d for d in extra_positions if d not in CATEGORY_KEYS]
+    for category in categories:
         positions = list(CATEGORY_POSITIONS.get(category, [])) + list(extra_positions.get(category, []))
         if merged.get(category) is False:
             for position in positions:
@@ -401,7 +491,11 @@ def normalize_gate_hierarchy(incoming, extra_positions=None):
         if any(merged.get(position) is not False for position in positions):
             merged[category] = True
 
-    keys = list(DEFAULT_GATE_KEYS) + [k for v in (extra_positions or {}).values() for k in v]
+    # The returned map must carry custom departments as well as their
+    # openings, or the department vanishes from the gates on the next read.
+    keys = (list(DEFAULT_GATE_KEYS)
+            + [d for d in extra_positions if d not in DEFAULT_GATE_KEYS]
+            + [k for v in extra_positions.values() for k in v])
     return {key: merged.get(key) is not False for key in dict.fromkeys(keys)}
 
 

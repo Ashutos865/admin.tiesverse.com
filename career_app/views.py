@@ -2895,6 +2895,8 @@ class FormGateView(APIView):
                 'status': 'success',
                 'gates': provider.read_form_gates(),
                 'openings': provider.read_openings(),
+                'departments': provider.all_departments(),
+                'custom_departments': provider.read_departments(),
             })
         except ProviderError as e:
             return Response({'status': 'error', 'message': str(e)}, status=500)
@@ -2920,6 +2922,20 @@ class FormGateView(APIView):
                     request.data, creating=(action == 'create_opening'))
                 status = 200 if result.get('status') == 'success' else 400
                 return Response(result, status=status)
+
+            if action == 'create_department':
+                denied = _perm_denied(request, 'add_onboardingsubmission')
+                if denied:
+                    return denied
+                result = provider.create_department(request.data)
+                return Response(result, status=200 if result.get('status') == 'success' else 400)
+
+            if action == 'delete_department':
+                denied = _perm_denied(request, 'add_onboardingsubmission')
+                if denied:
+                    return denied
+                result = provider.delete_department(request.data.get('name'))
+                return Response(result, status=200 if result.get('status') == 'success' else 400)
 
             if action == 'delete_opening':
                 denied = _perm_denied(request, 'add_onboardingsubmission')

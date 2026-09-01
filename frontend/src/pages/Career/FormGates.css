@@ -578,3 +578,60 @@
 }
 .opening-card-actions button:hover { border-color: var(--primary); color: var(--primary); }
 .opening-card-actions .is-danger:hover { border-color: #b4472e; color: #b4472e; }
+
+/* Custom departments — a quieter secondary action beside "New opening". */
+.form-gate-detailed-heading .opening-new.is-ghost {
+    margin-left: auto;
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    color: var(--text-main);
+}
+.form-gate-detailed-heading .opening-new.is-ghost + .opening-new { margin-left: 8px; }
+.form-gate-detailed-heading .opening-new.is-ghost:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+    filter: none;
+}
+
+.custom-dept-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 16px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.custom-dept-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px 5px 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: 999px;
+    background: var(--surface-container-lowest);
+    color: var(--text-main);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+}
+.custom-dept-chip button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--surface-container);
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    line-height: 1;
+    cursor: pointer;
+}
+.custom-dept-chip button:hover { background: #b4472e; color: #fff; }

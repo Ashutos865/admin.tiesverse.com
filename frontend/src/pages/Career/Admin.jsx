@@ -353,6 +353,11 @@ const CareerAdmin = ({ tab = 'positions' }) => {
     }, []);
     const [gateDraft, setGateDraft] = useState({});
     const [openings, setOpenings] = useState([]);
+    // Departments come from the server so a custom one is offered the
+    // moment it exists, rather than after a rebuild.
+    const [departments, setDepartments] = useState(['Content', 'Media', 'Operations', 'Tech']);
+    const [customDepts, setCustomDepts] = useState([]);
+    const [deptDraft, setDeptDraft] = useState(null);
     // null = closed, {} = creating, {key:…} = editing that one.
     const [openingDraft, setOpeningDraft] = useState(null);
     const [openingBusy, setOpeningBusy] = useState(false);
@@ -475,6 +480,10 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     // Openings created from this screen. They arrive with the
                     // gates so the list and its toggles can never disagree.
                     setOpenings(Array.isArray(data?.openings) ? data.openings : []);
+                    if (Array.isArray(data?.departments) && data.departments.length) {
+                        setDepartments(data.departments);
+                    }
+                    setCustomDepts(Array.isArray(data?.custom_departments) ? data.custom_departments : []);
                 } else if (tab === 'applications') {
                     setItems(data.data || data || []);
                 } else {
@@ -915,6 +924,44 @@ const CareerAdmin = ({ tab = 'positions' }) => {
 
     // ---- custom openings -------------------------------------------------
 
+    const saveDepartment = async () => {
+        const name = String(deptDraft?.name || '').trim();
+        if (!name) { setOpeningError('Give the department a name.'); return; }
+        setOpeningBusy(true);
+        setOpeningError('');
+        try {
+            const res = await updateFormGates({
+                action: 'create_department', name, hint: deptDraft?.hint || '',
+            });
+            if (res?.status === 'success') {
+                setDeptDraft(null);
+                await fetchData();
+            } else {
+                setOpeningError(res?.message || res?.error || 'Could not create that department.');
+            }
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not create that department.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
+    const removeDepartment = async (name) => {
+        if (!window.confirm(`Remove the "${name}" department?`)) return;
+        setOpeningBusy(true);
+        try {
+            const res = await updateFormGates({ action: 'delete_department', name });
+            if (res?.status === 'success') await fetchData();
+            // The server refuses while openings still point at it, and says
+            // which ones — surface that rather than a generic failure.
+            else setOpeningError(res?.message || 'Could not remove that department.');
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not remove that department.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
     const saveOpening = async () => {
         const draft = openingDraft || {};
         const label = String(draft.label || '').trim();
@@ -1023,14 +1070,73 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     </span>
                     <button
                         type="button"
+                        className="opening-new is-ghost"
+                        onClick={() => { setOpeningError(''); setDeptDraft({}); }}
+                    >
+                        + New department
+                    </button>
+                    <button
+                        type="button"
                         className="is-primary opening-new"
-                        onClick={() => { setOpeningError(''); setOpeningDraft({ department: 'Content' }); }}
+                        onClick={() => { setOpeningError(''); setOpeningDraft({ department: departments[0] || 'Content' }); }}
                     >
                         + New opening
                     </button>
                 </header>
 
                 {openingError && <p className="opening-error">{openingError}</p>}
+
+                {deptDraft && (
+                    <div className="opening-form">
+                        <div className="opening-row">
+                            <label>
+                                <span>Department name</span>
+                                <input
+                                    type="text"
+                                    value={deptDraft.name || ''}
+                                    placeholder="e.g. Research"
+                                    onChange={(e) => setDeptDraft({ ...deptDraft, name: e.target.value })}
+                                />
+                            </label>
+                            <label>
+                                <span>Short description <em>optional</em></span>
+                                <input
+                                    type="text"
+                                    value={deptDraft.hint || ''}
+                                    placeholder="e.g. Policy & analysis"
+                                    onChange={(e) => setDeptDraft({ ...deptDraft, hint: e.target.value })}
+                                />
+                            </label>
+                        </div>
+                        <div className="opening-actions">
+                            <button type="button" onClick={() => { setDeptDraft(null); setOpeningError(''); }}>
+                                Cancel
+                            </button>
+                            <button type="button" className="is-primary" disabled={openingBusy} onClick={saveDepartment}>
+                                {openingBusy ? 'Creating…' : 'Create department'}
+                            </button>
+                        </div>
+                        <p className="opening-hint">
+                            It becomes a category on this screen and a choice on the careers form.
+                            The four built-in departments cannot be renamed or removed — applications
+                            already carry those names.
+                        </p>
+                    </div>
+                )}
+
+                {customDepts.length > 0 && (
+                    <div className="custom-dept-row">
+                        <span>Your departments:</span>
+                        {customDepts.map((d) => (
+                            <span className="custom-dept-chip" key={d.name}>
+                                {d.name}
+                                <button type="button" onClick={() => removeDepartment(d.name)} aria-label={`Remove ${d.name}`}>
+                                    ×
+                                </button>
+                            </span>
+                        ))}
+                    </div>
+                )}
 
                 {openingDraft && (
                     <div className="opening-form">
@@ -1050,7 +1156,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                     value={openingDraft.department || 'Content'}
                                     onChange={(e) => setOpeningDraft({ ...openingDraft, department: e.target.value })}
                                 >
-                                    {['Content', 'Media', 'Operations', 'Tech'].map((d) => (
+                                    {departments.map((d) => (
                                         <option key={d} value={d}>{d}</option>
                                     ))}
                                 </select>
