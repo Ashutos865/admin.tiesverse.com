@@ -56,14 +56,136 @@ class CloudflareD1Provider:
             )
         ]
 
+    # ---- custom openings -------------------------------------------------
+    # The career backend owns the same table; this is the admin panel's read
+    # and write path to it. Kept deliberately identical in behaviour — two
+    # implementations that disagree about the same rows would be worse than
+    # one that is duplicated.
+
+    VALID_DEPARTMENTS = ("Content", "Media", "Operations", "Tech")
+
+    @staticmethod
+    def slugify_key(text):
+        import re
+        out = re.sub(r"[^a-z0-9]+", "_", str(text or "").strip().lower()).strip("_")
+        return out[:60]
+
+    def ensure_openings_table(self):
+        self.query(
+            """
+            CREATE TABLE IF NOT EXISTS custom_openings (
+                key TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                department TEXT NOT NULL,
+                questions TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT
+            )
+            """,
+            [],
+        )
+
+    def read_openings(self):
+        """Never raises: the gates screen must render even if this table does not."""
+        import json
+        try:
+            self.ensure_openings_table()
+            rows = self.query_rows(
+                "SELECT key, label, department, questions FROM custom_openings ORDER BY label")
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for r in rows:
+            try:
+                qs = json.loads(r.get("questions") or "[]")
+            except Exception:  # noqa: BLE001
+                qs = []
+            out.append({
+                "key": str(r.get("key") or ""),
+                "label": str(r.get("label") or ""),
+                "department": str(r.get("department") or ""),
+                "questions": [str(q) for q in qs if str(q).strip()],
+            })
+        return out
+
+    def save_opening(self, payload, *, creating):
+        import json
+        from datetime import datetime, timezone as _tz
+
+        label = str(payload.get("label") or "").strip()
+        department = str(payload.get("department") or "").strip()
+        if not label:
+            return {"status": "error", "message": "A title is required."}
+        if department not in self.VALID_DEPARTMENTS:
+            return {"status": "error",
+                    "message": "Department must be one of: " + ", ".join(self.VALID_DEPARTMENTS)}
+
+        key = self.slugify_key(payload.get("key") or label)
+        if not key:
+            return {"status": "error", "message": "That title has no usable letters or digits."}
+        questions = [str(q).strip() for q in (payload.get("questions") or []) if str(q).strip()][:12]
+        existing = {o["key"] for o in self.read_openings()}
+        now = datetime.now(_tz.utc).isoformat()
+
+        if creating:
+            # A built-in cannot be shadowed: one key, two roles would make the
+            # gate ambiguous and show duplicates on the careers form.
+            if key in DEFAULT_GATE_KEYS:
+                return {"status": "error",
+                        "message": f"'{key}' is a built-in role key. Pick another title."}
+            if key in existing:
+                return {"status": "error", "message": "An opening with that title already exists."}
+            self.ensure_openings_table()
+            self.query(
+                """
+                INSERT INTO custom_openings (key, label, department, questions, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [key, label, department, json.dumps(questions), now],
+            )
+            # Open by default: an opening created and then invisible reads as a bug.
+            self.query(
+                """
+                INSERT INTO form_gates (key, is_open, updated_at) VALUES (?, 1, ?)
+                ON CONFLICT(key) DO UPDATE SET is_open = 1, updated_at = excluded.updated_at
+                """,
+                [key, now],
+            )
+        else:
+            if key not in existing:
+                return {"status": "error", "message": "No such opening."}
+            # The KEY is never rewritten even when the title changes:
+            # applications already carry it, and renaming would orphan them.
+            self.query(
+                "UPDATE custom_openings SET label = ?, department = ?, questions = ? WHERE key = ?",
+                [label, department, json.dumps(questions), key],
+            )
+        return {"status": "success", "key": key}
+
+    def delete_opening(self, key):
+        key = self.slugify_key(key)
+        if not key:
+            return {"status": "error", "message": "Which opening?"}
+        self.ensure_openings_table()
+        self.query("DELETE FROM custom_openings WHERE key = ?", [key])
+        # The gate row stays: harmless, and re-creating the same opening keeps
+        # its previous open/closed state.
+        return {"status": "success"}
+
     def read_form_gates(self):
         gates = {key: True for key in DEFAULT_GATE_KEYS}
+        extra = {}
+        for o in self.read_openings():
+            gates.setdefault(o["key"], True)
+            extra.setdefault(o["department"], []).append(o["key"])
         for row in self.query_rows("SELECT key, is_open FROM form_gates"):
             gates[str(row.get("key"))] = bool(row.get("is_open"))
-        return normalize_gate_hierarchy(gates)
+        return normalize_gate_hierarchy(gates, extra_positions=extra)
 
     def write_form_gates(self, gates):
-        normalized = normalize_gate_hierarchy(gates)
+        extra = {}
+        for o in self.read_openings():
+            extra.setdefault(o["department"], []).append(o["key"])
+        normalized = normalize_gate_hierarchy(gates, extra_positions=extra)
         for key, is_open in normalized.items():
             self.query(
                 """
@@ -258,12 +380,20 @@ class R2Storage:
             raise ProviderError("Missing Cloudflare R2 settings: " + ", ".join(missing))
 
 
-def normalize_gate_hierarchy(incoming):
+def normalize_gate_hierarchy(incoming, extra_positions=None):
+    """Category closed => every position under it closed.
+
+    `extra_positions` carries custom openings ({department: [keys]}) so a
+    department switch governs them exactly as it governs the built-ins.
+    """
     merged = {key: True for key in DEFAULT_GATE_KEYS}
     merged.update({str(key): value is not False for key, value in (incoming or {}).items()})
 
+    extra_positions = extra_positions or {}
+    for key in incoming or {}:
+        merged.setdefault(str(key), True)
     for category in CATEGORY_KEYS:
-        positions = CATEGORY_POSITIONS.get(category, [])
+        positions = list(CATEGORY_POSITIONS.get(category, [])) + list(extra_positions.get(category, []))
         if merged.get(category) is False:
             for position in positions:
                 merged[position] = False
@@ -271,7 +401,8 @@ def normalize_gate_hierarchy(incoming):
         if any(merged.get(position) is not False for position in positions):
             merged[category] = True
 
-    return {key: merged.get(key) is not False for key in DEFAULT_GATE_KEYS}
+    keys = list(DEFAULT_GATE_KEYS) + [k for v in (extra_positions or {}).values() for k in v]
+    return {key: merged.get(key) is not False for key in dict.fromkeys(keys)}
 
 
 def now_iso():

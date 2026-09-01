@@ -2891,16 +2891,45 @@ class FormGateView(APIView):
     def get(self, request):
         try:
             provider = CloudflareD1Provider()
-            gates = provider.read_form_gates()
-            return Response({'status': 'success', 'gates': gates})
+            return Response({
+                'status': 'success',
+                'gates': provider.read_form_gates(),
+                'openings': provider.read_openings(),
+            })
         except ProviderError as e:
             return Response({'status': 'error', 'message': str(e)}, status=500)
 
     def post(self, request):
+        """Toggle gates, or create / edit / delete a custom opening.
+
+        One endpoint rather than four: the screen already holds an admin
+        session for it, and an opening and its gate are always saved together.
+        """
+        action = str(request.data.get('action') or '').strip().lower()
         try:
             provider = CloudflareD1Provider()
-            gates = request.data.get('gates', {})
-            result = provider.write_form_gates(gates)
+
+            if action in ('create_opening', 'update_opening'):
+                # Creating or renaming an opening changes what the public
+                # careers form offers, so it is held to the same bar as
+                # editing a member record.
+                denied = _perm_denied(request, 'add_onboardingsubmission')
+                if denied:
+                    return denied
+                result = provider.save_opening(
+                    request.data, creating=(action == 'create_opening'))
+                status = 200 if result.get('status') == 'success' else 400
+                return Response(result, status=status)
+
+            if action == 'delete_opening':
+                denied = _perm_denied(request, 'add_onboardingsubmission')
+                if denied:
+                    return denied
+                result = provider.delete_opening(request.data.get('key'))
+                status = 200 if result.get('status') == 'success' else 400
+                return Response(result, status=status)
+
+            result = provider.write_form_gates(request.data.get('gates', {}))
             return Response(result)
         except ProviderError as e:
             return Response({'status': 'error', 'message': str(e)}, status=500)

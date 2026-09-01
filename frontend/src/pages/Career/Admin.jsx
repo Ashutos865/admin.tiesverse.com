@@ -352,6 +352,11 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         }).catch(() => {});
     }, []);
     const [gateDraft, setGateDraft] = useState({});
+    const [openings, setOpenings] = useState([]);
+    // null = closed, {} = creating, {key:…} = editing that one.
+    const [openingDraft, setOpeningDraft] = useState(null);
+    const [openingBusy, setOpeningBusy] = useState(false);
+    const [openingError, setOpeningError] = useState('');
     const [savingGates, setSavingGates] = useState(false);
 
     const showNotice = (msg, type = 'success') => {
@@ -467,6 +472,9 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     const gatesArray = Object.entries(gates).map(([key, value]) => ({ id: key, name: key, is_open: value }));
                     setItems(gatesArray);
                     setGateDraft(gates);
+                    // Openings created from this screen. They arrive with the
+                    // gates so the list and its toggles can never disagree.
+                    setOpenings(Array.isArray(data?.openings) ? data.openings : []);
                 } else if (tab === 'applications') {
                     setItems(data.data || data || []);
                 } else {
@@ -905,6 +913,56 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         }
     };
 
+    // ---- custom openings -------------------------------------------------
+
+    const saveOpening = async () => {
+        const draft = openingDraft || {};
+        const label = String(draft.label || '').trim();
+        const department = String(draft.department || 'Content');
+        if (!label) { setOpeningError('Give the opening a title.'); return; }
+
+        setOpeningBusy(true);
+        setOpeningError('');
+        try {
+            const res = await updateFormGates({
+                action: draft.key ? 'update_opening' : 'create_opening',
+                key: draft.key || undefined,
+                label,
+                department,
+                // One question per line is how people actually think about a
+                // list; blank lines are dropped rather than becoming empty
+                // questions on the public form.
+                questions: String(draft.questions || '')
+                    .split('\n').map((q) => q.trim()).filter(Boolean),
+            });
+            if (res?.status === 'success') {
+                setOpeningDraft(null);
+                await fetchData();           // re-read; never guess the new state
+            } else {
+                setOpeningError(res?.message || res?.error || 'Could not save that opening.');
+            }
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not save that opening.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
+    const removeOpening = async (opening) => {
+        // Deleting removes a live application route, so it asks first.
+        if (!window.confirm(`Delete "${opening.label}"? It will stop appearing on the careers form.`)) return;
+        setOpeningBusy(true);
+        try {
+            const res = await updateFormGates({ action: 'delete_opening', key: opening.key });
+            if (res?.status === 'success') await fetchData();
+            else setOpeningError(res?.message || 'Could not delete that opening.');
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not delete that opening.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
     const renderFormGateCard = (key, isCategory = false) => {
         const isOpen = gateDraft[key] !== false;
         return (
@@ -950,6 +1008,127 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                 <div className="form-gate-grid is-categories">
                     {Object.keys(FORM_GATE_CATEGORIES).map((key) => renderFormGateCard(key, true))}
                 </div>
+            </div>
+
+            {/* Custom openings — created here rather than in code. Built-in
+                roles stay where they are: they work, and moving them would be
+                risk with no reward. */}
+            <div className="form-gate-detailed">
+                <header className="form-gate-detailed-heading">
+                    <h2>Your Openings</h2>
+                    <span>
+                        {openings.length
+                            ? `${openings.length} created here`
+                            : 'None yet — built-in roles are listed below'}
+                    </span>
+                    <button
+                        type="button"
+                        className="is-primary opening-new"
+                        onClick={() => { setOpeningError(''); setOpeningDraft({ department: 'Content' }); }}
+                    >
+                        + New opening
+                    </button>
+                </header>
+
+                {openingError && <p className="opening-error">{openingError}</p>}
+
+                {openingDraft && (
+                    <div className="opening-form">
+                        <div className="opening-row">
+                            <label>
+                                <span>Title</span>
+                                <input
+                                    type="text"
+                                    value={openingDraft.label || ''}
+                                    placeholder="e.g. Researcher & Scriptwriter"
+                                    onChange={(e) => setOpeningDraft({ ...openingDraft, label: e.target.value })}
+                                />
+                            </label>
+                            <label>
+                                <span>Department</span>
+                                <select
+                                    value={openingDraft.department || 'Content'}
+                                    onChange={(e) => setOpeningDraft({ ...openingDraft, department: e.target.value })}
+                                >
+                                    {['Content', 'Media', 'Operations', 'Tech'].map((d) => (
+                                        <option key={d} value={d}>{d}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
+                        <label className="opening-questions">
+                            <span>Application questions <em>one per line, optional</em></span>
+                            <textarea
+                                rows={5}
+                                value={openingDraft.questions || ''}
+                                placeholder={'Link to your portfolio.\nWhy this role?'}
+                                onChange={(e) => setOpeningDraft({ ...openingDraft, questions: e.target.value })}
+                            />
+                        </label>
+                        <div className="opening-actions">
+                            <button type="button" onClick={() => { setOpeningDraft(null); setOpeningError(''); }}>
+                                Cancel
+                            </button>
+                            <button type="button" className="is-primary" disabled={openingBusy} onClick={saveOpening}>
+                                {openingBusy ? 'Saving…' : (openingDraft.key ? 'Save changes' : 'Create opening')}
+                            </button>
+                        </div>
+                        {openingDraft.key && (
+                            <p className="opening-hint">
+                                The title and questions can change; the internal key stays as it is so
+                                applications already submitted keep pointing at this opening.
+                            </p>
+                        )}
+                    </div>
+                )}
+
+                {openings.length > 0 && (
+                    <div className="form-gate-grid">
+                        {openings.map((o) => (
+                            <div className="form-gate-card is-custom" key={o.key}>
+                                <div className="form-gate-card-head">
+                                    <h3>{o.label}</h3>
+                                    <p>{o.department} · {o.questions?.length || 0} question{(o.questions?.length || 0) === 1 ? '' : 's'}</p>
+                                </div>
+                                <div className="form-gate-card-foot">
+                                    <span className={`form-gate-pill ${gateDraft[o.key] !== false ? 'is-open' : 'is-closed'}`}>
+                                        {gateDraft[o.key] !== false ? 'OPEN' : 'CLOSED'}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        className="form-gate-switch"
+                                        role="switch"
+                                        aria-checked={gateDraft[o.key] !== false}
+                                        aria-label={`${gateDraft[o.key] !== false ? 'Close' : 'Open'} ${o.label}`}
+                                        data-on={gateDraft[o.key] !== false}
+                                        onClick={() => handleFormGateToggle(o.key, gateDraft[o.key] === false)}
+                                    >
+                                        <span />
+                                    </button>
+                                </div>
+                                <div className="opening-card-actions">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setOpeningError('');
+                                            setOpeningDraft({
+                                                key: o.key,
+                                                label: o.label,
+                                                department: o.department,
+                                                questions: (o.questions || []).join('\n'),
+                                            });
+                                        }}
+                                    >
+                                        Edit
+                                    </button>
+                                    <button type="button" className="is-danger" onClick={() => removeOpening(o)}>
+                                        Delete
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
             </div>
 
             <div className="form-gate-detailed">
