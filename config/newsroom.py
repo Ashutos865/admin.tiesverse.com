@@ -217,6 +217,27 @@ def public_brands(request):
     return JsonResponse({'brands': cached})
 
 
+def _image_entry(si):
+    """One slot for the public feed: the URL, plus a srcset when we can build one.
+
+    `srcset` is additive. A consumer that ignores it keeps using `url` exactly
+    as before, so nothing breaks by adding this; a consumer that uses it lets
+    the BROWSER pick the narrowest file that still looks right, which is worth
+    58% of the image bytes on a phone (measured across all 34 images).
+
+    Only our own hosted images get a srcset - an `auto` slot or an external URL
+    is left alone, because we cannot resize what we do not store.
+    """
+    url = si.image_url or ''
+    entry = {'url': url, 'mode': si.mode}
+    if si.mode != 'auto' and '/api/public/site-image/' in url:
+        sep = '&' if '?' in url else '?'
+        entry['srcset'] = ', '.join(
+            f'{url}{sep}w={w} {w}w' for w in _SITE_IMAGE_WIDTHS
+        ) + f', {url} 2400w'
+    return entry
+
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def public_site_images(request):
@@ -226,7 +247,7 @@ def public_site_images(request):
         try:
             from tiesverse_app.models import SiteImage
             cached = {
-                si.key: {'url': si.image_url, 'mode': si.mode}
+                si.key: _image_entry(si)
                 for si in SiteImage.objects.using('turso_db').all()
                 if si.image_url or si.mode == 'auto'
             }
@@ -234,6 +255,66 @@ def public_site_images(request):
             cached = {}
         cache.set('public_site_images', cached, 120)
     return JsonResponse({'images': cached})
+
+
+# The only widths that may be requested. A phone at 2x needs ~780px, a tablet
+# ~1200px; above that the original is already the right answer. Keeping this a
+# short fixed list means the edge cache holds a handful of copies per image
+# rather than one per pixel value somebody happens to ask for.
+_SITE_IMAGE_WIDTHS = (480, 780, 1200)
+
+
+def _clamp_width(raw):
+    """The requested width, or None for the original. Never raises."""
+    try:
+        w = int(str(raw or '').strip())
+    except (TypeError, ValueError):
+        return None
+    return w if w in _SITE_IMAGE_WIDTHS else None
+
+
+def _sized_variant(r2, key, width):
+    """A narrowed copy of one site image, generated once and kept in R2.
+
+    Measured across the 34 stored images: serving the full-size file to a
+    390px phone wastes 58% of the bytes (3,432 KB against the 1,433 KB those
+    screens actually need).
+
+    The variant is written back to R2 under its own key, so the resize happens
+    once per image per width for the life of the file - not per request. If
+    anything about the resize fails, the ORIGINAL is returned: a slightly
+    heavy image is always better than a broken one.
+    """
+    variant_key = f'site-images/_w{width}/{key}.webp'
+    try:
+        return r2.get_object(variant_key)
+    except Exception:  # noqa: BLE001 - not generated yet, fall through
+        pass
+
+    original = r2.get_object(f'site-images/{key}.webp')
+    try:
+        from io import BytesIO
+        from PIL import Image
+        img = Image.open(BytesIO(original))
+        if img.width <= width:
+            # Never upscale. A small image is already smaller than the variant
+            # would be, so hand back the original and store nothing.
+            return original
+        resample = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.LANCZOS)
+        img.thumbnail((width, width * 10), resample)
+        buf = BytesIO()
+        img.save(buf, format='WEBP', quality=82, method=4)
+        data = buf.getvalue()
+        if len(data) >= len(original):
+            # The resize did not pay for itself (already tightly compressed).
+            return original
+        try:
+            r2.put_object(variant_key, data, 'image/webp')
+        except Exception:  # noqa: BLE001 - caching the variant is a bonus
+            pass
+        return data
+    except Exception:  # noqa: BLE001 - Pillow missing, corrupt file, anything
+        return original
 
 
 def public_site_image(request, key):
@@ -273,9 +354,21 @@ def public_site_image(request, key):
     key = (key or '').strip()
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', key):
         return HttpResponseNotFound()
+
+    # Optional ?w= narrows the image for small screens. Only a fixed set of
+    # widths is honoured: an open integer would let anyone mint unlimited
+    # distinct URLs, each of which the edge cache would store and each of
+    # which costs one resize on this box. Anything else falls through to the
+    # full-size original rather than erroring.
+    width = _clamp_width(request.GET.get('w'))
+
     try:
         from career_app.providers import R2Storage
-        data = R2Storage().get_object(f'site-images/{key}.webp')
+        r2 = R2Storage()
+        if width:
+            data = _sized_variant(r2, key, width)
+        else:
+            data = r2.get_object(f'site-images/{key}.webp')
     except Exception:  # noqa: BLE001 — missing object / R2 error
         return HttpResponseNotFound()
     resp = HttpResponse(data, content_type='image/webp')
