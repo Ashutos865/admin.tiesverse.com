@@ -1520,14 +1520,31 @@ because changing them would make things worse:
 
 ## 28 · Priority — consumption items only
 
-| # | Item | Effort | Gain | Risk |
-|---|---|---|---|---|
-| **1** | C2 · emit only one `Cache-Control` header | **5 min** | Cloudflare starts caching images at all — today it caches none | none — one nginx line |
-| **2** | C1 · serve images directly from R2 | 3 h | 300 ms → ~20 ms per image; server does no work | low, with a 301 for old URLs |
-| **3** | C4 · clear recipients on finished campaigns | 1 h | 1.4 MB now, stops growing | low — guard on status |
-| **4** | C5 · make the upload limits agree | 30 min | removes a silent failure | none |
-| **5** | C3 · responsive image widths | 4 h | 55% less image data on phones | low |
-| **6** | C6 · stream large uploads | 2 h | removes an OOM risk | low |
+| # | Item | Status | Result |
+|---|---|---|---|
+| **1** | C2 · emit only one `Cache-Control` header | ✅ **DONE** 1 Sep | 2 headers → 1. Browser now serves 6/6 images from cache with **0 bytes** re-downloaded. nginx caches for 24 h (was 2 min). *Cloudflare still says DYNAMIC — see below* |
+| **2** | C4 · clear recipients on finished campaigns | ✅ **DONE** 1 Sep | job_config **1,408 KB → 286 KB**; biggest row 358 KB → 9.7 KB. Send History, send logs and `event_key` lookups verified identical before/after |
+| **3** | C5 · make the upload limits agree | ✅ **DONE** 1 Sep | Upload routes 25 M → 210 M with 300 s timeouts. A 20.8 MB phone photo now uploads and converts; oversized files are refused by Django with a readable message instead of a bare nginx 413 |
+| **4** | C1 · serve images directly from R2 | ⬜ next | 300 ms → ~20 ms per image; the server stops doing the work |
+| **5** | C3 · responsive image widths | ⬜ | 55% less image data on phones |
+| **6** | C6 · stream large uploads | ⬜ | removes an OOM risk |
+
+### What C2 actually achieved, honestly
+
+The duplicate header was real and is fixed — a browser now re-uses cached
+images instead of re-fetching them, measured at **6/6 images, transferSize 0**
+on a second page load.
+
+But it was **not** the only reason Cloudflare was not caching. `cf-cache-status`
+is still `DYNAMIC`, because **Cloudflare caches by file extension by default**
+and these URLs end in `/`, not `.webp`. A control test on the same host
+confirms it: `/favicon.svg` and `/assets/*.js` return `MISS` (eligible to
+cache), the extensionless image URL returns `DYNAMIC` (not eligible).
+
+Two ways to finish it, both your call:
+- a **Cache Rule** in the Cloudflare dashboard for `/api/public/site-image/*`, or
+- **C1** — serve from R2 on a custom domain, where the URL ends in `.webp` and
+  the question disappears.
 
 **Start with C2.** It is one line, it is free, and it multiplies the value of
 everything else — there is no point making an image fast to fetch if the
