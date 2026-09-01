@@ -1525,9 +1525,35 @@ because changing them would make things worse:
 | **1** | C2 · emit only one `Cache-Control` header | ✅ **DONE** 1 Sep | 2 headers → 1. Browser now serves 6/6 images from cache with **0 bytes** re-downloaded. nginx caches for 24 h (was 2 min). *Cloudflare still says DYNAMIC — see below* |
 | **2** | C4 · clear recipients on finished campaigns | ✅ **DONE** 1 Sep | job_config **1,408 KB → 286 KB**; biggest row 358 KB → 9.7 KB. Send History, send logs and `event_key` lookups verified identical before/after |
 | **3** | C5 · make the upload limits agree | ✅ **DONE** 1 Sep | Upload routes 25 M → 210 M with 300 s timeouts. A 20.8 MB phone photo now uploads and converts; oversized files are refused by Django with a readable message instead of a bare nginx 413 |
-| **4** | C1 · serve images directly from R2 | ⬜ next | 300 ms → ~20 ms per image; the server stops doing the work |
+| **4** | C1 · make images edge-cacheable | ✅ **DONE** 1 Sep | **566 ms → 49–101 ms** per image for a real visitor. Not by serving from R2 — see below |
 | **5** | C3 · responsive image widths | ⬜ | 55% less image data on phones |
 | **6** | C6 · stream large uploads | ⬜ | removes an OOM risk |
+
+### What C1 actually did — and why not the original plan
+
+**The plan was to serve straight from R2. Checking the bucket stopped that.**
+`career-tiesverse` holds **63 resumes, 17 onboarding documents, 4 mail
+attachments and HR documents** alongside the 34 site images. Making it public
+to save a hop would have exposed every one of them. The images stay behind the
+view.
+
+**Measuring then found the real cause.** From the server itself a cached image
+takes **0.3 ms** — Django and R2 stopped being the bottleneck the moment C2
+landed. What remained was that Cloudflare answered these URLs with
+`cf-cache-status: DYNAMIC`, so every visitor's request crossed the internet to
+this box. Cloudflare caches **by file extension**, and the URLs ended in `/`.
+
+The fix was the URL spelling, not the storage: the same view now also answers
+`/api/public/site-image/hero.webp`, and the feed hands out that form.
+
+| Measured from a real browser, cold load | Average TTFB | Edge-cached |
+|---|---|---|
+| Before | **566 ms** | 0 / 6 |
+| After (warm edge) | **101 ms** | 5 / 5 |
+| After a restart | **49 ms** | `MISS` = eligible, now stored |
+
+All 34 images verified `HIT` after warming. The old `/site-image/<key>/` route
+still returns 200 — it is already in cached pages and sent emails.
 
 ### What C2 actually achieved, honestly
 
