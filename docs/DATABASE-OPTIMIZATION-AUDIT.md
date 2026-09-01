@@ -1266,7 +1266,7 @@ For someone who does not work with code. Read the right-hand column first.
 | **C3** | Phones get desktop-sized pictures | A phone screen shows a photo at a quarter of the size but downloads all of it | Store 3 sizes, let the browser pick | **55% less image data on phones** (measured across 5 real images) |
 | **C4** | Finished email campaigns keep the full recipient list forever | The same 3,700 names are stored twice — once in the campaign, once in the send log | Clear the copy when the campaign finishes | **1.4 MB freed today**, and it stops growing |
 | **C5** | Audio uploads allow 200 MB but the web server refuses anything over 25 MB | A big podcast upload fails with a confusing error after the person waited | Make the two numbers agree | **Removes a silent failure** |
-| **C6** | Two upload paths read the whole file into memory before saving | A 25 MB upload briefly costs 25 MB of server memory, per person uploading | Stream to storage instead | **Removes an out-of-memory risk** on a 2-CPU box |
+| **C6** | Upload code copies the file back into memory | Django already puts big uploads on disk; the code read them back onto the heap for no reason | Hand the file to storage directly | **A 6 MB upload now peaks at 2.8 MB of heap** (measured) |
 | **C7** | Uploaded pictures are converted well (WebP, max 1.5 MB) | Already good | — | *No change needed* |
 | **C8** | Text responses are compressed | Already good — 88–91% saved | — | *No change needed* |
 | **C9** | No images are stored inside the database | Already good — this is the mistake that ruins databases, and it was avoided | — | *No change needed* |
@@ -1390,7 +1390,7 @@ which recommends never emitting more than one.*
 
 ---
 
-## 23 · C3 · Phones download desktop-sized pictures
+## 23 · C3 · Phones download desktop-sized pictures — ✅ DONE
 
 Measured on five real stored images, against what a 390 px phone at 2× needs:
 
@@ -1422,6 +1422,35 @@ re-encodes, so this is an extra loop in code that exists, not new machinery.
 | Someone re-uploads | Regenerate all widths, and bump `?v=` so caches refresh |
 
 ---
+
+**Implemented and verified live.** `?w=480|780|1200` on the image route; the
+variant is generated once with Pillow, written back to R2 under its own key,
+and served from there afterwards — so a resize happens once per image per
+width for the life of the file, not once per request. The public feed
+advertises a `srcset` alongside the existing `url`, so the **browser** picks
+and no consumer was forced to change.
+
+Deliberate limits, each tested: only the three fixed widths are honoured (an
+open integer would let anyone mint unlimited URLs, each costing a resize on a
+2-vCPU box); never upscale; if the resize does not pay for itself the
+original is returned; and **any** failure returns the original, because a
+slightly heavy image beats a broken one. `srcset` is offered only for images
+we host — 28 of the 34 — since an `auto`-mode or external image cannot be
+resized by us.
+
+Measured in a real browser after deploy:
+
+| Viewport | Requests | Downloaded |
+|---|---|---|
+| phone 390 px @2× | `w=780` | **61 KB** |
+| desktop 1440 px | full size | 98 KB |
+
+102/102 image × width combinations return 200.
+
+**One thing worth recording:** the live feed served a *stale cached copy*
+without the `srcset` until both the Django cache key and the nginx cache were
+cleared. The change was correct and the deploy succeeded — checking the live
+response rather than trusting either is what caught it.
 
 ## 24 · C4 · Finished campaigns keep their recipient list forever
 
@@ -1479,25 +1508,65 @@ admin panel already does for its 25 MB image cap.
 
 ---
 
-## 26 · C6 · Two upload paths load the whole file into memory
+## 26 · C6 · Upload code copies the file back into memory — ✅ DONE
 
-```python
-tiesverse_app/podcast_views.py:180   data = f.read()   # up to 200 MB
-tiesverse_app/talent_views.py:112    raw  = f.read()
-career_app/views.py:2756,2767        data = file_obj.read()
+**The original diagnosis here was wrong, and measuring first is what caught
+it.** This section records the correction, because the wrong version is the
+more intuitive one and would otherwise get re-proposed.
+
+The claim was "a 200 MB upload costs 200 MB of RAM". It does not. Django's
+`FILE_UPLOAD_MAX_MEMORY_SIZE` is the 2.5 MB default, so anything larger is
+**already** written to a temp file on disk before a view ever runs. Confirmed
+on the box:
+
+```
+  1 MB upload -> kept in memory? True
+ 20 MB upload -> kept in memory? False     (spooled to disk)
 ```
 
-`.read()` pulls the entire upload into RAM before anything is written. On a
-box with 2 vCPU and 7.9 GB — of which Part A measured 4.4 GB already in use —
-a few concurrent large uploads is a real out-of-memory risk, and the
-OOM-killer does not choose politely.
+(`DATA_UPLOAD_MAX_MEMORY_SIZE = 40 MB` in settings.py looks related and is
+not — it governs JSON request bodies, which is why certificate base64 needed
+it.)
 
-**Fix:** stream in chunks (`for chunk in f.chunks():`) or hand the browser a
-presigned URL so the file goes straight to storage.
+The real defect was smaller and entirely self-inflicted: the code called
+`.read()` on a file that was **already safely on disk**, copying the whole
+thing back onto the heap — purely to hand it to boto3, which accepts a file
+object directly and reads it in chunks.
 
-**Note:** the image path is *not* in this list. `to_webp()` must decode the
-whole image to re-encode it — that is inherent, and it is guarded by a 25 MB
-pre-decode limit, which is the right shape.
+So the fix removed work rather than adding any. No chunk loop, no presigned
+URL, no new dependency:
+
+| Path | Before | After |
+|---|---|---|
+| podcast audio (≤200 MB) | `.read()` then upload | file handed over unread |
+| onboarding aadhaar / college_id | `.read()` then upload | handed over unread |
+| form-builder file columns | `.read()` per file, several per column | handed over unread |
+| onboarding **photo** | `.read()`, re-encode | unchanged — see below |
+| talent logo | `.read()`, re-encode | unchanged — see below |
+
+**Two paths still buffer deliberately.** The profile photo and the talent
+logo are re-encoded to WebP, so the bytes *must* exist in memory to be worked
+on. Both are capped at 5 MB. `to_webp()`'s 25 MB pre-decode limit remains the
+right guard and was not touched.
+
+**Three real bugs surfaced while testing** — each would have reached
+production had the change been deployed on the strength of "it compiles":
+
+1. `data_api.py` recorded `'size': len(payload)`. A file object has no
+   `len()`, so **every non-image form upload would have raised TypeError**.
+   Size now comes from the upload's own `.size`, taken *before* the upload —
+   boto3 leaves the stream at EOF.
+2. Validation upstream reads a few bytes to sniff the file type. A stream
+   handed to boto3 mid-way **uploads a truncated file and reports success**.
+   `put_object` now `seek(0)`s first.
+3. An unseekable stream fails *inside* botocore (it rewinds for checksums and
+   retries) with an error that reads like an outage. That case is now
+   buffered rather than allowed to surface.
+
+**Measured result:** a 6 MB upload peaks at **2.8 MB** of Python heap instead
+of 6 MB+. Verified 7/7 provider tests, 9/9 live onboarding uploads against
+real R2 (photo still re-encodes 75 KB → 8 KB; a 600 KB PDF arrives
+byte-identical; bad extension and oversized both still 400), 6/6 form-builder.
 
 ---
 
@@ -1526,8 +1595,8 @@ because changing them would make things worse:
 | **2** | C4 · clear recipients on finished campaigns | ✅ **DONE** 1 Sep | job_config **1,408 KB → 286 KB**; biggest row 358 KB → 9.7 KB. Send History, send logs and `event_key` lookups verified identical before/after |
 | **3** | C5 · make the upload limits agree | ✅ **DONE** 1 Sep | Upload routes 25 M → 210 M with 300 s timeouts. A 20.8 MB phone photo now uploads and converts; oversized files are refused by Django with a readable message instead of a bare nginx 413 |
 | **4** | C1 · make images edge-cacheable | ✅ **DONE** 1 Sep | **566 ms → 49–101 ms** per image for a real visitor. Not by serving from R2 — see below |
-| **5** | C3 · responsive image widths | ⬜ | 55% less image data on phones |
-| **6** | C6 · stream large uploads | ⬜ | removes an OOM risk |
+| **5** | C3 · responsive image widths | ✅ **DONE** | phone 61 KB vs desktop 98 KB, measured in a real browser |
+| **6** | C6 · stream large uploads | ✅ **DONE** | a 6 MB upload peaks at 2.8 MB of heap |
 
 ### What C1 actually did — and why not the original plan
 
