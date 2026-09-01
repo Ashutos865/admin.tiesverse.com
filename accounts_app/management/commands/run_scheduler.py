@@ -48,18 +48,81 @@ IST = ZoneInfo('Asia/Kolkata')
 STATUS_PATH = '/opt/admin/scheduler-status.json'
 BACKUP_DIR = '/opt/admin/backups'
 BACKUP_KEEP_DAYS = 7
+# Off-server copies. Local backups sit on the same disk as the database, so a
+# single disk failure loses both — these exist for that case only.
+BACKUP_R2_PREFIX = 'db-backups'
+BACKUP_R2_KEEP_DAYS = 30
 ALERT_AFTER_FAILURES = 5
 ALERT_COOLDOWN = 6 * 3600
 
 
+def _backup_offsite(paths, stamp):
+    """Copy tonight's backups to R2 and prune old ones there.
+
+    Local backups live on the same disk as the database they protect, which
+    covers an accidental delete but not the disk itself failing. These copies
+    are the answer to that, and only that.
+
+    Never raises: a storage outage must not take down the nightly lane, which
+    also checkpoints the WAL. The local backup has already been written by the
+    time this runs, so a failure here costs the off-site copy, not the backup.
+    """
+    try:
+        from career_app.providers import R2Storage
+        r2 = R2Storage()
+    except Exception as exc:  # noqa: BLE001 — storage not configured
+        return f'offsite skipped: {exc}'
+
+    out = []
+    for path in paths:
+        key = f'{BACKUP_R2_PREFIX}/{stamp}/{os.path.basename(path)}'
+        try:
+            # The file object is passed, not its contents: these are 15 MB+ and
+            # boto3 streams them (see put_object).
+            with open(path, 'rb') as fh:
+                r2.put_object(key, fh, 'application/x-sqlite3')
+            out.append(f'up:{os.path.basename(path)}')
+        except Exception as exc:  # noqa: BLE001
+            out.append(f'up FAILED {os.path.basename(path)}: {exc}')
+
+    # Prune remotely too, or this grows without limit (~6.4 GB/year).
+    try:
+        cutoff = (datetime.now(IST) - timedelta(days=BACKUP_R2_KEEP_DAYS)).strftime('%Y%m%d')
+        client = r2.client()
+        bucket = os.environ.get('CLOUDFLARE_R2_BUCKET')
+        killed = 0
+        token = None
+        while True:
+            kw = {'Bucket': bucket, 'Prefix': f'{BACKUP_R2_PREFIX}/'}
+            if token:
+                kw['ContinuationToken'] = token
+            page = client.list_objects_v2(**kw)
+            for obj in page.get('Contents', []):
+                parts = obj['Key'].split('/')
+                # db-backups/<YYYYMMDD>/<file> — compare the date as a string,
+                # which sorts correctly for this format and needs no parsing.
+                if len(parts) >= 3 and parts[1].isdigit() and parts[1] < cutoff:
+                    client.delete_object(Bucket=bucket, Key=obj['Key'])
+                    killed += 1
+            if not page.get('IsTruncated'):
+                break
+            token = page.get('NextContinuationToken')
+        if killed:
+            out.append(f'pruned {killed} remote')
+    except Exception as exc:  # noqa: BLE001
+        out.append(f'remote prune skipped: {exc}')
+    return ' '.join(out)
+
+
 def _sqlite_maintenance():
-    """Nightly: dated backup of both DBs, prune old ones, tidy the WAL."""
+    """Nightly: dated backup of both DBs, copy them off the server, prune, WAL."""
     import sqlite3
 
     from django.conf import settings
     os.makedirs(BACKUP_DIR, exist_ok=True)
     stamp = datetime.now(IST).strftime('%Y%m%d')
     out = []
+    made = []
     for alias, cfg in settings.DATABASES.items():
         path = cfg.get('NAME')
         if not path or not str(path).endswith('.sqlite3') or not os.path.exists(path):
@@ -71,6 +134,7 @@ def _sqlite_maintenance():
             src.backup(dst)          # consistent even while the app writes
         dst.close(); src.close()
         out.append(f'{alias}->{os.path.getsize(dest)//1024}KB')
+        made.append(dest)
         from django.db import connections
         try:
             with connections[alias].cursor() as c:
@@ -78,6 +142,10 @@ def _sqlite_maintenance():
                 c.execute('PRAGMA optimize;')
         except Exception as exc:  # noqa: BLE001 — maintenance must not break the night
             out.append(f'{alias} pragma skipped: {exc}')
+    # Off-server copy happens AFTER the local backups are complete on disk, so
+    # a storage failure never leaves a half-written local file behind.
+    if made:
+        out.append(_backup_offsite(made, stamp))
     cutoff = time.time() - BACKUP_KEEP_DAYS * 86400
     for f in os.listdir(BACKUP_DIR):
         p = os.path.join(BACKUP_DIR, f)

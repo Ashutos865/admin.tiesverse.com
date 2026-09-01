@@ -1,6 +1,37 @@
 from rest_framework import serializers
 from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
+
+
+def safe_fk(obj, field):
+    """Follow a foreign key that may point at a row which no longer exists.
+
+    career_app tables live in turso_db while auth.User lives in the default
+    database, so those FKs are declared db_constraint=False — SQLite cannot
+    enforce integrity across two files. Deleting a user therefore leaves
+    dangling ids behind, and Django raises DoesNotExist when the id is read.
+
+    `if obj.assigned_by_admin:` does NOT guard against this: evaluating the
+    attribute is what raises, before the `if` ever runs. Measured live — one
+    task pointed at user 80, which does not exist, and it broke the entire
+    Tasks list for every admin, not just that row.
+
+    Returns None instead, so the caller renders "Unassigned".
+    """
+    try:
+        return getattr(obj, field, None)
+    except ObjectDoesNotExist:
+        return None
+
+
+def person_name(user):
+    """A Django user's display name, or '' if the user is gone."""
+    if user is None:
+        return ''
+    try:
+        return user.get_full_name() or user.username
+    except ObjectDoesNotExist:
+        return ''
 from .models import (
     Position, Enrollment, OfferLetter, HRDepartment, OnboardingSubmission,
     MemberAccount, DocumentAuditLog, AttendanceRecord, LeaveRequest, Asset, Task, TaskStep,
@@ -177,8 +208,11 @@ class OnboardingSubmissionSerializer(serializers.ModelSerializer):
 
 
 class MemberAccountSerializer(serializers.ModelSerializer):
-    username = serializers.CharField(source='user.username', read_only=True)
-    email = serializers.CharField(source='user.email', read_only=True)
+    # SerializerMethodField, not source='user.username': the FK crosses
+    # databases and can dangle, and a source= traversal raises DoesNotExist
+    # rather than yielding None. Same bug as the Tasks crash.
+    username = serializers.SerializerMethodField()
+    email = serializers.SerializerMethodField()
     member_name = serializers.CharField(source='submission.candidate_name', read_only=True)
     created_by_name = serializers.SerializerMethodField()
 
@@ -186,10 +220,16 @@ class MemberAccountSerializer(serializers.ModelSerializer):
         model = MemberAccount
         fields = ['id', 'username', 'email', 'member_name', 'is_active', 'created_at', 'created_by_name']
 
+    def get_username(self, obj):
+        u = safe_fk(obj, 'user')
+        return getattr(u, 'username', '') if u else ''
+
+    def get_email(self, obj):
+        u = safe_fk(obj, 'user')
+        return getattr(u, 'email', '') if u else ''
+
     def get_created_by_name(self, obj):
-        if obj.created_by:
-            return obj.created_by.get_full_name() or obj.created_by.username
-        return ''
+        return person_name(safe_fk(obj, 'created_by'))
 
 
 class DocumentAuditLogSerializer(serializers.ModelSerializer):
@@ -252,9 +292,8 @@ class AssetSerializer(serializers.ModelSerializer):
         read_only_fields = ['added_at', 'returned_at']
 
     def get_assigned_to_name(self, obj):
-        if obj.assigned_to:
-            return obj.assigned_to.candidate_name
-        return None
+        member = safe_fk(obj, 'assigned_to')
+        return member.candidate_name if member else None
 
 
 class TaskSerializer(serializers.ModelSerializer):
@@ -283,16 +322,14 @@ class TaskSerializer(serializers.ModelSerializer):
         return obj.steps.filter(is_done=True).count()
 
     def get_assigned_to_name(self, obj):
-        if obj.assigned_to:
-            return obj.assigned_to.candidate_name
-        return None
+        member = safe_fk(obj, 'assigned_to')
+        return member.candidate_name if member else None
 
     def get_assigned_by_name(self, obj):
-        if obj.assigned_by:
-            return obj.assigned_by.candidate_name
-        if obj.assigned_by_admin:
-            return obj.assigned_by_admin.get_full_name() or obj.assigned_by_admin.username
-        return None
+        member = safe_fk(obj, 'assigned_by')
+        if member:
+            return member.candidate_name
+        return person_name(safe_fk(obj, 'assigned_by_admin')) or None
 
 
 class TaskStepSerializer(serializers.ModelSerializer):
@@ -506,11 +543,10 @@ class ProjectSerializer(serializers.ModelSerializer):
         ]
 
     def get_created_by_name(self, obj):
-        if obj.created_by:
-            return obj.created_by.candidate_name
-        if obj.created_by_admin:
-            return obj.created_by_admin.get_full_name() or obj.created_by_admin.username
-        return None
+        member = safe_fk(obj, 'created_by')
+        if member:
+            return member.candidate_name
+        return person_name(safe_fk(obj, 'created_by_admin')) or None
 
     def get_member_count(self, obj):
         return obj.members.count()
