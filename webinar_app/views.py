@@ -406,8 +406,15 @@ def share_click(request):
     """
     data = request.data or {}
     email = str(data.get('email') or '').strip().lower()
-    if not email or '@' not in email:
-        return Response({'ok': False, 'error': 'A valid email is required.'}, status=400)
+    source = str(data.get('source') or '')[:32]
+
+    # A share from the EVENT PAGE has no email — the visitor may never have
+    # registered, and may never. Those are recorded anonymously rather than
+    # rejected, because a share is worth counting whoever made it. Only a
+    # malformed address is refused: an address that is present must be usable,
+    # or crew attribution would silently degrade to 'public'.
+    if email and '@' not in email:
+        return Response({'ok': False, 'error': 'That email is not valid.'}, status=400)
 
     channel = str(data.get('channel') or '')[:24]
     identity = _sharer_identity(email)
@@ -416,7 +423,7 @@ def share_click(request):
             sharer_email=email,
             event_id=str(data.get('event_id') or '')[:255],
             event_title=str(data.get('event_title') or '')[:255],
-            channel=channel,
+            channel=(f'{channel}:{source}' if source else channel)[:24],
             ip=(request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
                 or request.META.get('REMOTE_ADDR', ''))[:64],
             **identity,
