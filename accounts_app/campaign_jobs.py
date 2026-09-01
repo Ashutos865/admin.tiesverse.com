@@ -1177,6 +1177,7 @@ def process_campaign(camp):
 
         final_status = 'canceled' if (canceled or _is_canceled(cid)) else 'done'
         checkpoint(had_attachment=bool(cert), status=final_status)
+        _drop_recipients(cid, final_status)
         _send_completion_email(cid)
     except Exception:  # noqa: BLE001
         try:
@@ -1186,6 +1187,46 @@ def process_campaign(camp):
             pass
     finally:
         connection.close()
+
+
+def _drop_recipients(cid, final_status):
+    """Once a campaign is finished, forget the recipient list it was given.
+
+    The list is stored twice: here, so an interrupted campaign can resume, and
+    as one EmailSendLog row per person, which is the permanent record Send
+    History reads. After the campaign ends the first copy is never read again,
+    and it is by far the biggest thing in the row - measured at 353 KB of a
+    358 KB job_config, with 1.4 MB across all finished campaigns.
+
+    Only `recipients` is removed. The rest of job_config stays, because other
+    code queries it: announce.py and clicks.py both filter on
+    job_config__event_key, and clearing the whole field would silently break
+    the "which campaign announced this post?" lookup.
+
+    Only on a FINISHED status. A campaign that is queued, running or in error
+    keeps its list, because that list is exactly what a resume needs.
+    """
+    if final_status not in ('done', 'canceled'):
+        return
+    try:
+        from .models import EmailCampaign
+        camp = EmailCampaign.objects.filter(id=cid).only('id', 'status', 'job_config').first()
+        if camp is None:
+            return
+        # Re-read the status from the row rather than trusting the argument:
+        # if something re-queued this campaign between the checkpoint and here,
+        # its list must survive.
+        if camp.status not in ('done', 'canceled'):
+            return
+        cfg = camp.job_config or {}
+        if not cfg.get('recipients'):
+            return
+        n = len(cfg.get('recipients') or [])
+        cfg = {**cfg, 'recipients': [], 'recipients_cleared': n}
+        EmailCampaign.objects.filter(id=cid, status__in=('done', 'canceled')).update(job_config=cfg)
+        logger.info('campaign %s finished: cleared %d stored recipients', cid, n)
+    except Exception as exc:  # noqa: BLE001 - housekeeping must never fail a send
+        logger.warning('campaign %s: could not clear recipients: %s', cid, exc)
 
 
 # ── Queue plumbing ──────────────────────────────────────────────────────────
