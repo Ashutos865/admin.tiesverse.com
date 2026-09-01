@@ -29,5 +29,10 @@ class CareerAppConfig(AppConfig):
         # holder's next request (see form_portal.py).
         from . import form_portal
         form_portal.connect_signals()
+
+        # The cached members list must die the moment anyone edits a member,
+        # their account or their avatar (see list_cache.py).
+        from . import list_cache
+        list_cache.connect_signals()
         # CORS for the standalone Data API is handled by
         # career_app.middleware.DataApiCorsMiddleware (see settings.MIDDLEWARE).

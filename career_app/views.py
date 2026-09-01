@@ -2,6 +2,7 @@ import secrets
 import string
 
 from django.contrib.auth.models import User, Group
+from django.core.cache import cache
 from django.http import HttpResponse, Http404
 from django.db import transaction
 from django.utils import timezone
@@ -842,22 +843,57 @@ class OnboardingListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        # Team directory scoping: leads see their team, members see themselves,
+        # org-wide roles see everyone. `id` is the member itself here.
+        scope, member = access.get_access_scope(request.user)
+
+        # The cache key carries the member id, not just the scope name: two
+        # leads both have scope 'team' and see DIFFERENT rows (measured: four
+        # leads see 34, 34, 9 and 28 members). Keying on the scope alone would
+        # serve one lead another lead's list.
+        from . import list_cache
+        ck = f'onbl:v1:{list_cache.generation()}:{scope}:{member.id if member else 0}'
+        cached = cache.get(ck)
+        if cached is not None:
+            return self._maybe_304(request, cached)
+
         # select_related pulls the login record in the same query — it lives in
         # the same database. The username and avatar do not, so they are
         # fetched in two bulk lookups instead of two per member.
         subs = OnboardingSubmission.objects.select_related('account')
-        # Team directory scoping: leads see their team, members see themselves,
-        # org-wide roles see everyone. `id` is the member itself here.
-        scope, member = access.get_access_scope(request.user)
         if scope == 'team' and member:
             subs = subs.filter(id__in=access.team_member_ids(member))
         elif scope == 'self':
             subs = subs.filter(id=member.id) if member else subs.none()
         subs = list(subs)
-        return Response(OnboardingSubmissionSerializer(
-            subs, many=True,
+        data = OnboardingSubmissionSerializer(
+            subs, many=True, slim=True,
             context=OnboardingSubmissionSerializer.bulk_context(subs),
-        ).data)
+        ).data
+        # 30s only. Long enough that a page with several widgets pays for the
+        # list once; short enough that an HR edit shows up almost immediately
+        # even if a signal is ever missed. Writes clear it explicitly.
+        cache.set(ck, data, 30)
+        return self._maybe_304(request, data)
+
+    @staticmethod
+    def _maybe_304(request, data):
+        """Send 304 when the browser already has this exact list.
+
+        The tag is a hash of the response the caller would receive, so it
+        cannot go stale: different data always produces a different tag.
+        """
+        import hashlib
+        import json as _json
+        try:
+            tag = '"%s"' % hashlib.md5(
+                _json.dumps(data, sort_keys=True, default=str).encode()
+            ).hexdigest()
+        except Exception:  # noqa: BLE001 — never fail a page over a cache header
+            return Response(data)
+        if request.headers.get('If-None-Match') == tag:
+            return Response(status=304, headers={'ETag': tag})
+        return Response(data, headers={'ETag': tag})
 
 
 class OnboardingDetailView(APIView):

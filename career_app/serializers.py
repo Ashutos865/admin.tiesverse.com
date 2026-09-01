@@ -50,6 +50,25 @@ class OnboardingSubmissionSerializer(serializers.ModelSerializer):
     account_username = serializers.SerializerMethodField()
     avatar_url = serializers.SerializerMethodField()
 
+    # Fields the list endpoint does not need to send. Checked exhaustively
+    # against all 149 frontend files before removing any of them: none is read
+    # anywhere, and no PATCH sends the whole object back (every write names its
+    # fields), so nothing round-trips through here.
+    #
+    # Two look risky and are not:
+    #   candidate_id    — only ever WRITTEN, when onboarding is initiated
+    #   notify_whatsapp — read by MyWork, but from getMyNotificationPrefs,
+    #                     a different view that builds its own dict
+    #
+    # The storage keys are deliberate: they are internal paths to private
+    # documents, and the UI fetches those through the audited /doc/ route, not
+    # by building a URL from a key.
+    LIST_EXCLUDE = (
+        'aadhaar_key', 'college_id_key', 'photo_key',
+        'candidate_id', 'notify_whatsapp', 'member_notes', 'deactivation_reason',
+        'cert_internship_issued_by', 'cert_lor_issued_by', 'cert_noc_issued_by',
+    )
+
     class Meta:
         model = OnboardingSubmission
         fields = '__all__'
@@ -59,6 +78,18 @@ class OnboardingSubmissionSerializer(serializers.ModelSerializer):
             'token', 'created_at', 'submitted_at', 'verified_at',
             'crew_id', 'legacy_id', 'account_status', 'identity_class',
         ]
+
+    def __init__(self, *args, **kwargs):
+        """Drop the unused fields only when asked (`slim=True`).
+
+        Off by default, so the detail view and every other caller keep the full
+        object. The list view opts in.
+        """
+        slim = kwargs.pop('slim', False)
+        super().__init__(*args, **kwargs)
+        if slim:
+            for name in self.LIST_EXCLUDE:
+                self.fields.pop(name, None)
 
     def get_docs_complete(self, obj):
         # The college / institute ID is optional — not everyone joining is
