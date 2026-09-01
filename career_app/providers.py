@@ -217,7 +217,30 @@ class R2Storage:
         return response["Body"].read()
 
     def put_object(self, key, file_bytes, content_type="application/octet-stream"):
+        """Store an object. `file_bytes` may be bytes OR an open file object.
+
+        Passing the file object straight through is what keeps a large upload
+        off the heap: Django has already spooled anything over
+        FILE_UPLOAD_MAX_MEMORY_SIZE (2.5 MB) to a temp file on disk, so calling
+        .read() on it would copy the whole file back into memory for no reason.
+        boto3 accepts any seekable file-like object as Body and reads it in
+        chunks.
+
+        The seek(0) matters: validation upstream often reads a few bytes to
+        sniff the type, and a stream handed to boto3 mid-way would upload a
+        truncated object with no error raised.
+        """
         bucket = os.environ.get("CLOUDFLARE_R2_BUCKET")
+        if hasattr(file_bytes, "read"):
+            try:
+                file_bytes.seek(0)
+            except (AttributeError, OSError):
+                # boto3 needs to rewind to compute a checksum and to retry, so
+                # an unseekable stream fails inside botocore with an error that
+                # reads like an outage. Buffer it here instead: no caller does
+                # this today (every Django upload is seekable), and correctness
+                # matters more than the memory for that unlikely case.
+                file_bytes = file_bytes.read()
         self.client().put_object(Bucket=bucket, Key=key, Body=file_bytes, ContentType=content_type)
 
     def ensure_configured(self):

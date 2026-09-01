@@ -2753,18 +2753,21 @@ class OnboardingPublicUploadView(APIView):
                         'error': f'{label}: .{ext} files are not accepted. Upload {allowed}.',
                     }, status=400)
                 content_type = file_obj.content_type or 'application/octet-stream'
-                data = file_obj.read()
-                # The profile photo is always an image → store it as WebP (smaller,
-                # consistent). Docs (aadhaar/college_id) may be PDFs, so leave as-is.
+                # The profile photo is always an image → re-encode it to WebP
+                # (smaller, consistent), which needs the bytes in memory.
+                # Everything else (aadhaar/college_id, often a scanned PDF) is
+                # stored exactly as uploaded, so the file object goes straight
+                # to R2 rather than being read into the process first.
+                data = file_obj
                 if field_name == 'photo' and content_type.startswith('image/'):
                     try:
                         from tiesverse_app.media_views import to_webp
                         file_obj.seek(0)
                         data = to_webp(file_obj).read()
                         content_type, ext = 'image/webp', 'webp'
-                    except Exception:  # noqa: BLE001 — fall back to the original bytes
+                    except Exception:  # noqa: BLE001 — fall back to the original
                         file_obj.seek(0)
-                        data = file_obj.read()
+                        data = file_obj
                 r2_key = f"onboarding/{token[:16]}/{r2_name}.{ext}"
                 r2.put_object(r2_key, data, content_type)
                 setattr(sub, key_attr, r2_key)

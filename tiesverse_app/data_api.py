@@ -423,12 +423,16 @@ def _collect(request, store):
                     return None, bad
                 payload, ctype, ext = _maybe_webp(f, spec)
                 safe = f'{secrets.token_hex(16)}.{ext}'
+                # Size is taken BEFORE the upload: `payload` may be the file
+                # object itself (streamed straight to R2), which has no len(),
+                # and after boto3 has read it the position is at the end.
+                size = len(payload) if isinstance(payload, (bytes, bytearray))                     else (getattr(f, 'size', 0) or 0)
                 try:
                     R2Storage().put_object(f'{R2_PREFIX}/{store.id}/{safe}', payload, ctype)
                 except Exception as e:  # noqa: BLE001
                     return None, _err(f'File upload failed: {e}', 502)
                 saved.append({
-                    'name': getattr(f, 'name', safe), 'size': len(payload),
+                    'name': getattr(f, 'name', safe), 'size': size,
                     'content_type': ctype, 'stored': safe,
                     # Unsigned; the reader mints a signed link when it serves this.
                     # trailing slash matters: the route has one, and a 301 can
@@ -505,7 +509,11 @@ def _maybe_webp(f, spec=None):
             f.seek(0)
     ext = (getattr(f, 'name', 'file').rsplit('.', 1)[-1] or 'bin')[:8].lower()
     f.seek(0)
-    return f.read(), ctype or 'application/octet-stream', ext
+    # Non-images are stored byte-for-byte, so the file object is returned
+    # rather than its contents: put_object streams it to R2. A form column can
+    # accept several files, and reading each one whole would put all of them
+    # on the heap at once.
+    return f, ctype or 'application/octet-stream', ext
 
 
 def _validate(columns, data):

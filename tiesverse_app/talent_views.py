@@ -109,6 +109,8 @@ def talent_logo_upload(request, pk):
     if ext not in IMAGE_EXTS and not ctype.startswith('image/'):
         return Response({'error': 'Upload a PNG, WebP or SVG logo.'}, status=415)
 
+    # Not streamed, deliberately: _process re-encodes the image, so the
+    # bytes have to exist in memory to be worked on. Capped at 5 MB.
     raw = f.read()
     payload, out_type, out_ext, transparent = _process(raw, ext, ctype)
 
