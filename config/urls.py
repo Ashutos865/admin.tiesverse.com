@@ -91,6 +91,11 @@ urlpatterns = [
     path('api/public/podcasts/', public_podcasts, name='public-podcasts'),
     path('api/public/podcast-audio/<str:name>', public_podcast_audio, name='public-podcast-audio'),
     path('api/public/site-image/<str:key>/', public_site_image, name='public-site-image'),
+    # Same view, extension form. Cloudflare caches by file extension, so the
+    # slash form is never edge-cached; the feed hands out this one. The old
+    # route stays because it is already in cached pages and sent emails.
+    path('api/public/site-image/<str:key>.webp', public_site_image,
+         name='public-site-image-webp'),
     path('api/public/email-template/<str:key>/', PublicEmailTemplateView.as_view(), name='public-email-template'),
     path('api/token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),

@@ -242,7 +242,10 @@ def site_image_upload(request):
         return Response({'error': f'R2 upload failed: {e}'}, status=502)
     # Cache-busting version so the browser picks up the new image immediately.
     ts = int(timezone.now().timestamp())
-    url = request.build_absolute_uri(f'/api/public/site-image/{key}/') + f'?v={ts}'
+    # `.webp` rather than a trailing slash: Cloudflare caches by file
+    # extension, and the extensionless form was never edge-cached
+    # (cf-cache-status: DYNAMIC), so every visitor reached this server.
+    url = request.build_absolute_uri(f'/api/public/site-image/{key}.webp') + f'?v={ts}'
     SiteImage.objects.update_or_create(key=key, defaults={'image_url': url, 'mode': 'manual'})
     cache.delete('public_site_images')
     return Response({'image_url': url})

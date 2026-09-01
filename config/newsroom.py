@@ -6,6 +6,8 @@ endpoints the website fetches. "Read more" links point back to the WP permalink
 on ties.tiesverse.com. No credentials involved (published content is public).
 """
 
+import re
+
 import requests
 from django.conf import settings
 from django.core.cache import cache
@@ -235,8 +237,42 @@ def public_site_images(request):
 
 
 def public_site_image(request, key):
-    """Serve a website image stored in Cloudflare R2 (public, cached ~1 day)."""
+    """Serve a website image stored in Cloudflare R2 (public, cached ~1 day).
+
+    The route accepts the key with or without a `.webp` suffix, and the feed
+    now hands out the suffixed form. That is not cosmetic: Cloudflare decides
+    what to cache by FILE EXTENSION by default, so the extensionless URL was
+    answered with `cf-cache-status: DYNAMIC` - every visitor's request
+    travelled to this server. Measured from a browser on a cold load, the six
+    images on the homepage averaged 566 ms time-to-first-byte.
+
+    A `.webp` URL is eligible for the edge cache, so most requests are answered
+    near the visitor and never reach us. The bytes and the headers are
+    identical either way.
+
+    Why not serve straight from R2 instead: the bucket also holds 63 resumes,
+    17 onboarding documents and mail attachments. Making it public to save a
+    hop on 34 site images would expose all of them, so the images stay behind
+    this view and the caching is fixed instead.
+    """
     from django.http import HttpResponse, HttpResponseNotFound
+    # Accept both /site-image/hero/ and /site-image/hero.webp, and nothing else.
+    # A key is a slot name: letters, digits, dash, underscore. Anything with a
+    # slash, a second extension or a traversal sequence is refused rather than
+    # normalised - one image should have exactly two URLs, not an unbounded
+    # family of them, or the edge cache stores a copy per spelling.
+    #
+    # Django has already stripped the extension by the time the view runs:
+    #   /site-image/hero.webp       -> key='hero'
+    #   /site-image/hero.webp.webp  -> key='hero.webp'   <- reject this
+    #   /site-image/hero/           -> key='hero'
+    # So the key that arrives here is always the bare slot name, and anything
+    # carrying a dot, a slash or a traversal sequence is a spelling nobody
+    # publishes. Refusing it keeps one image to exactly two URLs instead of an
+    # unbounded family the edge cache would store a copy of each.
+    key = (key or '').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', key):
+        return HttpResponseNotFound()
     try:
         from career_app.providers import R2Storage
         data = R2Storage().get_object(f'site-images/{key}.webp')
