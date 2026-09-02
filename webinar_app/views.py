@@ -2868,7 +2868,7 @@ def webinar_broadcast(request):
         try:
             cert_name_var, cert_id_var, cert_all_vars = _cert_template_vars(cert_template_id)
         except Exception:  # noqa: BLE001
-            return Response({'error': 'Could not read the certificate template — check it still exists.'}, status=502)
+            return Response({'error': 'Could not read the certificate template — check it still exists.'}, status=422)
 
     if not template_key:
         return Response({'error': 'template_key is required.'}, status=400)
@@ -2981,7 +2981,12 @@ def webinar_broadcast(request):
         if cert_err:
             # Better to fail the preview than to show a working email that will
             # arrive empty for every real recipient.
-            return Response({'error': cert_err}, status=502)
+            #
+            # 502 was the wrong status for OUR refusal: nginx and the browser
+            # read it as "the app is down", and the screen printed the upstream
+            # HTML error page instead of this message. 422 says the request
+            # could not be fulfilled and lets the message through.
+            return Response({'error': cert_err}, status=422)
         att = (cert_att or []) + doc_attachments
         ok, subject = _send_one(test_email, 'Preview', attachments=(att or None))
         return Response({'test': True, 'sent': bool(ok), 'stubbed': not ok, 'to': test_email, 'subject': subject})
@@ -3325,19 +3330,73 @@ def _cert_template_vars(template_id):
 
 
 def _generate_certificate_pdf(template_id, data):
-    """Generate one certificate PDF from a {variable: value} dict. Returns bytes."""
+    """Generate one certificate PDF from a {variable: value} dict. Returns bytes.
+
+    The body MUST be wrapped as {"data": {...}}. Posting the variables bare —
+    which this did — makes the API answer 422 "Field required: body.data" for
+    every single call, so certificate sends from the webinar screen could never
+    have worked. accounts_app.campaign_jobs.generator_generate had the shape
+    right all along; this is the same contract.
+
+    urllib raises HTTPError with the explanation in the response BODY, which
+    nothing read: the log only ever said "422 Unprocessable Entity" and never
+    which field was wrong. The body is now folded into the message, so the next
+    failure of this kind names itself.
+    """
     import json
+    import urllib.error
     import urllib.request
     from django.conf import settings as _s
     base = _s.CERTIFICATE_GENERATOR_API_URL.rstrip('/')
     req = urllib.request.Request(
         f"{base}/api/templates/{template_id}/generate",
-        data=json.dumps(data or {}).encode(),
+        data=json.dumps({'data': data or {}}).encode(),
         headers={'Content-Type': 'application/json', 'Accept': 'application/pdf'},
         method='POST',
     )
-    with urllib.request.urlopen(req, timeout=90) as r:
-        return r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            pdf = r.read()
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f'{exc.code} {_cert_api_detail(exc)}') from None
+    # Same 500 KB ceiling every other certificate path honours: Gmail and
+    # Outlook bounce large attachments, and this template renders at ~2.8 MB.
+    try:
+        from accounts_app.campaign_jobs import compress_pdf
+        pdf = compress_pdf(pdf, target_kb=500) or pdf
+    except Exception:  # noqa: BLE001 — never fail a send over compression
+        pass
+    return pdf
+
+
+def _cert_api_detail(exc):
+    """Readable text out of the generator's error body.
+
+    FastAPI answers either {"detail": "msg"}, {"detail": ["a", "b"]} or the
+    validation form {"detail": [{"msg": ..., "loc": [...]}, ...]}.
+    """
+    import json
+    try:
+        raw = exc.read().decode('utf-8', 'replace')
+    except Exception:  # noqa: BLE001
+        return exc.reason or ''
+    try:
+        detail = (json.loads(raw) or {}).get('detail')
+    except Exception:  # noqa: BLE001
+        return raw[:300]
+    if isinstance(detail, str):
+        return detail
+    if isinstance(detail, list):
+        parts = []
+        for d in detail:
+            if isinstance(d, dict):
+                loc = '.'.join(str(x) for x in (d.get('loc') or [])[1:])
+                msg = d.get('msg') or ''
+                parts.append(f'{loc}: {msg}' if loc else msg)
+            else:
+                parts.append(str(d))
+        return '; '.join(p for p in parts if p)
+    return raw[:300]
 
 
 def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var=None, template_vars=None):
@@ -3366,10 +3425,31 @@ def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var
     # No-conflict guarantee: make sure EVERY declared template variable is present
     # so the generator never prints a missing token as its humanized name. Anything
     # not otherwise set falls back to the variable's default_value (or blank).
+    #
+    # Except that the API REJECTS a required variable sent empty ("date is
+    # required"), so a template with required fields the admin left unmapped
+    # failed every time. Required ones get a sensible value instead of "":
+    # today's date for a date field, the verification id for an id/qr field,
+    # the recipient's name for a name field, and a ZERO-WIDTH space otherwise.
+    # It must be zero-width, not a plain space: the API strips whitespace
+    # before checking, so ' ' still failed with "position is required". This
+    # satisfies the check and prints as nothing on the certificate.
     for v in (template_vars or []):
         vn = str(v.get('name') or '').strip()
-        if vn and vn not in out:
-            out[vn] = str(v.get('default_value') or '')
+        if not vn or vn in out:
+            continue
+        val = str(v.get('default_value') or '')
+        if not val and v.get('required'):
+            low = vn.lower()
+            if 'date' in low:
+                val = _utcnow().astimezone().strftime('%d %B %Y')
+            elif 'name' in low:
+                val = lookup['name']
+            elif 'id' in low or 'qr' in low:
+                val = cert_id or '​'
+            else:
+                val = '​'
+        out[vn] = val
     return out
 
 
