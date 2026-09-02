@@ -522,6 +522,13 @@ def _make_cert_id(cert_vars, name):
 # IDs handed out this process but perhaps not yet written to the verify table —
 # prevents two certs in the same bulk run from colliding before either is recorded.
 _ISSUED_THIS_RUN = set()
+# Certificates are generated CONCURRENTLY (ThreadPoolExecutor below), so the
+# check-then-claim in _make_unique_cert_id has to be atomic. Without this lock
+# two threads both saw an id as free and both took it: a 30-person run issued
+# 16 distinct numbers for 30 people, and two recipients shared a certificate id
+# — which is the key the public verify page looks up, so each would see the
+# other's record.
+_ISSUED_LOCK = threading.Lock()
 
 
 def _cert_id_exists(cert_id):
@@ -556,20 +563,26 @@ def _cert_id_exists(cert_id):
 
 def _make_unique_cert_id(cert_vars, name, attempts=25):
     """Like _make_cert_id but regenerates until the ID is unused (or the pattern has
-    no random part, in which case the single value is returned as-is)."""
+    no random part, in which case the single value is returned as-is).
+
+    The check and the claim happen under one lock: recipients are processed on a
+    thread pool, and testing "is this id free?" separately from "mine now" let
+    two threads take the same number.
+    """
     cid = _make_cert_id(cert_vars, name)
     if not cid:
         return ''
-    for _ in range(attempts):
-        if not _cert_id_exists(cid):
-            _ISSUED_THIS_RUN.add(str(cid).upper())
-            return cid
-        nxt = _make_cert_id(cert_vars, name)
-        if nxt == cid:   # pattern is fixed (no # placeholders) — can't vary, accept it
-            break
-        cid = nxt
-    _ISSUED_THIS_RUN.add(str(cid).upper())
-    return cid
+    with _ISSUED_LOCK:
+        for _ in range(attempts):
+            if not _cert_id_exists(cid):
+                _ISSUED_THIS_RUN.add(str(cid).upper())
+                return cid
+            nxt = _make_cert_id(cert_vars, name)
+            if nxt == cid:   # pattern is fixed (no # placeholders) — can't vary, accept it
+                break
+            cid = nxt
+        _ISSUED_THIS_RUN.add(str(cid).upper())
+        return cid
 
 
 CAMPAIGN_DOC_TYPES = {

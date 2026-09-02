@@ -3079,6 +3079,17 @@ def webinar_broadcast(request):
             for item in send_list if item.get('email')
         ]
 
+        # A certificate field the sender typed a fixed value into has no column
+        # to come from. The worker only reads columns off the recipient row, so
+        # the constant is written onto every row under a private name that the
+        # mapping points at.
+        _cert_cfg = (_worker_cert_config(cert_template_id, cert_fields, cert_all_vars,
+                                         cert_id_var, event_title)
+                     if include_certificate else None)
+        for _col, _val in ((_cert_cfg or {}).get('constants') or {}).items():
+            for _r in job_recipients:
+                _r[_col] = _val
+
         # Anyone who already had THIS email FOR THIS EVENT is dropped before
         # queueing, so a re-run after an interruption sends only the rest.
         #
@@ -3141,7 +3152,19 @@ def webinar_broadcast(request):
             'actor': actor,
             'tpl_key': template_key,
             'tpl_name': tpl.name,
-            'certificate': None,
+            # Certificates for a QUEUED send. This was None, so every send over
+            # QUEUE_ABOVE recipients — the normal case for a webinar — mailed
+            # the covering note with NO certificate attached, no id minted and
+            # nothing written to the verify store, while the campaign still
+            # reported success with had_attachment set. Only sends of 25 or
+            # fewer, which run inline, ever produced a certificate.
+            #
+            # The worker's own certificate support is complete (unique ids, the
+            # verification QR at the {{qr}} anchor, a verify row per recipient);
+            # it only ever lacked the config. Its mapping is {variable: column}
+            # against the recipient row, so the screen's {source, value} shape
+            # is translated here.
+            'certificate': _cert_cfg,
             'event_key': event_key,
             'event_type': event_type,
         })
@@ -3429,6 +3452,56 @@ def _cert_api_detail(exc):
                 parts.append(str(d))
         return '; '.join(p for p in parts if p)
     return raw[:300]
+
+
+def _worker_cert_config(template_id, fields, template_vars, id_var, event_title):
+    """Translate this screen's certificate settings into the background
+    worker's job config.
+
+    The two sides describe a mapping differently. This screen sends
+    {variable: {source, value}} where source is a registrant column, 'id',
+    'custom' or 'blank'. The worker's build_cert_data wants
+    {variable: column} and reads the column off the recipient row. So a
+    'custom' value has nowhere to live in the mapping — it is folded into
+    every recipient row instead, under a private column name.
+
+    Returns the config dict, or None when there is nothing to attach.
+    """
+    if not template_id:
+        return None
+    mapping = {}
+    constants = {}
+    declared = [str(v.get('name') or '') for v in (template_vars or [])]
+    for var in declared:
+        spec = (fields or {}).get(var) or {}
+        src = spec.get('source')
+        if src == 'id' or (not fields and var == id_var):
+            # The worker mints the id itself into the generator-enabled
+            # variable; leaving this unmapped is what lets it do that.
+            continue
+        if src == 'custom':
+            val = str(spec.get('value') or '')
+            if val:
+                col = f'_const_{var}'
+                constants[col] = val
+                mapping[var] = col
+            continue
+        if src in ('blank', None, ''):
+            if not fields and var.lower().startswith('name'):
+                mapping[var] = 'name'
+            continue
+        mapping[var] = src
+    return {
+        'template_id': template_id,
+        'mapping': mapping,
+        'constants': constants,
+        # A real certificate: unique id, verification QR, and a verify record
+        # per recipient — the same guarantees the inline path gives.
+        'verify_qr': True,
+        'doc_type': 'webinar_participation',
+        'filename_pattern': 'certificate-{name}.pdf',
+        'event_title': event_title,
+    }
 
 
 def _crop_to_artwork(pdf_bytes, margin=0.0):
