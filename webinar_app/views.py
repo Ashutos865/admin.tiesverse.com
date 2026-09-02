@@ -3514,7 +3514,15 @@ def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var
     # satisfies the check and prints as nothing on the certificate.
     for v in (template_vars or []):
         vn = str(v.get('name') or '').strip()
-        if not vn or vn in out:
+        # Note the `not out.get(vn)` rather than `vn not in out`: a variable the
+        # admin mapped explicitly to an EMPTY value (source 'custom' with no
+        # text, which is what the send screen sends for a {{qr}} anchor) is
+        # already a key here, with ''. Skipping it on presence alone sent the
+        # empty string to the API, which refused the whole certificate with
+        # "422 qr is required" — the send screen's own mapping defeated the
+        # fallback below. An empty value needs filling exactly like a missing
+        # one.
+        if not vn or out.get(vn):
             continue
         val = str(v.get('default_value') or '')
         if not val and v.get('required'):
