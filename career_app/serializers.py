@@ -407,14 +407,36 @@ class PublicFormSerializer(serializers.ModelSerializer):
     """Slim, safe representation exposed to anyone filling a form.
     Never leaks token/responses/creator or the accepting/close internals."""
     anonymous = serializers.SerializerMethodField()
+    settings = serializers.SerializerMethodField()
 
     class Meta:
         model = Form
-        fields = ['id', 'title', 'description', 'schema', 'theme', 'visibility', 'anonymous']
+        fields = ['id', 'title', 'description', 'schema', 'theme', 'visibility',
+                  'anonymous', 'settings']
+
+    # Presentation only. Everything else in settings stays server-side:
+    # `accepting` and `close_date` decide whether the form is served at all
+    # (checked in the view), `require_login` and `one_response` are enforced on
+    # submit, and none of them is the browser's business.
+    PUBLIC_SETTING_KEYS = (
+        'multi_page', 'pages',
+        'thank_you', 'thank_you_title', 'thank_you_emoji',
+        'thank_you_button_text', 'thank_you_button_url',
+        'show_footer', 'collect_email', 'anonymous',
+    )
+
+    def get_settings(self, obj):
+        """The keys the renderer needs to draw the form, and only those.
+
+        Without this a multi-page form silently collapsed into one long page:
+        the field `page` indexes arrived but `multi_page` did not, so
+        pageCount() returned 1.
+        """
+        src = obj.settings or {}
+        return {k: src[k] for k in self.PUBLIC_SETTING_KEYS if k in src}
 
     def get_anonymous(self, obj):
-        # Expose ONLY this one flag (not the full settings) so the public form
-        # knows whether to skip asking for the person's name & email.
+        # Kept as its own field for the callers that already read it.
         return bool((obj.settings or {}).get('anonymous'))
 
 
