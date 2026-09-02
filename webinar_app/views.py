@@ -2864,9 +2864,10 @@ def webinar_broadcast(request):
     cert_fields = data.get('certificate_fields') or {}    # {var: {source, value}} explicit mapping
     cert_name_var = cert_id_var = None
     cert_all_vars = []
+    cert_elements = []
     if include_certificate:
         try:
-            cert_name_var, cert_id_var, cert_all_vars = _cert_template_vars(cert_template_id)
+            cert_name_var, cert_id_var, cert_all_vars, cert_elements = _cert_template_vars(cert_template_id)
         except Exception:  # noqa: BLE001
             return Response({'error': 'Could not read the certificate template — check it still exists.'}, status=422)
 
@@ -2972,12 +2973,26 @@ def webinar_broadcast(request):
             # anyone checking it on tiesverse.com/verify was told — wrongly —
             # that the certificate was not valid. HR certificates have done
             # both since campaign_jobs; these now do the same.
+            # The artwork does not fill its page: the studio lays a landscape
+            # certificate on an A4 portrait sheet, leaving a wide white margin
+            # above and below. Trim the page to the artwork before anything is
+            # drawn on it, so the certificate IS the page — and so the QR's
+            # bottom-right lands on the certificate rather than out on the
+            # blank paper below it.
+            # Stamp BEFORE cropping. Cropping only narrows the mediabox; the
+            # page keeps its original coordinate space, so the {{qr}} anchor's
+            # stored position stays valid and needs no rebasing. Doing it in
+            # this order also means the stamper measures the full page, which
+            # is the space those coordinates were authored in.
             if cert_id:
-                pdf = _stamp_verify_qr(pdf, cert_id, cert_all_vars) or pdf
+                pdf = _stamp_verify_qr(pdf, cert_id, cert_elements) or pdf
                 _record_webinar_certificate(
                     cert_id, name, row,
                     event_title=event_title, event_key=event_key,
                     template_id=cert_template_id, template_name=event_title)
+            # Now trim the page to the artwork, so the certificate IS the page
+            # instead of a landscape design adrift on an A4 portrait sheet.
+            pdf = _crop_to_artwork(pdf) or pdf
             fname = f"certificate-{(name or 'participant').replace(' ', '_')[:40]}.pdf"
             return [(fname, pdf, 'pdf')], cert_id, ''
         except Exception as exc:  # noqa: BLE001
@@ -3338,7 +3353,12 @@ def _cert_template_vars(template_id):
     names = [str(v.get('name', '')) for v in variables]
     name_var = next((n for n in names if 'name' in n.lower()), 'name')
     id_var = next((n for n in names if 'id' in n.lower() and 'email' not in n.lower()), None)
-    return name_var, id_var, variables
+    # The placed elements come back too. They are what carries the {{qr}}
+    # anchor's position — add_verify_qr matches on an element's `content`, and
+    # the variables list has no content, so passing variables there silently
+    # lost the anchor and dropped the QR in the page's corner.
+    elements = data.get('text_elements') or []
+    return name_var, id_var, variables, elements
 
 
 def _generate_certificate_pdf(template_id, data):
@@ -3409,6 +3429,78 @@ def _cert_api_detail(exc):
                 parts.append(str(d))
         return '; '.join(p for p in parts if p)
     return raw[:300]
+
+
+def _crop_to_artwork(pdf_bytes, margin=0.0):
+    """Trim page 1 down to the certificate artwork itself.
+
+    The certificate studio places a landscape design on an A4 portrait page,
+    so the delivered PDF was mostly white space with the certificate floating
+    in the middle. Cropping to the drawn image makes the page the certificate:
+    it prints and previews at the right proportions, and anything positioned
+    relative to the page (the QR's fallback corner) stays on the design.
+
+    Only crops when there is a single dominant image to crop TO, and never
+    when that image already fills the page. Returns the original bytes on any
+    doubt — a certificate with a wide margin is still a valid certificate.
+    """
+    try:
+        from io import BytesIO
+        from pypdf import PdfReader, PdfWriter
+
+        reader = PdfReader(BytesIO(pdf_bytes))
+        page = reader.pages[0]
+        pw, ph = float(page.mediabox.width), float(page.mediabox.height)
+
+        # Find the artwork's drawn rectangle. pypdf does not expose placement,
+        # so read it from the content stream's image transform (cm ... Do).
+        box = _artwork_box(pdf_bytes)
+        if not box:
+            return pdf_bytes
+        x0, y0, x1, y1 = box
+        if (x1 - x0) < pw * 0.5 or (y1 - y0) < ph * 0.2:
+            return pdf_bytes                      # not the main artwork
+        if (y1 - y0) > ph * 0.97 and (x1 - x0) > pw * 0.97:
+            return pdf_bytes                      # already full-bleed
+
+        writer = PdfWriter()
+        writer.add_page(page)
+        p0 = writer.pages[0]
+        left = max(0.0, x0 - margin)
+        bottom = max(0.0, y0 - margin)
+        right = min(pw, x1 + margin)
+        top = min(ph, y1 + margin)
+        for b in (p0.mediabox, p0.cropbox, p0.trimbox):
+            b.lower_left = (left, bottom)
+            b.upper_right = (right, top)
+        out = BytesIO()
+        writer.write(out)
+        return out.getvalue()
+    except Exception as exc:  # noqa: BLE001 — never fail a send over a crop
+        logger.warning('crop to artwork failed: %s', exc)
+        return pdf_bytes
+
+
+def _artwork_box(pdf_bytes):
+    """(x0, y0, x1, y1) of the largest image drawn on page 1, in PDF points
+    measured from the bottom-left. None when it cannot be determined."""
+    try:
+        from io import BytesIO
+        import fitz  # PyMuPDF
+        doc = fitz.open(stream=BytesIO(pdf_bytes).getvalue(), filetype='pdf')
+        page = doc[0]
+        ph = float(page.rect.height)
+        best = None
+        for img in page.get_images(full=True):
+            for r in page.get_image_rects(img[0]):
+                area = r.width * r.height
+                if best is None or area > best[0]:
+                    # fitz measures y from the TOP; PDF boxes from the bottom.
+                    best = (area, (float(r.x0), ph - float(r.y1),
+                                   float(r.x1), ph - float(r.y0)))
+        return best[1] if best else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _stamp_verify_qr(pdf_bytes, cert_id, template_vars=None):
