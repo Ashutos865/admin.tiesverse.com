@@ -1,6 +1,8 @@
 from django.urls import path, include
 
-from .views import (panel_portal_access, panel_portal_access_detail,
+from .views import (
+    form_response_stage, form_response_interview,
+    panel_portal_access, panel_portal_access_detail,
                     panel_form_shares)
 from rest_framework.routers import DefaultRouter
 from .views import PositionViewSet, EnrollmentViewSet, OfferLetterViewSet, HRDepartmentViewSet, PolicyViewSet, PersonalNoteViewSet
@@ -67,6 +69,10 @@ urlpatterns = [
     path('forms/<int:pk>/portal-shares/', panel_form_shares, name='form-portal-shares'),
     # Public form fill (no login) — MUST precede the router so `forms/public/…`
     # is not swallowed by the `forms/<pk>/` detail route.
+    path('form-responses/<int:pk>/stage/', form_response_stage,
+         name='form-response-stage'),
+    path('form-responses/<int:pk>/interview/', form_response_interview,
+         name='form-response-interview'),
     path('forms/public/<str:token>/', public_form_view, name='public-form'),
     path('forms/public/<str:token>/submit/', public_form_submit, name='public-form-submit'),
     path('forms/public/<str:token>/edit/<str:edit_token>/', public_form_response_edit, name='public-form-edit'),

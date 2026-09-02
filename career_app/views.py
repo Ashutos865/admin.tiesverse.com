@@ -4314,6 +4314,149 @@ class FormViewSet(viewsets.ModelViewSet):
         return response
 
 
+def _parse_dt(value):
+    """'YYYY-MM-DDTHH:MM' as an aware datetime, or None. Never raises."""
+    from datetime import datetime
+    try:
+        dt = datetime.fromisoformat(str(value))
+        return timezone.make_aware(dt) if timezone.is_naive(dt) else dt
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _split_dt(value):
+    """('4 September 2026', '3:30 PM') for the email templates."""
+    from datetime import datetime
+    try:
+        d = datetime.fromisoformat(str(value))
+        return f'{d.day} {d.strftime("%B %Y")}', d.strftime('%I:%M %p').lstrip('0')
+    except Exception:  # noqa: BLE001
+        return str(value), ''
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def form_response_stage(request, pk):
+    """Move a response through the hiring stages, or leave a note.
+
+    Separate from scheduling so a reviewer can shortlist or reject without
+    booking anything, which is most of what reviewing actually is.
+    """
+    denied = _perm_denied(request, 'add_onboardingsubmission')
+    if denied:
+        return denied
+    resp = FormResponse.objects.filter(pk=pk).select_related('form').first()
+    if resp is None:
+        return Response({'error': 'No such response.'}, status=404)
+
+    stage = str(request.data.get('stage') or '').strip()
+    valid = {c[0] for c in FormResponse.STAGE_CHOICES}
+    fields = []
+    if stage:
+        if stage not in valid:
+            return Response({'error': f'Unknown stage. Use one of: {", ".join(sorted(valid))}.'},
+                            status=400)
+        resp.stage = stage
+        resp.stage_changed_at = timezone.now()
+        fields += ['stage', 'stage_changed_at']
+    if 'reviewer_note' in request.data:
+        resp.reviewer_note = str(request.data.get('reviewer_note') or '')[:5000]
+        fields.append('reviewer_note')
+    if not fields:
+        return Response({'error': 'Nothing to change.'}, status=400)
+    resp.save(update_fields=fields)
+    return Response({'ok': True, 'stage': resp.stage})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def form_response_interview(request, pk):
+    """Book an interview for a form response: calendar event, Meet link, email.
+
+    Deliberately the SAME path the candidate pipeline already uses — one way
+    interviews get booked in this system, not two that drift apart. Works with
+    Google unconfigured too: the time is saved and the invite is skipped,
+    rather than the whole action failing.
+    """
+    from config import google_calendar
+
+    denied = _perm_denied(request, 'add_onboardingsubmission')
+    if denied:
+        return denied
+    resp = FormResponse.objects.filter(pk=pk).select_related('form').first()
+    if resp is None:
+        return Response({'error': 'No such response.'}, status=404)
+
+    when = str(request.data.get('interview_at') or '').strip()   # YYYY-MM-DDTHH:MM
+    if not when:
+        return Response({'error': 'Pick an interview date and time.'}, status=400)
+    duration = max(5, min(int(request.data.get('duration_min') or 30), 240))
+    interviewer = str(request.data.get('interviewer') or '').strip()[:255]
+    emails = [e.strip() for e in str(request.data.get('interviewer_email') or '').split(',')
+              if e.strip()]
+
+    # The applicant's own email answer is the contact address — the same
+    # resolution the confirmation receipt uses, so both always agree.
+    to_email = (resp.submitter_email or '').strip()
+    name = (resp.submitter_name or '').strip() or to_email or 'Candidate'
+    if not to_email:
+        return Response({'error': 'This response has no email address to invite.'}, status=400)
+
+    link, event_id, note = '', '', ''
+    if google_calendar.is_configured():
+        try:
+            res = google_calendar.create_interview_event(
+                summary=f'Tiesverse Interview — {name} ({resp.form.title[:60]})',
+                description=f'Interview for {resp.form.title}.\nCandidate: {name} <{to_email}>',
+                start_iso=when,
+                duration_min=duration,
+                attendees=[to_email, *emails],
+                # Google stays quiet; the candidate hears from Tiesverse instead,
+                # so a raw Meet invite never lands unannounced.
+                send_updates='none',
+            )
+            link, event_id = res['meet_link'], res['event_id']
+        except Exception as exc:  # noqa: BLE001
+            return Response({'error': f'Could not create the calendar event: {exc}'}, status=502)
+    else:
+        note = ('Google Calendar is not configured, so no Meet link or invite was created '
+                '— the time was saved.')
+
+    resp.interview_at = _parse_dt(when)
+    resp.interview_duration_min = duration
+    resp.interview_link = link
+    resp.interview_event_id = event_id
+    resp.interviewer_name = interviewer
+    resp.interviewer_email = ','.join(emails)[:500]
+    resp.stage = FormResponse.STAGE_INTERVIEW
+    resp.stage_changed_at = timezone.now()
+    resp.save(update_fields=[
+        'interview_at', 'interview_duration_min', 'interview_link', 'interview_event_id',
+        'interviewer_name', 'interviewer_email', 'stage', 'stage_changed_at'])
+
+    # Tell the candidate, using the templates the rest of the system uses.
+    mailed = False
+    if str(request.data.get('notify', 'true')).lower() not in ('false', '0', 'no'):
+        try:
+            from config.email_templates import send_template_email
+            date_txt, time_txt = _split_dt(when)
+            mailed = bool(send_template_email('interview_shortlisted', to_email, {
+                'name': name,
+                'role': resp.form.title,
+                'department': '',
+                'interview_date': date_txt,
+                'interview_time': time_txt,
+                'duration': f'{duration} minutes',
+                'meet_link': link,
+                'interviewer': interviewer or 'the Tiesverse team',
+            }, force=True))
+        except Exception:  # noqa: BLE001 — a mail failure must not undo a booking
+            mailed = False
+
+    return Response({'ok': True, 'meet_link': link, 'event_id': event_id,
+                     'interview_at': when, 'emailed': mailed, 'note': note})
+
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def public_form_view(request, token):

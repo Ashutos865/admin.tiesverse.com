@@ -1374,6 +1374,32 @@ class FormResponse(models.Model):
     utm_content = models.CharField(max_length=120, blank=True, default='')
     referrer = models.CharField(max_length=300, blank=True, default='')
 
+    # --- shortlisting & interviews -------------------------------------
+    # A response is not only data to read: for a hiring form it is a person to
+    # decide about. These live on the response rather than in a separate table
+    # so a reviewer sees the decision and the answers in one place, and so
+    # deleting a response cannot orphan its interview.
+    STAGE_NEW = 'new'
+    STAGE_SHORTLISTED = 'shortlisted'
+    STAGE_INTERVIEW = 'interview'
+    STAGE_SELECTED = 'selected'
+    STAGE_REJECTED = 'rejected'
+    STAGE_CHOICES = [
+        (STAGE_NEW, 'New'), (STAGE_SHORTLISTED, 'Shortlisted'),
+        (STAGE_INTERVIEW, 'Interview scheduled'), (STAGE_SELECTED, 'Selected'),
+        (STAGE_REJECTED, 'Not selected'),
+    ]
+    stage = models.CharField(max_length=16, choices=STAGE_CHOICES, default=STAGE_NEW,
+                             db_index=True)
+    interview_at = models.DateTimeField(null=True, blank=True)
+    interview_duration_min = models.PositiveSmallIntegerField(default=30)
+    interview_link = models.CharField(max_length=500, blank=True, default='')
+    interview_event_id = models.CharField(max_length=255, blank=True, default='')
+    interviewer_name = models.CharField(max_length=255, blank=True, default='')
+    interviewer_email = models.CharField(max_length=500, blank=True, default='')
+    reviewer_note = models.TextField(blank=True, default='')
+    stage_changed_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = 'form_responses'
         ordering = ['-submitted_at']
