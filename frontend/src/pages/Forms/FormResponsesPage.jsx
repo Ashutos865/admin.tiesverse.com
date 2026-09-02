@@ -4,7 +4,9 @@ import { ArrowLeft, Download, Eye, Inbox, X } from 'lucide-react';
 import { getFormResponses, exportFormResponsesCsv } from '../../apiClient';
 import { isStatic } from './formConfig';
 import { useMe } from '../../context/MeContext';
+import { PUBLIC_FORMS_ORIGIN } from './formConfig';
 import FormSummary from './FormSummary';
+import ApplicantPanel from './ApplicantPanel';
 import FormShare from './FormShare';
 import FormSheetPanel from './FormSheetPanel';
 
@@ -45,7 +47,7 @@ export default function FormResponsesPage() {
   };
 
   return (
-    <div style={S.wrap}>
+    <div style={tab === 'individual' ? S.wrapWide : S.wrap}>
       <div style={S.head}>
         <button style={S.iconBtn} onClick={() => navigate('/hr/forms')}><ArrowLeft size={18} /></button>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -61,7 +63,10 @@ export default function FormResponsesPage() {
 
       {form.visibility === 'public' && form.token && (
         <div style={{ marginBottom: 14 }}>
-          <FormShare publicUrl={`${window.location.origin}/f/${form.token}`} formTitle={form.title} />
+          {/* Always forms.tiesverse.com, never window.location.origin: shared from
+              the admin panel this produced an admin.tiesverse.com link, which
+              is not where applicants should ever be sent. */}
+          <FormShare publicUrl={`${PUBLIC_FORMS_ORIGIN}/f/${form.token}`} formTitle={form.title} />
         </div>
       )}
 
@@ -102,7 +107,9 @@ export default function FormResponsesPage() {
             </thead>
             <tbody>
               {responses.map(r => (
-                <tr key={r.id} style={S.tr}>
+                <tr key={r.id} style={{ ...S.tr, cursor: 'pointer' }}
+                    onClick={() => setViewing(r)}
+                    title="Open this application">
                   <td style={S.td}>{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : ''}</td>
                   <td style={S.td}>{r.submitter_name || <span style={{ color: '#9ca3af' }}>—</span>}</td>
                   <td style={S.td}>
@@ -115,7 +122,8 @@ export default function FormResponsesPage() {
                   </td>
                   {fields.map(f => <td key={f.id} style={S.td}>{cell(r, f) || <span style={{ color: '#cbd0d8' }}>—</span>}</td>)}
                   <td style={S.td}>
-                    <button style={S.viewBtn} onClick={() => setViewing(r)}><Eye size={14} /></button>
+                    <button style={S.viewBtn} title="Open"
+                      onClick={(e) => { e.stopPropagation(); setViewing(r); }}><Eye size={14} /></button>
                   </td>
                 </tr>
               ))}
@@ -135,23 +143,38 @@ export default function FormResponsesPage() {
       )}
       {viewing && (
         <div style={S.overlay} onMouseDown={() => setViewing(null)}>
-          <div style={S.modal} onMouseDown={e => e.stopPropagation()}>
-            <div style={S.modalHead}>
-              <strong style={{ fontSize: 16 }}>Response</strong>
+          <div style={S.sheet} onMouseDown={e => e.stopPropagation()}>
+            <div style={S.sheetHead}>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ fontSize: 17 }}>
+                  {viewing.submitter_name || viewing.submitter_email || 'Application'}
+                </strong>
+                <div style={S.metaLine}>
+                  {viewing.submitted_at ? new Date(viewing.submitted_at).toLocaleString() : ''}
+                  {viewing.submitter_email ? ` · ${viewing.submitter_email}` : ''}
+                </div>
+              </div>
               <button style={S.iconBtn} onClick={() => setViewing(null)}><X size={18} /></button>
             </div>
-            <div style={S.metaLine}>
-              {viewing.submitted_at ? new Date(viewing.submitted_at).toLocaleString() : ''}
-              {viewing.submitter_name ? ` · ${viewing.submitter_name}` : ''}
-              {viewing.submitter_email ? ` · ${viewing.submitter_email}` : ''}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 8 }}>
-              {fields.map(f => (
-                <div key={f.id}>
-                  <div style={S.qLabel}>{f.label || 'Untitled'}</div>
-                  <div style={S.aVal}>{cell(viewing, f) || <span style={{ color: '#9ca3af' }}>No answer</span>}</div>
-                </div>
-              ))}
+
+            <div style={S.sheetBody}>
+              {/* answers */}
+              <div style={S.answers}>
+                {fields.map(f => (
+                  <div key={f.id}>
+                    <div style={S.qLabel}>{f.label || 'Untitled'}</div>
+                    <div style={S.aVal}>{cell(viewing, f) || <span style={{ color: '#9ca3af' }}>No answer</span>}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* decide + schedule, beside the answers rather than after them:
+                  the decision is made WHILE reading, not once the reading is
+                  finished and the answers have scrolled away. */}
+              <ApplicantPanel response={viewing} onChanged={(patch) => {
+                setViewing(v => ({ ...v, ...patch }));
+                setResponses(rs => rs.map(x => x.id === viewing.id ? { ...x, ...patch } : x));
+              }} />
             </div>
           </div>
         </div>
@@ -161,7 +184,11 @@ export default function FormResponsesPage() {
 }
 
 const S = {
+  // Summary reads like a document, so it stays a column. Individual is a
+  // wide table of applications — capping it at 1100px was what forced the
+  // horizontal scrollbar and hid the answers.
   wrap: { padding: 24, maxWidth: 1100, margin: '0 auto' },
+  wrapWide: { padding: 24, maxWidth: 1600, margin: '0 auto' },
   head: { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 },
   iconBtn: { border: '1px solid var(--border,#e5e7eb)', background: 'transparent', borderRadius: 9, padding: 7, cursor: 'pointer', color: 'var(--text-main,#374151)', display: 'inline-flex', flex: 'none' },
   title: { fontSize: 22, fontWeight: 800, margin: 0, color: 'var(--text-main,#111827)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
@@ -174,7 +201,13 @@ const S = {
   tr: { borderBottom: '1px solid var(--border,#f0f1f3)' },
   td: { padding: '11px 14px', color: 'var(--text-main,#374151)', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   viewBtn: { border: '1px solid var(--border,#e5e7eb)', background: 'transparent', borderRadius: 8, padding: 6, cursor: 'pointer', color: 'var(--text-main,#374151)', display: 'inline-flex' },
-  overlay: { position: 'fixed', inset: 0, background: 'rgba(20,12,4,.4)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '8vh 16px', zIndex: 1000 },
+  overlay: { position: 'fixed', inset: 0, background: 'rgba(20,12,4,.4)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '5vh 16px', zIndex: 1000 },
+  // Wide enough for the answers and the decision panel side by side; the
+  // answers are long-form, so a 560px column made them unreadable.
+  sheet: { width: '100%', maxWidth: 1080, background: 'var(--surface,#fff)', borderRadius: 18, padding: 22, boxShadow: '0 24px 60px rgba(0,0,0,.25)', maxHeight: '90vh', display: 'flex', flexDirection: 'column' },
+  sheetHead: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, paddingBottom: 12, borderBottom: '1px solid var(--border,#f0f1f3)' },
+  sheetBody: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 300px', gap: 22, overflow: 'hidden', paddingTop: 14 },
+  answers: { display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto', paddingRight: 6 },
   modal: { width: '100%', maxWidth: 560, background: 'var(--surface,#fff)', borderRadius: 18, padding: 22, boxShadow: '0 24px 60px rgba(0,0,0,.25)', maxHeight: '84vh', overflowY: 'auto' },
   modalHead: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   metaLine: { fontSize: 12.5, color: 'var(--text-muted,#9ca3af)', paddingBottom: 10, borderBottom: '1px solid var(--border,#f0f1f3)' },

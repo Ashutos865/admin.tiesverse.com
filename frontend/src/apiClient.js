@@ -664,6 +664,10 @@ export const getPortalAccess = () => adminFetch('/api/career/form-portal-access/
 export const addPortalAccess = (email, can_create = true) => adminFetch('/api/career/form-portal-access/', 'POST', { email, can_create });
 export const updatePortalAccess = (id, data) => adminFetch(`/api/career/form-portal-access/${id}/`, 'PATCH', data);
 export const removePortalAccess = (id) => adminFetch(`/api/career/form-portal-access/${id}/`, 'DELETE');
+export const setFormResponseStage = (id, data) =>
+    adminFetch(`/api/career/form-responses/${id}/stage/`, 'POST', data);
+export const scheduleFormResponseInterview = (id, data) =>
+    adminFetch(`/api/career/form-responses/${id}/interview/`, 'POST', data);
 export const getFormPortalShares = (id) => adminFetch(`/api/career/forms/${id}/portal-shares/`);
 export const addFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'POST', { email });
 export const removeFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'DELETE', { email });

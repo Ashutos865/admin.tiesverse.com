@@ -447,6 +447,11 @@ class FormResponseSerializer(serializers.ModelSerializer):
             'id', 'form', 'answers', 'submitter_name', 'submitter_email',
             'submitted_by_user', 'submitted_at', 'edited_at', 'edit_count',
             'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'referrer',
+            # Hiring state. Without these the reviewer panel could book an
+            # interview and then show no sign of it on the next read.
+            'stage', 'stage_changed_at', 'reviewer_note',
+            'interview_at', 'interview_duration_min', 'interview_link',
+            'interviewer_name', 'interviewer_email',
         ]
         read_only_fields = ['id', 'submitted_at', 'edited_at', 'edit_count']
 
