@@ -3749,6 +3749,43 @@ def _form_edit_url(form, resp):
     return f'{base}/f/{form.token}/edit/{resp.edit_token}'
 
 
+def _identity_from_answers(form, answers):
+    """(name, email) pulled from the form's own questions.
+
+    A form that asks "Full name" and "Email" as real questions should not also
+    need the identity block above it — asking twice is what people notice.
+    The first email field wins for the address; for the name, a field whose
+    label mentions name, and otherwise the first short text answer.
+
+    Never raises: a response must be saved even if this cannot work anything out.
+    """
+    name = email = ''
+    try:
+        if not isinstance(answers, dict):
+            return '', ''
+        for field in (form.schema or []):
+            fid = str(field.get('id') or '')
+            val = str(answers.get(fid) or '').strip()
+            if not val:
+                continue
+            ftype = field.get('type')
+            label = str(field.get('label') or '').lower()
+            if not email and ftype == 'email':
+                email = val
+            elif not name and ftype in ('short_text', 'text') and 'name' in label:
+                name = val
+        if not name:
+            for field in (form.schema or []):
+                if field.get('type') in ('short_text', 'text'):
+                    val = str(answers.get(str(field.get('id') or '')) or '').strip()
+                    if val:
+                        name = val
+                        break
+    except Exception:  # noqa: BLE001 — never lose a response over this
+        return '', ''
+    return name, email
+
+
 def _form_is_open(form):
     """(open, message). Editing follows the form: once it stops accepting, a
     response can no longer be changed, so nobody can rewrite an answer after
@@ -3766,6 +3803,20 @@ def _form_is_open(form):
                 return False, 'This form is closed.'
         except (ValueError, TypeError):
             pass
+    # A cap on total responses. Hiring 6-8 people does not need 900
+    # applications, and a form that quietly keeps collecting after you have
+    # stopped reading is worse than one that closes itself.
+    #
+    # Counted at submit rather than tracked on the form, so it cannot drift out
+    # of step with reality if responses are deleted.
+    try:
+        limit = int(settings_json.get('max_responses') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    if limit > 0 and form.responses.count() >= limit:
+        return False, (settings_json.get('limit_message')
+                       or 'We have received the maximum number of applications. '
+                          'This form is now closed.')
     return True, ''
 
 
@@ -3929,12 +3980,25 @@ def _accept_form_response(request, form, is_public):
     if missing:
         return Response({'error': 'Please answer all required questions.', 'missing': missing}, status=400)
 
+    # Name and email are stored on the response itself even when the form asks
+    # for them as its OWN questions rather than through the identity block.
+    # Without this they would be blank on a form that collects them properly,
+    # and every downstream consumer — the responses table, the sheet export,
+    # the confirmation receipt, and anything that mails these people later —
+    # reads THESE columns, not an answer whose field id it cannot know.
+    sub_name = (request.data.get('submitter_name') or '').strip()
+    sub_email = (request.data.get('submitter_email') or '').strip()
+    if not sub_name or not sub_email:
+        guess_name, guess_email = _identity_from_answers(form, answers)
+        sub_name = sub_name or guess_name
+        sub_email = sub_email or guess_email
+
     resp = FormResponse.objects.create(
         form=form,
         answers=answers,
         submitted_by_user=user,
-        submitter_name=(request.data.get('submitter_name') or '')[:255],
-        submitter_email=(request.data.get('submitter_email') or '')[:254],
+        submitter_name=sub_name[:255],
+        submitter_email=sub_email[:254],
         # Only mint a token when the form actually allows editing. A response
         # on a form that does not cannot be reopened even if a token leaked,
         # because there is nothing to leak.

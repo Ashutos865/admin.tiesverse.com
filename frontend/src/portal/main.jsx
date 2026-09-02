@@ -98,7 +98,12 @@ function PublicFill() {
   }, [token]);
   if (loading) return <Center>Loading…</Center>;
   if (error) return <Center>{error}</Center>;
-  return <FormFill form={form} askIdentity
+  // Bare `askIdentity` is JSX shorthand for {true}, so the form's own
+  // `anonymous` flag was ignored here and the name/email block showed on every
+  // form — including ones that ask for both as their own questions, which then
+  // asked twice. The panel route (PublicFormPage) already honoured it; this
+  // second entry point did not.
+  return <FormFill form={form} askIdentity={!form.anonymous}
                    submitFn={(vals, identity) =>
                      api.submitPublicForm(token, { answers: vals, ...(identity || {}) })} />;
 }
