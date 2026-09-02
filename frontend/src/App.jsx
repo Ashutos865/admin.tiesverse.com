@@ -7,6 +7,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import ProtectedRoute from './components/layout/ProtectedRoute';
 import DarkReaderGuard from './components/DarkReaderGuard';
 import ChunkErrorBoundary from './components/ChunkErrorBoundary';
+import PublicFormRedirect from './components/PublicFormRedirect';
 // Use a resilient lazy(): if a route chunk 404s after a new deploy (stale
 // index.html referencing an old hash), it retries once then hard-reloads so the
 // user gets fresh chunks instead of a blank page. Aliased to `lazy` so the
@@ -105,8 +106,6 @@ const FormsListPage = lazy(() => import('./pages/Forms/FormsListPage.jsx'));
 const FormBuilder = lazy(() => import('./pages/Forms/FormBuilder.jsx'));
 const FormFillPage = lazy(() => import('./pages/Forms/FormFillPage.jsx'));
 const FormResponsesPage = lazy(() => import('./pages/Forms/FormResponsesPage.jsx'));
-const PublicFormPage = lazy(() => import('./pages/Forms/PublicFormPage.jsx'));
-const PublicFormEditPage = lazy(() => import('./pages/Forms/PublicFormEditPage.jsx'));
 
 // Certificate Generator
 const CertificateTemplates = lazy(() => import('./pages/Certificates/CertificateTemplates.jsx'));
@@ -150,8 +149,20 @@ function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/signup/:hash" element={<PublicSignup />} />
-            <Route path="/f/:token" element={<PublicFormPage />} />
-            <Route path="/f/:token/edit/:editToken" element={<PublicFormEditPage />} />
+            {/* The public form RENDERERS are deliberately not imported here
+                any more — the admin bundle should not be able to draw a public
+                form at all, only point at the host that does.
+
+                Public forms belong on forms.tiesverse.com. On the ADMIN host
+                these sit behind login: an applicant must never end up filling
+                a form here, and a signed-in reviewer opening the link should
+                land on the real thing rather than a copy served from the
+                wrong domain. ProtectedRoute sends anyone else to /login
+                first, and the redirect runs once they are through. */}
+            <Route path="/f/:token"
+                   element={<ProtectedRoute><PublicFormRedirect /></ProtectedRoute>} />
+            <Route path="/f/:token/edit/:editToken"
+                   element={<ProtectedRoute><PublicFormRedirect edit /></ProtectedRoute>} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/" element={<Navigate to="/tiesverse/dashboard" replace />} />
