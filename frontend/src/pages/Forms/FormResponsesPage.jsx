@@ -7,6 +7,7 @@ import { useMe } from '../../context/MeContext';
 import { PUBLIC_FORMS_ORIGIN } from './formConfig';
 import FormSummary from './FormSummary';
 import ApplicantPanel from './ApplicantPanel';
+import useIsMobile from '../../hooks/useIsMobile';
 import FormShare from './FormShare';
 import FormSheetPanel from './FormSheetPanel';
 
@@ -19,6 +20,7 @@ export default function FormResponsesPage() {
   const [responses, setResponses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [viewing, setViewing] = useState(null);
+  const isMobile = useIsMobile();
   const [tab, setTab] = useState('summary');       // 'summary' | 'individual'
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
@@ -157,7 +159,7 @@ export default function FormResponsesPage() {
               <button style={S.iconBtn} onClick={() => setViewing(null)}><X size={18} /></button>
             </div>
 
-            <div style={S.sheetBody}>
+            <div style={isMobile ? S.sheetBodyMobile : S.sheetBody}>
               {/* answers */}
               <div style={S.answers}>
                 {fields.map(f => (
@@ -207,6 +209,10 @@ const S = {
   sheet: { width: '100%', maxWidth: 1080, background: 'var(--surface,#fff)', borderRadius: 18, padding: 22, boxShadow: '0 24px 60px rgba(0,0,0,.25)', maxHeight: '90vh', display: 'flex', flexDirection: 'column' },
   sheetHead: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, paddingBottom: 12, borderBottom: '1px solid var(--border,#f0f1f3)' },
   sheetBody: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 300px', gap: 22, overflow: 'hidden', paddingTop: 14 },
+  // On a phone the decision panel goes ABOVE the answers: it is why the sheet
+  // was opened, and putting it below a long application means scrolling past
+  // everything to reach it.
+  sheetBodyMobile: { display: 'flex', flexDirection: 'column-reverse', gap: 16, overflowY: 'auto', paddingTop: 14 },
   answers: { display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto', paddingRight: 6 },
   modal: { width: '100%', maxWidth: 560, background: 'var(--surface,#fff)', borderRadius: 18, padding: 22, boxShadow: '0 24px 60px rgba(0,0,0,.25)', maxHeight: '84vh', overflowY: 'auto' },
   modalHead: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },

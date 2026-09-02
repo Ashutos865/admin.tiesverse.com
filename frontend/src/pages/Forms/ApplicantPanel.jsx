@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { CalendarClock, Check, Video, Copy } from 'lucide-react';
+import { CalendarClock, Check, Video, Copy, Pencil } from 'lucide-react';
 import { setFormResponseStage, scheduleFormResponseInterview } from '../../apiClient';
+import useIsMobile from '../../hooks/useIsMobile';
 
 /* The decision column beside an application.
  *
@@ -30,6 +31,7 @@ const defaultSlot = () => {
 };
 
 export default function ApplicantPanel({ response, onChanged }) {
+  const isMobile = useIsMobile();
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
@@ -85,7 +87,7 @@ export default function ApplicantPanel({ response, onChanged }) {
   };
 
   return (
-    <aside style={S.wrap}>
+    <aside style={isMobile ? S.wrapMobile : S.wrap}>
       <div style={S.block}>
         <div style={S.h}>Stage</div>
         <div style={S.stages}>
@@ -156,6 +158,16 @@ export default function ApplicantPanel({ response, onChanged }) {
                      onChange={(e) => setNotify(e.target.checked)} />
               Email the applicant
             </label>
+            {notify && (
+              // The wording lives in a shared template, not on this booking:
+              // editing it here would change it for one candidate and leave
+              // every future invite on the old text. This opens the real
+              // editor, where HTML mode and the token preview already live.
+              <a href="/accounts/email-templates?key=interview_shortlisted"
+                 target="_blank" rel="noreferrer" style={S.tmplLink}>
+                <Pencil size={11} /> Edit what this email says
+              </a>
+            )}
             <div style={S.actions}>
               <button type="button" style={S.ghost} onClick={() => setOpen(false)}>Cancel</button>
               <button type="button" style={S.primary} disabled={busy === 'book'} onClick={book}>
@@ -179,6 +191,10 @@ export default function ApplicantPanel({ response, onChanged }) {
 const S = {
   wrap: { display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto',
           paddingLeft: 20, borderLeft: '1px solid var(--border,#f0f1f3)' },
+  // Stacked, the left border becomes a stray vertical line; a bottom rule
+  // separates the two blocks the way the border did.
+  wrapMobile: { display: 'flex', flexDirection: 'column', gap: 14, paddingBottom: 16,
+                borderBottom: '1px solid var(--border,#f0f1f3)' },
   block: { display: 'flex', flexDirection: 'column', gap: 9 },
   h: { fontSize: 11.5, fontWeight: 700, letterSpacing: '.05em', textTransform: 'uppercase',
        color: 'var(--text-muted,#9ca3af)' },
@@ -220,6 +236,9 @@ const S = {
   copyBtn: { border: '1px solid var(--border,#e5e7eb)', borderRadius: 6, background: '#fff',
              padding: '3px 6px', cursor: 'pointer', color: 'var(--text-muted,#6b7280)',
              lineHeight: 0 },
+  tmplLink: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5,
+              fontWeight: 600, color: 'var(--text-muted,#6b7280)', textDecoration: 'none',
+              marginTop: -4 },
   err: { margin: 0, fontSize: 12.5, fontWeight: 600, color: '#b4472e' },
   ok: { margin: 0, fontSize: 12.5, fontWeight: 600, color: '#067a50' },
 };

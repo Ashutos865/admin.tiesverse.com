@@ -12,6 +12,7 @@ import {
 } from './formConfig';
 import FormRenderer from './FormRenderer';
 import { useMe } from '../../context/MeContext';
+import useIsMobile from '../../hooks/useIsMobile';
 
 const GRADIENTS = [
   'linear-gradient(135deg,#fff7ed,#ffedd5)',
@@ -31,6 +32,10 @@ export default function FormBuilder({ api } = {}) {
   const { id } = useParams();
   const navigate = useNavigate();
   const { scope } = useMe() || {};   // portal renders outside MeContext
+  // Below 860px the three columns stop fitting, so they become tabs in
+  // one column instead of a layout nobody can use.
+  const isMobile = useIsMobile();
+  const [mTab, setMTab] = useState('build');   // 'add' | 'build' | 'setup'
 
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -69,6 +74,9 @@ export default function FormBuilder({ api } = {}) {
 
   // ---- field ops --------------------------------------------------------
   const addField = (type) => {
+    // On a phone the new field appears in a pane the user is not looking at,
+    // so the tap reads as having done nothing. Show them the canvas.
+    if (isMobile) setMTab('build');
     const nf = { ...newField(type), page: multiPage ? Math.min(activePage, total - 1) : 0 };
     patch({ schema: [...form.schema, nf] });
     setActiveField(nf.id);
@@ -198,9 +206,24 @@ export default function FormBuilder({ api } = {}) {
           <FormRenderer form={form} values={{}} onChange={() => {}} preview />
         </div>
       ) : (
-        <div style={S.body}>
+        <div style={isMobile ? S.bodyMobile : S.body}>
+          {/* One column on a phone: pick which of the three panes is showing.
+              Build is the default because that is what the screen is for. */}
+          {isMobile && (
+            <div style={S.mTabs}>
+              {[['add', 'Add field'], ['build', 'Build'], ['setup', 'Setup']].map(([k, label]) => (
+                <button key={k} type="button" onClick={() => setMTab(k)}
+                        style={{ ...S.mTab, ...(mTab === k ? S.mTabOn : {}) }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Left palette */}
-          <div style={S.palette}>
+          <div style={isMobile
+            ? { ...S.palette, ...(mTab === 'add' ? S.paneOn : S.paneOff) }
+            : S.palette}>
             <div style={S.paletteLabel}>
               Add field{multiPage ? <span style={{ color: '#fe7a00' }}> → Page {activePage + 1}</span> : ''}
             </div>
@@ -215,7 +238,9 @@ export default function FormBuilder({ api } = {}) {
           </div>
 
           {/* Center canvas */}
-          <div style={S.canvas}>
+          <div style={isMobile
+            ? { ...S.canvas, ...(mTab === 'build' ? S.paneOn : S.paneOff) }
+            : S.canvas}>
             <div style={S.formHeaderCard}>
               <input style={S.canvasTitle} value={form.title} onChange={e => patch({ title: e.target.value })} placeholder="Form title" />
               <textarea style={S.canvasDesc} value={form.description} onChange={e => patch({ description: e.target.value })} placeholder="Form description (optional)" rows={2} />
@@ -261,7 +286,9 @@ export default function FormBuilder({ api } = {}) {
           </div>
 
           {/* Right inspector */}
-          <div style={S.inspector}>
+          <div style={isMobile
+            ? { ...S.inspector, ...(mTab === 'setup' ? S.paneOn : S.paneOff) }
+            : S.inspector}>
             <div style={S.tabs}>
               <button style={{ ...S.tab, ...(tab === 'design' ? S.tabOn : {}) }} onClick={() => setTab('design')}><Palette size={14} />Design</button>
               <button style={{ ...S.tab, ...(tab === 'pages' ? S.tabOn : {}) }} onClick={() => setTab('pages')}><Layers size={14} />Pages</button>
@@ -686,7 +713,17 @@ const S = {
   publishToggle: { borderRadius: 999, padding: '7px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', userSelect: 'none' },
   saveBtn: { display: 'inline-flex', alignItems: 'center', gap: 6, border: 'none', background: 'linear-gradient(180deg,#ff9a3d,#fe7a00 58%,#ef6f00)', color: '#fff', borderRadius: 9, padding: '8px 15px', fontSize: 13, fontWeight: 700, cursor: 'pointer' },
   body: { display: 'grid', gridTemplateColumns: '210px 1fr 310px', gap: 0, flex: 1, minHeight: 0, overflow: 'hidden' },
+  // Phone: one column, and the tab bar decides which pane is visible.
+  // display:none rather than unmounting, so a half-typed field is not lost
+  // when someone flicks to Setup and back.
+  bodyMobile: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' },
+  paneOn: { display: 'flex', flex: 1, minHeight: 0, borderRight: 'none', width: '100%' },
+  paneOff: { display: 'none' },
+  mTabs: { display: 'flex', gap: 6, padding: '10px 12px', borderBottom: '1px solid var(--border,#e5e7eb)', background: 'var(--surface,#fff)', flex: 'none' },
+  mTab: { flex: 1, padding: '9px 8px', borderRadius: 9, border: '1px solid var(--border,#e5e7eb)', background: 'transparent', color: 'var(--text-main,#374151)', fontSize: 13, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' },
+  mTabOn: { background: '#0d0d0d', color: '#fff', borderColor: '#0d0d0d' },
   palette: { borderRight: '1px solid var(--border,#e5e7eb)', padding: 12, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4, background: 'var(--surface,#fff)' },
+  inspector2: {},
   paletteLabel: { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: 'var(--text-muted,#9ca3af)', margin: '2px 4px 8px' },
   palItem: { display: 'flex', alignItems: 'center', gap: 9, padding: '9px 10px', border: '1px solid transparent', borderRadius: 9, background: 'transparent', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--text-main,#374151)', textAlign: 'left' },
   canvas: { overflowY: 'auto', padding: '24px 20px 80px', display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--canvas,#f6f7f9)' },
