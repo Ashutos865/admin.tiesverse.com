@@ -7,6 +7,7 @@ import { getForms, createForm, deleteForm } from '../../apiClient';
 import { blankForm, PUBLIC_FORMS_ORIGIN } from './formConfig';
 import { useMe } from '../../context/MeContext';
 import PortalAccessModal from './PortalAccessModal';
+import FormShareAccessModal from './FormShareAccessModal';
 
 export default function FormsListPage() {
   const { scope } = useMe();
@@ -19,6 +20,8 @@ export default function FormsListPage() {
   const [copiedId, setCopiedId] = useState(null);
   const [creating, setCreating] = useState(false);
   const [portalOpen, setPortalOpen] = useState(false);
+  // Which form's access list is open, if any.
+  const [accessFor, setAccessFor] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -83,6 +86,7 @@ export default function FormsListPage() {
       </div>
 
       {portalOpen && <PortalAccessModal onClose={() => setPortalOpen(false)} />}
+      {accessFor && <FormShareAccessModal form={accessFor} onClose={() => setAccessFor(null)} />}
       <input style={S.search} placeholder="Search forms…" value={query} onChange={e => setQuery(e.target.value)} />
 
       {loading ? <div style={S.muted}>Loading…</div>
@@ -138,6 +142,7 @@ export default function FormsListPage() {
                       <button className="fc-act" style={S.act} title="Copy share link" onClick={() => copyLink(f)}>
                         {copiedId === f.id ? <><Check size={14} color="#10b981" />Copied</> : <><Link2 size={14} />Share</>}
                       </button>
+                      <button className="fc-act" style={S.act} title="Give someone access to this form" onClick={() => setAccessFor(f)}><KeyRound size={14} />Access</button>
                       <button className="fc-act" style={{ ...S.actIcon, marginLeft: 'auto' }} title="Delete" onClick={() => remove(f)}><Trash2 size={14} /></button>
                     </div>
                   </div>
