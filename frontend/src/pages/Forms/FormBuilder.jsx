@@ -268,16 +268,17 @@ export default function FormBuilder({ api } = {}) {
               <button style={{ ...S.tab, ...(tab === 'settings' ? S.tabOn : {}) }} onClick={() => setTab('settings')}><Settings2 size={14} />Settings</button>
             </div>
 
-            {tab === 'design' && <DesignPanel theme={form.theme} onChange={patchTheme} />}
+            {tab === 'design' && <DesignPanel theme={form.theme} onChange={patchTheme} api={A} />}
             {tab === 'pages' && (
               <PagesPanel
+                api={A}
                 multiPage={multiPage} pages={pages} activePage={activePage}
                 onToggle={setMultiPage} onAdd={addPage} onUpdate={updatePage} onRemove={removePage}
                 onFocus={setActivePage} globalBanner={form.theme.header_image}
               />
             )}
             {tab === 'settings' && (
-              <SettingsPanel form={form} onChange={patch} onSettings={patchSettings} shareLink={shareLink} copied={copied} copyLink={copyLink} />
+              <SettingsPanel form={form} onChange={patch} onSettings={patchSettings} shareLink={shareLink} copied={copied} copyLink={copyLink} api={A} />
             )}
           </div>
         </div>
@@ -381,7 +382,8 @@ function OptionsEditor({ field, onChange }) {
 /* ------------------------------------------------------------------ */
 /* Pages panel                                                         */
 /* ------------------------------------------------------------------ */
-function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, onRemove, onFocus, globalBanner }) {
+function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, onRemove, onFocus, globalBanner, api }) {
+  const A = api || {};
   const [busy, setBusy] = useState(null);
   const uploadBanner = async (idx) => {
     const input = document.createElement('input');
@@ -464,7 +466,9 @@ function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, o
 /* ------------------------------------------------------------------ */
 /* Design (theme) panel                                                */
 /* ------------------------------------------------------------------ */
-function DesignPanel({ theme, onChange }) {
+function DesignPanel({ theme, onChange, api }) {
+  // `api` comes from FormBuilder; the portal swaps in its own uploader.
+  const A = api || {};
   const [busy, setBusy] = useState('');
   const upload = async (kind) => {
     const input = document.createElement('input');
@@ -564,10 +568,17 @@ function DesignPanel({ theme, onChange }) {
 /* ------------------------------------------------------------------ */
 /* Settings panel                                                      */
 /* ------------------------------------------------------------------ */
-function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink }) {
+function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink, api }) {
+  const A = api || {};
   const s = form.settings;
   const [senders, setSenders] = useState({ emails: [], domains: [], default: '' });
-  useEffect(() => { A.getFormSenders().then(r => setSenders({ emails: [], domains: [], default: '', ...((r && !r.error) ? r : {}) })).catch(() => {}); }, []);
+  useEffect(() => {
+    if (typeof A.getFormSenders !== 'function') return;
+    A.getFormSenders()
+      .then(r => setSenders({ emails: [], domains: [], default: '',
+                              ...((r && !r.error) ? r : {}) }))
+      .catch(() => {});
+  }, []);
   return (
     <div style={P.wrap}>
       <div style={P.group}>Who can access</div>
