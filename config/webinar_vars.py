@@ -25,6 +25,9 @@ WEBINAR_TOKENS = (
     'webinar_time',
     'webinar_datetime',      # "06 Sept 2026 · 3:00 PM IST"
     'webinar_speakers',      # "Dr. A (Role, Org) and Dr. B (Role, Org)"
+    'webinar_speaker_names', # "Dr. A and Dr. B" — names only, no role/org
+    'webinar_speaker_line',  # "with Dr. A and Dr. B", or EMPTY when none listed
+    'webinar_speaker_row',   # the whole styled <tr> for that line, or EMPTY
     'webinar_speaker_lines', # one <li> per speaker, for a bulleted list
     'webinar_speaker_lines_plain',  # "• Name (Role, Org)<br>" — for a table cell
     'webinar_link',          # registration page, UTM-tagged
@@ -39,6 +42,20 @@ def _speaker_text(speakers):
     for s in speakers:
         bits = ', '.join(x for x in ((s.role or '').strip(), (s.org or '').strip()) if x)
         parts.append(f'{(s.name or "").strip()} ({bits})' if bits else (s.name or '').strip())
+    parts = [p for p in parts if p]
+    if len(parts) <= 1:
+        return parts[0] if parts else ''
+    return ', '.join(parts[:-1]) + ' and ' + parts[-1]
+
+
+def _speaker_names(speakers):
+    """'Dr. A and Dr. B' — names only.
+
+    The certificate mail writes "with Dr. Shamika Ravi" under the event
+    title, where the role and organisation would be noise; _speaker_text
+    carries those for the invite, which wants the full billing.
+    """
+    parts = [(s.name or '').strip() for s in speakers]
     parts = [p for p in parts if p]
     if len(parts) <= 1:
         return parts[0] if parts else ''
@@ -148,6 +165,21 @@ def webinar_context(event_key):
             'webinar_time': time_s,
             'webinar_datetime': ' · '.join(x for x in (date_s, time_s) if x),
             'webinar_speakers': _speaker_text(speakers),
+            'webinar_speaker_names': _speaker_names(speakers),
+            # Ready-made line, so a template can write {{webinar_speaker_line}}
+            # on its own row and have the ROW disappear when no speaker is on
+            # record — 13 of 15 events here have none, and a bare "with " left
+            # hanging under the title reads as a bug.
+            'webinar_speaker_line': (f'with {_speaker_names(speakers)}'
+                                     if _speaker_names(speakers) else ''),
+            # The whole table row, because render_tokens has no conditionals:
+            # an empty {{token}} on its own row would still leave the styled
+            # <tr> (and its padding) behind. Emitting the row from here means
+            # "no speakers on record" costs exactly nothing in the layout.
+            'webinar_speaker_row': (
+                '<tr><td style="font-size:14px;line-height:1.5;color:#6b7280;'
+                f'padding-top:4px;">with {_speaker_names(speakers)}</td></tr>'
+                if _speaker_names(speakers) else ''),
             'webinar_speaker_lines': _speaker_lines(speakers),
             'webinar_speaker_lines_plain': _speaker_lines_plain(speakers),
             'webinar_link': tag_link(getattr(ev, 'register_url', '') or '',
