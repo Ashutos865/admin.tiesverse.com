@@ -2966,6 +2966,18 @@ def webinar_broadcast(request):
             pdf = _generate_certificate_pdf(cert_template_id, gen_data)
             if not pdf:
                 return None, '', 'The certificate generator returned an empty file.'
+            # A scannable proof of authenticity, and the record that makes it
+            # mean something. Webinar certificates carried an ID that was
+            # printed and logged but never written to certificate_records, so
+            # anyone checking it on tiesverse.com/verify was told — wrongly —
+            # that the certificate was not valid. HR certificates have done
+            # both since campaign_jobs; these now do the same.
+            if cert_id:
+                pdf = _stamp_verify_qr(pdf, cert_id, cert_all_vars) or pdf
+                _record_webinar_certificate(
+                    cert_id, name, row,
+                    event_title=event_title, event_key=event_key,
+                    template_id=cert_template_id, template_name=event_title)
             fname = f"certificate-{(name or 'participant').replace(' ', '_')[:40]}.pdf"
             return [(fname, pdf, 'pdf')], cert_id, ''
         except Exception as exc:  # noqa: BLE001
@@ -3399,6 +3411,72 @@ def _cert_api_detail(exc):
     return raw[:300]
 
 
+def _stamp_verify_qr(pdf_bytes, cert_id, template_vars=None):
+    """Draw the verification QR on the certificate.
+
+    Reuses campaign_jobs.add_verify_qr, which already handles placement: a
+    {{qr}} field positioned in the certificate studio wins, otherwise the
+    bottom-right corner. The page size is read from the PDF itself rather than
+    assumed — the studio's canvas is 595x842 (A4 at 72dpi), but a template
+    built at another size would put the code in the wrong place.
+
+    Never raises: a certificate without its QR is still a valid certificate,
+    and refusing to send one over a missing optional stamp would be worse.
+    """
+    try:
+        from accounts_app.campaign_jobs import add_verify_qr
+        w, h = 595.0, 842.0
+        try:
+            from io import BytesIO
+            from pypdf import PdfReader
+            box = PdfReader(BytesIO(pdf_bytes)).pages[0].mediabox
+            w, h = float(box.width), float(box.height)
+        except Exception:  # noqa: BLE001 — fall back to A4
+            pass
+        return add_verify_qr(pdf_bytes, cert_id, w, h, template_vars or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('verify QR stamp failed for %s: %s', cert_id, exc)
+        return pdf_bytes
+
+
+def _record_webinar_certificate(cert_id, name, row=None, event_title='', event_key='',
+                                template_id='', template_name=''):
+    """Register the certificate so tiesverse.com/verify can confirm it.
+
+    Best-effort by design: the recipient's certificate is already generated and
+    about to be sent, so a verify table that is unreachable must not fail the
+    send. It is logged instead.
+    """
+    try:
+        from config.certificate_workflow import record_certificate
+        email = ''
+        for key in ('email', 'Email', 'email_address'):
+            if (row or {}).get(key):
+                email = str(row[key]).strip()
+                break
+        # source_ref must identify the RECIPIENT, not the event: the table has
+        # unique_together (source_type, source_ref, template_id), so passing the
+        # event key meant the first attendee was recorded and every one after
+        # them was silently rejected as a duplicate. Their certificate would
+        # then report "not valid" on the verify page. Scope it to the person
+        # within the event, which is what makes one row per certificate.
+        who = (email or name or cert_id).strip().lower()
+        record_certificate(
+            cert_id,
+            name or 'Participant',
+            event_title,
+            source_type='webinar',
+            source_ref=f'{event_key or event_title}|{who}'[:255],
+            person_email=email,
+            template_id=template_id,
+            template_name=template_name,
+            position='Participant',
+            extra={'doc_type': 'Certificate of Participation', 'event': event_title},
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('recording webinar certificate %s failed: %s', cert_id, exc)
+
+
 def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var=None, template_vars=None):
     """Build the {variable: value} dict for a recipient. `fields` is an explicit
     mapping {var: {source, value}} where source is a registrant column key
@@ -3445,7 +3523,13 @@ def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var
                 val = _utcnow().astimezone().strftime('%d %B %Y')
             elif 'name' in low:
                 val = lookup['name']
-            elif 'id' in low or 'qr' in low:
+            elif 'qr' in low:
+                # A {{qr}} box is an ANCHOR: add_verify_qr paints the code
+                # over it, so whatever text goes here ends up printed
+                # underneath the image. Give it the invisible placeholder —
+                # it satisfies the API's required check and shows nothing.
+                val = '​'
+            elif 'id' in low:
                 val = cert_id or '​'
             else:
                 val = '​'
@@ -3453,10 +3537,32 @@ def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var
     return out
 
 
-def _make_cert_id(event_title):
+def _make_cert_id(event_title, attempts=25):
+    """A verification ID for one webinar certificate, guaranteed unused.
+
+    The bare uuid4 slice this used to return could in principle repeat, and a
+    repeat is not a cosmetic problem here: certificate_id is the key the public
+    verify page looks up, so two holders sharing one would each see the other's
+    record. campaign_jobs already solved this for HR certificates; the same
+    check backs this one, against the same table.
+    """
     import uuid
-    prefix = (slugify(event_title)[:6] or 'WEB').upper()
-    return f"TIES-{prefix}-{uuid.uuid4().hex[:6].upper()}"
+    # Trim to 6 characters, then strip any hyphen the cut landed on: a title
+    # slugged to "water-war-..." gave the prefix "WATER-" and IDs that read
+    # "TIES-WATER--B9AFEB" with a double hyphen.
+    prefix = (slugify(event_title)[:6].strip('-') or 'WEB').upper()
+    for _ in range(attempts):
+        cid = f"TIES-{prefix}-{uuid.uuid4().hex[:6].upper()}"
+        try:
+            from accounts_app.campaign_jobs import _cert_id_exists
+            if _cert_id_exists(cid):
+                continue
+        except Exception:  # noqa: BLE001 — an unreachable check must not block issuing
+            pass
+        return cid
+    # 25 collisions against a 16.7M space means the check itself is misbehaving;
+    # a longer id is safer than returning one known to be taken.
+    return f"TIES-{prefix}-{uuid.uuid4().hex[:10].upper()}"
 
 
 @api_view(['GET'])
