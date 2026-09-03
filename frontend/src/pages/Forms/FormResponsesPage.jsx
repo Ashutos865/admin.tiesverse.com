@@ -4,6 +4,7 @@ import { ArrowLeft, Download, Eye, Inbox, X } from 'lucide-react';
 import { getFormResponses, exportFormResponsesCsv } from '../../apiClient';
 import { isStatic } from './formConfig';
 import { useMe } from '../../context/MeContext';
+import TemplatesMenu from './TemplatesMenu';
 import { PUBLIC_FORMS_ORIGIN } from './formConfig';
 import FormSummary from './FormSummary';
 import ApplicantPanel from './ApplicantPanel';
@@ -56,6 +57,7 @@ export default function FormResponsesPage() {
           <h1 style={S.title}>{form.title}</h1>
           <p style={S.sub}>{count} response{count === 1 ? '' : 's'}</p>
         </div>
+        <TemplatesMenu style={S.tmplBtn} />
         {count > 0 && (
           <button style={S.primary} onClick={() => exportFormResponsesCsv(id, `${form.title || 'form'}-responses.csv`)}>
             <Download size={15} style={{ verticalAlign: -3, marginRight: 6 }} />Export CSV
@@ -186,6 +188,7 @@ export default function FormResponsesPage() {
 }
 
 const S = {
+  tmplBtn: { padding: '9px 14px', borderRadius: 10, border: '1px solid var(--outline-variant,#d7dbe2)', background: 'transparent', color: 'var(--text-main,#374151)', fontWeight: 600, cursor: 'pointer', fontSize: 13, flex: 'none' },
   // Summary reads like a document, so it stays a column. Individual is a
   // wide table of applications — capping it at 1100px was what forced the
   // horizontal scrollbar and hid the answers.

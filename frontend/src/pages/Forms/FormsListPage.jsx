@@ -7,6 +7,7 @@ import { getForms, createForm, deleteForm } from '../../apiClient';
 import { blankForm, PUBLIC_FORMS_ORIGIN } from './formConfig';
 import { useMe } from '../../context/MeContext';
 import PortalAccessModal from './PortalAccessModal';
+import TemplatesMenu from './TemplatesMenu';
 import FormShareAccessModal from './FormShareAccessModal';
 
 export default function FormsListPage() {
@@ -76,6 +77,9 @@ export default function FormsListPage() {
           <p style={S.sub}>Build custom forms &amp; surveys — share internally or by public link, and collect responses.</p>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          {/* Full-scope users only: template editing is superuser territory on
+              the API side, and scope==='all' is this app's marker for it. */}
+          {canManage && <TemplatesMenu style={S.secondary} />}
           <button style={S.secondary} onClick={() => setPortalOpen(true)}>
             <KeyRound size={15} style={{ verticalAlign: -3, marginRight: 6 }} />Portal access
           </button>
