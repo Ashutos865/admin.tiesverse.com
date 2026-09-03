@@ -1128,6 +1128,17 @@ def process_campaign(camp):
                                                  cert_tid, cert_tpl_name,
                                                  {**row, 'position': overlay.get('position') or row.get('position') or ''},
                                                  cid)
+                # Webinar sends: the number lands on the registration row so the
+                # Registrations tab can show who holds what. The inline (<26)
+                # path has done this since the write-back; queued sends did not,
+                # which left every worker-issued certificate invisible there.
+                if not is_test_send and cert_id and event_key:
+                    try:
+                        from webinar_app.turso_client import store_registration_certificate
+                        store_registration_certificate(
+                            (cert or {}).get('event_title') or event_key, to, cert_id)
+                    except Exception:  # noqa: BLE001
+                        pass
             return {'email': to, 'name': name, 'subject': subject,
                     'status': 'sent' if ok else 'failed', 'error': res.get('error') or '',
                     'cert': cert_id or cert_fname, 'mid': res.get('message_id') or ''}
