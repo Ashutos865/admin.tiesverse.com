@@ -883,6 +883,17 @@ function RegistrationsTab({ item }) {
                               )}
                               {r.razorpay_payment_id && <div><label>Payment ID</label><span>{r.razorpay_payment_id}</span></div>}
                               {r.coupon_code && <div><label>Coupon</label><span>{r.coupon_code}{discount > 0 ? ` (−₹${discount.toLocaleString('en-IN')})` : ''}</span></div>}
+                              {r.webinar_certificate_id && (
+                                <div>
+                                  <label>Certificate</label>
+                                  <span style={{ fontFamily: 'monospace', fontSize: 12.5 }}>
+                                    <a href={`https://tiesverse.com/verify?id=${encodeURIComponent(r.webinar_certificate_id)}`}
+                                       target="_blank" rel="noreferrer" style={{ color: '#fe7a00', fontWeight: 700 }}>
+                                      {r.webinar_certificate_id}
+                                    </a>
+                                  </span>
+                                </div>
+                              )}
                               {paid && <div><label>Paid (after coupon)</label><span>₹{amt.toLocaleString('en-IN')}</span></div>}
                             </div>
                             {r.expectations && (
