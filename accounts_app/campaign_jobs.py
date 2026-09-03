@@ -852,7 +852,13 @@ def process_campaign(camp):
         # so checking a template cannot mint a real certificate for yourself.
         is_test_send = bool((cert or {}).get('test_send') or getattr(camp, 'test_send', False))
         doc_label = _doc_type_label(doc_key)
-        id_var = next((str(v.get('name')) for v in cert_vars if v.get('generator_enabled')), '')
+        # The certificate-number variable. 'First generator-enabled var' once
+        # picked a template's {{qr}} box (someone had switched its generator on
+        # with a WEBINAR-{######} pattern) and certificates went out numbered
+        # like tickets. Prefer a var whose NAME says id; never accept qr.
+        _gen = [str(v.get('name')) for v in cert_vars if v.get('generator_enabled')]
+        id_var = next((n for n in _gen if 'id' in n.lower() and 'qr' not in n.lower()),
+                      next((n for n in _gen if 'qr' not in n.lower()), ''))
 
         # ── Resume state: recompute counters from whatever's already logged, and
         # remember which emails are already handled so we never send them twice. ──
@@ -972,6 +978,13 @@ def process_campaign(camp):
                         # path had the generator render it, so stamping again
                         # would double-print it.
                         overlay[vname] = cert_id if from_blank else ''
+                        continue
+                    # No generator variable at all (id_var '') but the design
+                    # carries an id-named text box: it still gets the minted
+                    # number, or "Certificate ID:" prints as an empty label.
+                    if (not id_var and cert_id and 'id' in vname
+                            and 'qr' not in vname and vname not in mapping):
+                        overlay[vname] = cert_id
                         continue
                     src = mapping.get(v.get('name'))
                     rv = _resolve_date_mapping(src)
