@@ -2822,6 +2822,16 @@ def webinar_broadcast(request):
     event_key   = str(data.get('event_key') or '').strip()
     event_type  = str(data.get('event_type') or 'webinar').strip()
     event_title = str(data.get('event_title') or '').strip()
+    # Callers sometimes pass only event_key (which for webinars IS the title
+    # or its slug). Everything downstream keys on the title — the id prefix,
+    # the registrant-name enrichment, the certificate-number write-back to
+    # the registration row — so resolve it rather than run with ''.
+    if not event_title and event_key:
+        try:
+            _ev = _find_event_registration(event_key, None)
+            event_title = (getattr(_ev, 'title', '') or '').strip() or event_key
+        except Exception:  # noqa: BLE001
+            event_title = event_key
     template_key = str(data.get('template_key') or '').strip()
     audience    = str(data.get('audience') or 'all').strip()
     subject_override = str(data.get('subject') or '').strip()
@@ -2951,7 +2961,7 @@ def webinar_broadcast(request):
                         enabled=True, attachments=attachments, headers=headers)
         return ok, subject
 
-    def _cert_attachment(name, row=None):
+    def _cert_attachment(name, row=None, email=''):
         """This recipient's certificate PDF.
 
         Returns (attachments, cert_id, error). The error matters: a failure used
@@ -2961,7 +2971,23 @@ def webinar_broadcast(request):
         """
         if not include_certificate:
             return None, '', ''
-        cert_id = _make_cert_id(event_title) if include_id else ''
+        cert_id, reused = '', False
+        if include_id:
+            # One person, one number. A re-send re-issues under the number
+            # they already hold for this template — minting fresh every time
+            # gave one attendee three different ids in an afternoon, and the
+            # verify store (unique per person+template) then refused to record
+            # numbers two and three, so their QRs answered "not valid".
+            if email:
+                try:
+                    from accounts_app.certificate_guards import existing_certificate
+                    prior = existing_certificate(email, template_id=cert_template_id)
+                    if prior and prior.get('certificate_id'):
+                        cert_id, reused = prior['certificate_id'], True
+                except Exception:  # noqa: BLE001 — an unreachable store must not block
+                    pass
+            if not cert_id:
+                cert_id = _make_cert_id(event_title)
         try:
             gen_data = _build_cert_data(cert_fields, row, name, cert_id, cert_name_var, cert_id_var, cert_all_vars)
             pdf = _generate_certificate_pdf(cert_template_id, gen_data)
@@ -2986,10 +3012,18 @@ def webinar_broadcast(request):
             # is the space those coordinates were authored in.
             if cert_id:
                 pdf = _stamp_verify_qr(pdf, cert_id, cert_elements) or pdf
-                _record_webinar_certificate(
-                    cert_id, name, row,
-                    event_title=event_title, event_key=event_key,
-                    template_id=cert_template_id, template_name=event_title)
+                if not reused:
+                    _record_webinar_certificate(
+                        cert_id, name, row,
+                        event_title=event_title, event_key=event_key,
+                        template_id=cert_template_id, template_name=event_title)
+                # The number lands on the registration row either way, so the
+                # Registrations tab shows who holds what.
+                try:
+                    from webinar_app.turso_client import store_registration_certificate
+                    store_registration_certificate(event_title, email, cert_id)
+                except Exception:  # noqa: BLE001
+                    pass
             # Now trim the page to the artwork, so the certificate IS the page
             # instead of a landscape design adrift on an A4 portrait sheet.
             pdf = _crop_to_artwork(pdf) or pdf
@@ -3004,7 +3038,7 @@ def webinar_broadcast(request):
 
     # ---- test send: one email, not logged as a campaign ----
     if test_email:
-        cert_att, _cid, cert_err = _cert_attachment('Preview Name')
+        cert_att, _cid, cert_err = _cert_attachment('Preview Name', None, test_email)
         if cert_err:
             # Better to fail the preview than to show a working email that will
             # arrive empty for every real recipient.
@@ -3034,6 +3068,26 @@ def webinar_broadcast(request):
                 continue
             send_list.append({'email': em, 'name': str(r.get('name') or '').strip(), 'row': r})
         list_source = 'list'
+        # A typed or uploaded address that already belongs to this webinar's
+        # registrations takes the registrant's own name — the sheet knows who
+        # they are better than whoever typed the list, and a certificate must
+        # carry the name the person registered under.
+        if event_key:
+            try:
+                from webinar_app import turso_client as _tc
+                regs = _tc.execute(
+                    'SELECT name, email FROM registrations WHERE event_title = :t',
+                    {'t': event_title}) or []
+                regs = regs.get('results', regs) if isinstance(regs, dict) else regs
+                by_email = {str(x.get('email') or '').strip().lower(): str(x.get('name') or '').strip()
+                            for x in regs if x.get('email')}
+                for item in send_list:
+                    known = by_email.get(item['email'])
+                    if known:
+                        item['name'] = known
+                        item['row'] = {**item['row'], 'name': known}
+            except Exception:  # noqa: BLE001 — enrichment must never block a send
+                pass
     elif audience in ('master_sheet', 'master_sheet_all'):
         # The whole contact list rather than one event's sign-ups — the pool an
         # invitation should go to. Deduplicated by the master sheet itself, so
@@ -3191,7 +3245,7 @@ def webinar_broadcast(request):
             skipped += 1
             continue
         seen.add(email)
-        cert_att, cert_id, cert_err = _cert_attachment(name, item.get('row'))
+        cert_att, cert_id, cert_err = _cert_attachment(name, item.get('row'), email)
         if cert_err:
             # No certificate, no email. Sending the covering note without the
             # attachment is worse than not sending: the recipient believes they
@@ -3295,6 +3349,17 @@ def webinar_send_history(request):
         ),
         key=lambda x: x['count'], reverse=True,
     )
+    # The big webinar has ~3,900 recipient rows — ~700 KB of JSON the screen
+    # then painted in one go, which is the "Emails tab is laggy" report. The
+    # summary still counts everything; only the listing is capped. ?limit=0
+    # asks for all of it (the tab's "load all" button).
+    try:
+        limit = int(request.query_params.get('limit', 300))
+    except (TypeError, ValueError):
+        limit = 300
+    if limit > 0:
+        recipients = recipients[:limit]
+        certificates = certificates[:limit]
     log = [
         {
             'email': row['recipient_email'], 'name': row['recipient_name'],

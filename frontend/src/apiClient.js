@@ -485,9 +485,11 @@ export const getWebinarMeetingGuests = (event_pk) =>
 export const webinarBroadcast = (payload) => adminFetch('/api/webinar/broadcast/', 'POST', payload);
 // Rendered by the same code as the real send, so the preview cannot drift.
 export const webinarEmailPreview = (payload) => adminFetch('/api/webinar/email-preview/', 'POST', payload);
-export const getWebinarSendHistory = (event_key) =>
-  adminFetch(`/api/webinar/send-history/?event_key=${encodeURIComponent(event_key)}`)
+export const getWebinarSendHistory = (event_key, limit = 300) =>
+  adminFetch(`/api/webinar/send-history/?event_key=${encodeURIComponent(event_key)}&limit=${limit}`)
     .catch(() => ({ summary: {}, recipients: [], log: [] }));
+// key/name/subject only — the pickers never need 109 KB of template bodies.
+export const getEmailTemplatesSlim = () => adminFetch('/api/accounts/email-templates?slim=1');
 
 // Refunds (Razorpay). The server re-reads the payment before refunding, so
 // the browser never decides how much money moves.

@@ -416,7 +416,15 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
         # Make sure every registry template has a row before listing.
         from config.email_templates import ensure_templates
         ensure_templates()
-        return super().list(request, *args, **kwargs)
+        resp = super().list(request, *args, **kwargs)
+        # ?slim=1: the pickers (webinar Emails tab, form settings) only need
+        # key/name/subject to fill a dropdown, but this ships every template's
+        # full body — 109 KB a load. Strip the heavy fields on request.
+        if str(request.query_params.get('slim') or '') in ('1', 'true'):
+            for row in (resp.data if isinstance(resp.data, list) else resp.data.get('results', [])):
+                row.pop('body_html', None)
+                row.pop('content_json', None)
+        return resp
 
     def _actor(self):
         return self.request.user.get_full_name() or self.request.user.username

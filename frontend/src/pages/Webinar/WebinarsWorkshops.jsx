@@ -19,7 +19,7 @@ import {
   getWebinarRegistrationsFull, markAttended, getMasterSheetAudience,
   webinarBroadcast, webinarEmailPreview, getWebinarSendHistory, getWebinarMyAccess,
   generateWebinarMeeting, getWebinarMeetingGuests,
-  getEmailTemplates, getSESSenders,
+  getEmailTemplates, getEmailTemplatesSlim, getSESSenders,
   uploadImage, uploadFile,
 } from '../../apiClient';
 import { listCertificateTemplates, getCertificateTemplate, generateCertificate } from '../Certificates/certificateApi';
@@ -1721,10 +1721,18 @@ function EmailsTab({ item, showToast }) {
     }
   };
 
+  const [histAll, setHistAll] = useState(false);
+  const loadAllHistory = async () => {
+    setHistAll(true);
+    const hist = await getWebinarSendHistory(eKey, 0);
+    setHistory(hist || { summary: {}, recipients: [], log: [] });
+  };
   const load = useCallback(async () => {
     setLoading(true);
     const [tpls, regs, hist, certs] = await Promise.all([
-      getEmailTemplates().catch(() => []),
+      // slim: this screen only fills a dropdown with the names; the designer
+      // owns the bodies. Cuts ~109 KB off every open of the tab.
+      getEmailTemplatesSlim().catch(() => []),
       getWebinarRegistrationsFull(eKey, item.id).catch(() => []),
       getWebinarSendHistory(eKey),
       listCertificateTemplates().catch(() => []),
@@ -2337,21 +2345,15 @@ function EmailsTab({ item, showToast }) {
         {(!history.recipients || history.recipients.length === 0) ? (
           <p className="ww-tab-hint" style={{ margin: 0 }}>No emails sent for this {eType} yet. Your broadcasts will show here with per-person counts.</p>
         ) : (
-          <div className="ww-reg-wrap">
-            <table className="ww-reg-table">
-              <thead><tr><th>Recipient</th><th>Emails</th><th>Last sent</th><th>Templates</th></tr></thead>
-              <tbody>
-                {history.recipients.map(r => (
-                  <tr key={r.email}>
-                    <td><strong>{r.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{r.email}</span></td>
-                    <td><span style={{ fontWeight: 800, color: '#6366f1' }}>{r.count}×</span></td>
-                    <td style={{ fontSize: 12.5 }}>{fmt(r.last_sent)}</td>
-                    <td style={{ fontSize: 12, color: '#6a6a80' }}>{(r.templates || []).join(', ')}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <HistoryRecipients recipients={history.recipients} fmt={fmt} />
+            {!histAll && (history.summary?.unique_recipients || 0) > history.recipients.length && (
+              <button type="button" style={{ marginTop: 8, padding: '7px 12px', borderRadius: 8, border: '1px solid var(--outline-variant,#d7dbe2)', background: 'transparent', cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}
+                onClick={loadAllHistory}>
+                Showing {history.recipients.length} of {history.summary.unique_recipients} — load all
+              </button>
+            )}
+          </>
         )}
       </div>
 
@@ -2365,13 +2367,7 @@ function EmailsTab({ item, showToast }) {
             <table className="ww-reg-table">
               <thead><tr><th>Recipient</th><th>Certificate ID</th><th>Sent</th></tr></thead>
               <tbody>
-                {history.certificates.map((c, i) => (
-                  <tr key={`${c.email}-${i}`}>
-                    <td><strong>{c.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{c.email}</span></td>
-                    <td style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 600 }}>{c.certificate_id || '—'}</td>
-                    <td style={{ fontSize: 12.5 }}>{fmt(c.sent_at)}</td>
-                  </tr>
-                ))}
+                <CertRows certificates={history.certificates} fmt={fmt} />
               </tbody>
             </table>
           </div>
@@ -2380,6 +2376,40 @@ function EmailsTab({ item, showToast }) {
     </div>
   );
 }
+
+/* History tables, memoised: EmailsTab re-renders on every keystroke of the
+   compose fields, and repainting thousands of <tr>s per keypress was most of
+   the "Emails tab is laggy" report. These only re-render when the history
+   itself changes. */
+const HistoryRecipients = React.memo(function HistoryRecipients({ recipients, fmt }) {
+  return (
+    <div className="ww-reg-wrap">
+      <table className="ww-reg-table">
+        <thead><tr><th>Recipient</th><th>Emails</th><th>Last sent</th><th>Templates</th></tr></thead>
+        <tbody>
+          {recipients.map(r => (
+            <tr key={r.email}>
+              <td><strong>{r.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{r.email}</span></td>
+              <td><span style={{ fontWeight: 800, color: '#6366f1' }}>{r.count}×</span></td>
+              <td style={{ fontSize: 12.5 }}>{fmt(r.last_sent)}</td>
+              <td style={{ fontSize: 12, color: '#6a6a80' }}>{(r.templates || []).join(', ')}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+});
+
+const CertRows = React.memo(function CertRows({ certificates, fmt }) {
+  return certificates.map((c, i) => (
+    <tr key={`${c.email}-${i}`}>
+      <td><strong>{c.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{c.email}</span></td>
+      <td style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 600 }}>{c.certificate_id || '—'}</td>
+      <td style={{ fontSize: 12.5 }}>{fmt(c.sent_at)}</td>
+    </tr>
+  ));
+});
 
 /* ═══════════════════════════════════════════════════════════════
    Main component: WebinarsWorkshops
