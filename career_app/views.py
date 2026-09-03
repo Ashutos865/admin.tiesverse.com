@@ -438,6 +438,28 @@ class InterviewMailMixin:
     thread or forwarded on.
     """
 
+    @staticmethod
+    def _interviewer_emails_from_names(names_csv):
+        """Directory emails for a comma-separated interviewer-name list.
+
+        The tracker stores interviewer NAMES only, so nothing downstream ever
+        knew an interviewer's address: they were not on the calendar event and
+        no mail could reach them. Each name is resolved against the team
+        directory; a name that matches nothing (or several people ambiguously)
+        is skipped rather than guessed.
+        """
+        from career_app.models import OnboardingSubmission
+        out = []
+        for name in [n.strip() for n in str(names_csv or '').split(',') if n.strip()]:
+            qs = OnboardingSubmission.objects.filter(candidate_name__iexact=name)
+            if qs.count() != 1:
+                qs = OnboardingSubmission.objects.filter(candidate_name__icontains=name)
+            if qs.count() == 1:
+                em = (qs.first().candidate_email or '').strip()
+                if em and em.lower() not in {e.lower() for e in out}:
+                    out.append(em)
+        return out
+
     @action(detail=True, methods=['post'], url_path='send-interview-link')
     def send_interview_link(self, request, pk=None):
         """Email the joining link, from Tiesverse rather than from Google."""
@@ -462,6 +484,29 @@ class InterviewMailMixin:
             cand, interview_at=cand.get('interview_at') or '',
             duration_min=request.data.get('duration_min') or 30, meet_link=meet_link)
         ok = send_template_email('interview_link', to, ctx)
+        # The panel gets the same particulars. Not the candidate's template —
+        # a mail congratulating an interviewer on their interview would read
+        # as a mistake — but one plain note per interviewer with the joining
+        # link. Best-effort: the candidate's mail already succeeded.
+        panel = self._interviewer_emails_from_names(cand.get('interviewer'))
+        if ok and panel:
+            from config.email_utils import send_email as _send
+            when_txt = str(cand.get('interview_at') or '').replace('T', ' ')
+            body = (
+                '<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#111827">'
+                f'<p>You are on the interview panel for '
+                f'<strong>{cand.get("first_name", "")} {cand.get("last_name", "")}</strong> '
+                f'({(cand.get("roles") or "").split(",")[0].strip()}).</p>'
+                f'<p><strong>When:</strong> {when_txt}<br>'
+                f'<strong>Join:</strong> <a href="{meet_link}">{meet_link}</a></p>'
+                '<p style="color:#6b7280;font-size:12px">Sent from the Tiesverse careers tracker.</p></div>'
+            )
+            for em in panel:
+                try:
+                    _send(em, f'Interview panel — {cand.get("first_name", "Candidate")} '
+                              f'on {when_txt}', body, enabled=True)
+                except Exception:  # noqa: BLE001
+                    pass
         if not ok:
             # Name the cause. This exact branch spent a morning as a bare 502
             # while the real problem was the template's off switch: sends were
@@ -642,6 +687,11 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
         # One or more interviewers may be chosen (comma-separated). All valid
         # emails are invited to the calendar event.
         interviewer_emails = [e.strip() for e in interviewer_email.split(',') if e.strip()]
+        # Names picked in the panel resolve to directory addresses, so every
+        # interviewer lands on the event and gets Google's Yes/No invite.
+        for em in self._interviewer_emails_from_names(interviewer):
+            if em.lower() not in {e.lower() for e in interviewer_emails}:
+                interviewer_emails.append(em)
         duration = int(request.data.get('duration_min') or 30)
         status_label = str(request.data.get('interview_status') or 'Interview Scheduled').strip()
 
