@@ -148,6 +148,18 @@ export default function FormBuilder({ api } = {}) {
   };
   const togglePublish = async () => {
     const next = !form.is_published;
+    // Unpublishing is a big red switch wearing a status badge's clothes: the
+    // green "Published" pill reads as a label, and one accidental click took
+    // the live Scriptwriter form offline mid-recruitment — an applicant lost
+    // a completed submission to "This form is not available." Publishing
+    // stays one click; UNpublishing states its consequences and asks.
+    if (!next) {
+      const sure = window.confirm(
+        'Unpublish this form?\n\n'
+        + 'Its public link stops working immediately, and anyone filling it '
+        + 'right now will fail when they submit.');
+      if (!sure) return;
+    }
     patch({ is_published: next });
     await save({ is_published: next });
   };
