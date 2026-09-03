@@ -30,7 +30,7 @@ const defaultSlot = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-export default function ApplicantPanel({ response, onChanged }) {
+export default function ApplicantPanel({ response, onChanged, interviewTemplateKey }) {
   const isMobile = useIsMobile();
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
@@ -163,7 +163,7 @@ export default function ApplicantPanel({ response, onChanged }) {
               // editing it here would change it for one candidate and leave
               // every future invite on the old text. This opens the real
               // editor, where HTML mode and the token preview already live.
-              <a href="/accounts/email-templates?key=interview_shortlisted"
+              <a href={`/accounts/email-templates?key=${interviewTemplateKey || 'interview_shortlisted'}`}
                  target="_blank" rel="noreferrer" style={S.tmplLink}>
                 <Pencil size={11} /> Edit what this email says
               </a>

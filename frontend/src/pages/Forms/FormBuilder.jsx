@@ -5,7 +5,7 @@ import {
   Palette, Settings2, Globe, Lock, Link2, Check, Image as ImageIcon, Loader2,
   Layers, ChevronDown,
 } from 'lucide-react';
-import { getForm, updateForm, uploadImage, getFormSenders } from '../../apiClient';
+import { getForm, updateForm, uploadImage, getFormSenders, getEmailTemplates } from '../../apiClient';
 import {
   FIELD_TYPES, FIELD_META, newField, newPage, hasOptions, isStatic,
   mergeTheme, mergeSettings, FONT_OPTIONS, pageCount, fieldPage, PUBLIC_FORMS_ORIGIN,
@@ -27,7 +27,7 @@ export default function FormBuilder({ api } = {}) {
   // The form-portal (form.tiesverse.com) reuses this whole builder by
   // injecting its own data layer; the admin panel passes nothing and gets
   // the original behaviour.
-  const A = { getForm, updateForm, uploadImage, getFormSenders,
+  const A = { getForm, updateForm, uploadImage, getFormSenders, getEmailTemplates,
               exitPath: '/hr/forms', portal: false, ...(api || {}) };
   const { id } = useParams();
   const navigate = useNavigate();
@@ -599,6 +599,16 @@ function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink
   const A = api || {};
   const s = form.settings;
   const [senders, setSenders] = useState({ emails: [], domains: [], default: '' });
+  // Every template in the designer, for the per-form mail mapping below.
+  // Absent on the portal (its scoped token cannot read the designer), so the
+  // whole section simply does not render there.
+  const [tmpls, setTmpls] = useState(null);
+  useEffect(() => {
+    if (typeof A.getEmailTemplates !== 'function') return;
+    A.getEmailTemplates()
+      .then(r => setTmpls(Array.isArray(r) ? r : (Array.isArray(r?.results) ? r.results : [])))
+      .catch(() => setTmpls([]));
+  }, []);
   useEffect(() => {
     if (typeof A.getFormSenders !== 'function') return;
     A.getFormSenders()
@@ -665,6 +675,49 @@ function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink
             {(senders.domains || []).length ? ` Any address @${(senders.domains || []).join(', @')} works.` : ''}
           </div>
         </div>
+      )}
+
+      {/* Per-form mail templates. An interview form and an event form should
+          not share one wording: each form picks which designer template its
+          sends use. Only the interview invite is mapped so far; the shape
+          (settings.email_templates.<purpose>) is ready for more. Hidden on
+          the portal — its scoped token cannot read the designer. */}
+      {Array.isArray(tmpls) && (
+        <>
+          <div style={P.group}>Mail templates (this form)</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted,#6b7280)' }}>
+              Interview invite
+            </label>
+            <select
+              style={P.select}
+              value={(s.email_templates || {}).interview || ''}
+              onChange={e => onSettings({
+                email_templates: { ...(s.email_templates || {}), interview: e.target.value },
+              })}
+            >
+              <option value="">Default — Interview shortlisted</option>
+              {tmpls.map(t => (
+                <option key={t.key} value={t.key}>{t.name || t.key}</option>
+              ))}
+            </select>
+            <div style={P.senderHint}>
+              Used when an interview is booked from this form&rsquo;s responses.{' '}
+              <a
+                href={`/accounts/email-templates?key=${(s.email_templates || {}).interview || 'interview_shortlisted'}`}
+                target="_blank" rel="noreferrer"
+                style={{ color: '#fe7a00', fontWeight: 600 }}
+              >
+                Edit this template
+              </a>
+              {' · '}
+              <a href="/accounts/email-templates" target="_blank" rel="noreferrer"
+                 style={{ color: '#fe7a00', fontWeight: 600 }}>
+                Create a new one
+              </a>
+            </div>
+          </div>
+        </>
       )}
 
       <div style={P.group}>Close date (optional)</div>

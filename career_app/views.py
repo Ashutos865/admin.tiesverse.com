@@ -463,7 +463,17 @@ class InterviewMailMixin:
             duration_min=request.data.get('duration_min') or 30, meet_link=meet_link)
         ok = send_template_email('interview_link', to, ctx)
         if not ok:
-            return Response({'error': 'Could not send the email.'}, status=502)
+            # Name the cause. This exact branch spent a morning as a bare 502
+            # while the real problem was the template's off switch: sends were
+            # stubbed to the console and HR had nothing to go on.
+            from accounts_app.models import EmailTemplate
+            tpl = EmailTemplate.objects.filter(key='interview_link').first()
+            if tpl is not None and not tpl.is_enabled:
+                return Response({'error': 'The "Interview link" email template is DISABLED. '
+                                          'Enable it in Accounts → Email Templates, then resend.'},
+                                status=422)
+            return Response({'error': 'The mail service refused the send — check the address and try again.'},
+                            status=502)
         return Response({'status': 'sent', 'to': to, 'meet_link': meet_link})
 
     @action(detail=True, methods=['post'], url_path='reschedule-interview')
@@ -500,8 +510,9 @@ class InterviewMailMixin:
                 res = google_calendar.reschedule_event(
                     event_id=event_id, start_iso=new_at,
                     duration_min=request.data.get('duration_min'),
-                    # Google stays quiet; the candidate hears from us instead.
-                    send_updates='none')
+                    # 'all': Google tells every attendee the time moved and
+                    # updates the event already sitting on their calendars.
+                    send_updates='all')
             except Exception as exc:  # noqa: BLE001
                 return Response({'error': f'Could not move the calendar event: {exc}'}, status=502)
             if res:
@@ -646,11 +657,14 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
                     description=f"Interview for {role}.\nCandidate: {cand_name} <{cand_email}>",
                     start_iso=interview_at,
                     duration_min=duration,
-                    attendees=[cand_email, *interviewer_emails],
-                    # Google stays quiet. The candidate gets our shortlist mail
-                    # instead, and the joining link later — both from Tiesverse,
-                    # rather than a raw Meet invite arriving unannounced.
-                    send_updates='none',
+                    attendees=[cand_email, *interviewer_emails,
+                               *([_b] if (_b := (getattr(request.user, 'email', '') or '').strip())
+                                 and _b.lower() not in {e.lower() for e in [cand_email, *interviewer_emails]}
+                                 else [])],
+                    # 'all': every attendee gets Google's own invitation with
+                    # the Yes / No / Maybe buttons and the event on their
+                    # calendar; the branded Tiesverse mails still go alongside.
+                    send_updates='all',
                 )
                 meet_link, event_id = res['meet_link'], res['event_id']
             except Exception as exc:  # noqa: BLE001
@@ -4394,6 +4408,12 @@ def form_response_interview(request, pk):
     interviewer = str(request.data.get('interviewer') or '').strip()[:255]
     emails = [e.strip() for e in str(request.data.get('interviewer_email') or '').split(',')
               if e.strip()]
+    # The person BOOKING joins the event automatically. Without this the event
+    # existed only on the connected service calendar (plus the candidate's),
+    # and HR reported interviews "not sitting in the calendar" — theirs.
+    booker = (getattr(request.user, 'email', '') or '').strip()
+    if booker and booker.lower() not in {e.lower() for e in emails}:
+        emails.append(booker)
 
     # The applicant's own email answer is the contact address — the same
     # resolution the confirmation receipt uses, so both always agree.
@@ -4411,9 +4431,14 @@ def form_response_interview(request, pk):
                 start_iso=when,
                 duration_min=duration,
                 attendees=[to_email, *emails],
-                # Google stays quiet; the candidate hears from Tiesverse instead,
-                # so a raw Meet invite never lands unannounced.
-                send_updates='none',
+                # 'all': Google sends every attendee its own invitation with the
+                # Yes / No / Maybe buttons and puts the event on their calendars.
+                # This was 'none' ("the candidate hears from Tiesverse instead")
+                # and the result was interviews nobody could RSVP to and events
+                # that sat on no one's calendar — the exact complaint. The
+                # branded Tiesverse mail still goes out alongside; Google's
+                # invite is what carries the RSVP.
+                send_updates='all',
             )
             link, event_id = res['meet_link'], res['event_id']
         except Exception as exc:  # noqa: BLE001
@@ -4436,11 +4461,20 @@ def form_response_interview(request, pk):
 
     # Tell the candidate, using the templates the rest of the system uses.
     mailed = False
+    tpl_key = ''
     if str(request.data.get('notify', 'true')).lower() not in ('false', '0', 'no'):
         try:
-            from config.email_templates import send_template_email
+            from config.email_templates import get_template, send_template_email
             date_txt, time_txt = _split_dt(when)
-            mailed = bool(send_template_email('interview_shortlisted', to_email, {
+            # Each form may pick its own invite template (settings.email_templates
+            # .interview) — an interview form and an event form should not have
+            # to share one wording. Unset, or set to a template that no longer
+            # exists, falls back to the shared default.
+            tpl_key = str(((resp.form.settings or {}).get('email_templates') or {})
+                          .get('interview') or '').strip() or 'interview_shortlisted'
+            if get_template(tpl_key) is None:
+                tpl_key = 'interview_shortlisted'
+            mailed = bool(send_template_email(tpl_key, to_email, {
                 'name': name,
                 'role': resp.form.title,
                 'department': '',
@@ -4454,7 +4488,9 @@ def form_response_interview(request, pk):
             mailed = False
 
     return Response({'ok': True, 'meet_link': link, 'event_id': event_id,
-                     'interview_at': when, 'emailed': mailed, 'note': note})
+                     'interview_at': when, 'emailed': mailed, 'note': note,
+                     'template_used': (tpl_key if mailed else ''),
+                     'attendees': [to_email, *emails]})
 
 
 @api_view(['GET'])

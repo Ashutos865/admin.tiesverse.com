@@ -175,7 +175,9 @@ export default function FormResponsesPage() {
               {/* decide + schedule, beside the answers rather than after them:
                   the decision is made WHILE reading, not once the reading is
                   finished and the answers have scrolled away. */}
-              <ApplicantPanel response={viewing} onChanged={(patch) => {
+              <ApplicantPanel response={viewing}
+                interviewTemplateKey={(form.settings?.email_templates || {}).interview}
+                onChanged={(patch) => {
                 setViewing(v => ({ ...v, ...patch }));
                 setResponses(rs => rs.map(x => x.id === viewing.id ? { ...x, ...patch } : x));
               }} />
