@@ -2980,10 +2980,37 @@ def webinar_broadcast(request):
             # numbers two and three, so their QRs answered "not valid".
             if email:
                 try:
-                    from accounts_app.certificate_guards import existing_certificate
-                    prior = existing_certificate(email, template_id=cert_template_id)
-                    if prior and prior.get('certificate_id'):
-                        cert_id, reused = prior['certificate_id'], True
+                    # The number follows the PERSON + EVENT, not the template
+                    # file: swapping the design (the old template was deleted
+                    # and replaced) must not hand everyone new numbers — a
+                    # re-send after the swap minted a second id that the store
+                    # then refused to record, leaving its QR unverifiable.
+                    from webinar_app import turso_client as _tc
+                    import json as _json, re as _re
+                    _fold = lambda t: _re.sub(r'[^a-z0-9]+', '', str(t or '').lower())
+                    want = _fold(event_title or event_key)
+                    # Oldest first: when history holds two records for one
+                    # event (a slug-keyed and a title-keyed ref slipped past
+                    # the unique constraint), the ORIGINAL number is the one
+                    # already printed on a certificate in someone's inbox.
+                    for r in _tc.execute(
+                            """SELECT certificate_id, source_ref, data_json FROM certificate_records
+                               WHERE LOWER(person_email) = :e AND source_type = 'webinar'
+                               ORDER BY created_at ASC""",
+                            {'e': email.strip().lower()}) or []:
+                        try:
+                            ev = (_json.loads(r.get('data_json') or '{}') or {}).get('event') or ''
+                        except Exception:  # noqa: BLE001
+                            ev = ''
+                        ref_event = str(r.get('source_ref') or '').split('|')[0]
+                        if want and (_fold(ev) == want or _fold(ref_event) == want):
+                            cert_id, reused = r['certificate_id'], True
+                            break
+                    if not cert_id:
+                        from accounts_app.certificate_guards import existing_certificate
+                        prior = existing_certificate(email, template_id=cert_template_id)
+                        if prior and prior.get('certificate_id'):
+                            cert_id, reused = prior['certificate_id'], True
                 except Exception:  # noqa: BLE001 — an unreachable store must not block
                     pass
             if not cert_id:
@@ -3691,12 +3718,17 @@ def _record_webinar_certificate(cert_id, name, row=None, event_title='', event_k
         # then report "not valid" on the verify page. Scope it to the person
         # within the event, which is what makes one row per certificate.
         who = (email or name or cert_id).strip().lower()
+        # The ref's event half is FOLDED (letters+digits): the same event
+        # arrives as a slug from one caller and a full title from another,
+        # and unfolded refs let one person collect two records for one event.
+        import re as _re
+        _ev = _re.sub(r'[^a-z0-9]+', '', str(event_key or event_title or '').lower())[:120]
         record_certificate(
             cert_id,
             name or 'Participant',
             event_title,
             source_type='webinar',
-            source_ref=f'{event_key or event_title}|{who}'[:255],
+            source_ref=f'{_ev}|{who}'[:255],
             person_email=email,
             template_id=template_id,
             template_name=template_name,
