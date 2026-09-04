@@ -11,6 +11,7 @@ import {
   mergeTheme, mergeSettings, FONT_OPTIONS, pageCount, fieldPage, PUBLIC_FORMS_ORIGIN,
 } from './formConfig';
 import FormRenderer from './FormRenderer';
+import ReceiptEmailPanel from './ReceiptEmailPanel';
 import { useMe } from '../../context/MeContext';
 import useIsMobile from '../../hooks/useIsMobile';
 
@@ -731,6 +732,10 @@ function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink
           </div>
         </>
       )}
+
+      {/* The receipt this form sends. Beside the thank-you settings because
+          both answer "what happens after they submit". */}
+      <ReceiptEmailPanel form={form} onSettings={onSettings} S={P} />
 
       <div style={P.group}>Close date (optional)</div>
       <input type="date" style={P.select} value={s.close_date || ''} onChange={e => onSettings({ close_date: e.target.value })} />

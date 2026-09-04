@@ -3761,6 +3761,40 @@ def _send_form_confirmation(form, to_email, name, answers=None, edit_url=''):
     settings_json = form.settings or {}
     title = form.title or 'our form'
 
+    # A receipt written for THIS form, in the builder, wins over the generic
+    # one below. It is stored on the form (not in the shared template
+    # library) because it belongs to the form: delete the form and its
+    # wording goes with it, and the library never fills up with one-off
+    # copies. Only {{name}} and {{email}} are filled — never the answers,
+    # for the reason stated in this function's docstring.
+    own = (settings_json.get('receipt_email') or {}) if isinstance(
+        settings_json.get('receipt_email'), dict) else {}
+    if own.get('enabled') and str(own.get('html') or '').strip():
+        try:
+            from config.email_templates import render_tokens
+            ctx = {
+                'name': name or 'there',
+                'email': to_email,
+                'form_title': title,
+                'edit_url': edit_url or '',
+                'submitted_at': timezone.localtime(timezone.now()).strftime(
+                    '%d %B %Y at %H:%M'),
+            }
+            subject = render_tokens(
+                str(own.get('subject') or '').strip() or f'We received your response - {title}',
+                ctx)
+            body = render_tokens(str(own['html']), ctx)
+            from_addr = None
+            chosen = (settings_json.get('from_email') or '').strip()
+            if chosen and '@' in chosen and chosen.split('@', 1)[1].lower() in verified_sender_domains():
+                from_name = (settings_json.get('from_name') or '').strip()
+                from_addr = f'"{from_name}" <{chosen}>' if from_name else chosen
+            send_email(to=to_email, subject=subject, html_body=body,
+                       from_email=from_addr, enabled=True)
+            return
+        except Exception:  # noqa: BLE001 — fall through to the built-in receipt
+            pass
+
     # Only honour a custom sender under a domain SES has verified; a typo'd
     # address would otherwise be rejected silently and nobody would know.
     from_addr = None
