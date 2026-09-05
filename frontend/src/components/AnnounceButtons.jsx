@@ -22,6 +22,19 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
   const [stats, setStats] = useState(null);
   const timer = useRef(null);
 
+  // The "Plain edition" switch, ON by default. Plain sends the
+  // Primary-friendly version: a short note from a named person with one bare
+  // link - no picture, no buttons, no open or click tracking - and a
+  // title-only subject. Off sends the designed edition with its counters.
+  // Both choices are remembered in this browser.
+  const remembered = (key, fallback) => {
+    try { const v = window.localStorage.getItem(key); return v === null ? fallback : v; } catch { return fallback; }
+  };
+  const [plain, setPlain] = useState(() => remembered('announce.plain', '1') === '1');
+  const [fromName, setFromName] = useState(() => remembered('announce.from', ''));
+  const remember = (key, value) => { try { window.localStorage.setItem(key, value); } catch { /* private mode */ } };
+  const editionArgs = () => ({ plain: plain ? 1 : 0, from_name: fromName.trim() });
+
   const say = (m) => { setNote(m); window.setTimeout(() => setNote(''), 6000); };
 
   // While a send is in flight the row shows how far it has got. The worker
@@ -48,10 +61,10 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     const to = testTo || window.prompt('Send the test copy to which address?', '');
     if (!to) return;
     setBusy('test');
-    const res = await announceSend({ kind, ref: itemRef, test_to: to.trim() });
+    const res = await announceSend({ kind, ref: itemRef, test_to: to.trim(), ...editionArgs() });
     setBusy('');
     if (res?.error) return say(res.error);
-    say(res?.sent ? `Test sent to ${res.to}. It would reach ${res.would_reach} subscriber${res.would_reach === 1 ? '' : 's'}.`
+    say(res?.sent ? `${plain ? 'Plain' : 'Designed'} edition test sent to ${res.to}. It would reach ${res.would_reach} subscriber${res.would_reach === 1 ? '' : 's'}.`
                   : 'The test could not be sent.');
   };
 
@@ -62,9 +75,12 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     if (peek?.error) return say(peek.error);
     const n = peek?.to_send ?? 0;
     if (!n) return say(peek?.already_sent ? 'Every subscriber has already had this one.' : 'No subscribers yet.');
-    if (!window.confirm(`Email "${peek.item?.title || 'this item'}" to ${n} subscriber${n === 1 ? '' : 's'}?\n\nThis cannot be unsent.`)) return;
+    const edition = plain
+      ? `Plain edition (a personal note${fromName.trim() ? ` from ${fromName.trim()}` : ''}, no picture or buttons, no open/click counts)`
+      : 'Designed edition (picture, buttons, open/click counts)';
+    if (!window.confirm(`Email "${peek.item?.title || 'this item'}" to ${n} subscriber${n === 1 ? '' : 's'}?\n\n${edition}.\n\nThis cannot be unsent.`)) return;
     setBusy('send');
-    const res = await announceSend({ kind, ref: itemRef });
+    const res = await announceSend({ kind, ref: itemRef, ...editionArgs() });
     setBusy('');
     if (res?.error) return say(res.error);
     say(res.message || `Sending to ${res.total} people in the background.`);
@@ -134,6 +150,24 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
 
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      {/* Which edition goes out. Plain is the default because the aim is the
+          Primary tab: the designed edition's picture, buttons and counters
+          are exactly what Gmail files under Promotions. */}
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: compact ? 11.5 : 12.5,
+                      fontWeight: 700, color: 'var(--text-main)', cursor: 'pointer', whiteSpace: 'nowrap' }}
+             title="Plain: a short note from a named person with one link - no picture, buttons or open/click tracking - the best chance of the Primary tab. Off: the designed edition with counters.">
+        <input type="checkbox" checked={plain} disabled={!!busy}
+               onChange={(e) => { setPlain(e.target.checked); remember('announce.plain', e.target.checked ? '1' : '0'); }} />
+        Plain edition
+      </label>
+      {plain && (
+        <input type="text" value={fromName} placeholder="From name (e.g. the editor)" disabled={!!busy}
+               onChange={(e) => { setFromName(e.target.value); remember('announce.from', e.target.value); }}
+               title="Sent as this person on the usual address. Leave blank to send as Tiesverse."
+               style={{ height: compact ? 28 : 32, padding: '0 9px', border: '1px solid var(--outline-variant)',
+                        borderRadius: 8, background: 'var(--surface)', color: 'var(--text-main)',
+                        font: 'inherit', fontSize: compact ? 11.5 : 12.5, width: 190 }} />
+      )}
       <button type="button" style={btn} onClick={test} disabled={!!busy}
               title="Send one copy to an address so you can read it first">
         <Mail size={13} /> {busy === 'test' ? 'Sending…' : 'Test mail'}

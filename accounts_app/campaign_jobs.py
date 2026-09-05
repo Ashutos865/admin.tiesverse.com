@@ -819,6 +819,10 @@ def process_campaign(camp):
         # even though it had been delivered and logged.
         event_key = cfg.get('event_key') or ''
         event_type = cfg.get('event_type') or ''
+        # Where replies should land. The plain newsletter edition sets this so
+        # a reader who hits Reply reaches a person, not a bounce; other jobs
+        # leave it unset and SES uses the From address as before.
+        reply_to = cfg.get('reply_to') or None
         cert = cfg.get('certificate') or None
 
         cert_vars, cert_els, cert_tid, mapping, fname_pat = [], [], '', {}, 'certificate.pdf'
@@ -1076,7 +1080,7 @@ def process_campaign(camp):
             # link before sending to a thousand people.
             res = send_email(to, subject, body, from_email=source,
                              attachments=attachments, enabled=True, detailed=True,
-                             headers=send_headers)
+                             headers=send_headers, reply_to=reply_to)
             ok = res.get('ok')
 
             # One retry, then decide. Most failures at this layer are transient —
@@ -1086,7 +1090,7 @@ def process_campaign(camp):
                 time.sleep(1.5)
                 res = send_email(to, subject, body, from_email=source,
                                  attachments=attachments, enabled=True, detailed=True,
-                                 headers=send_headers)
+                                 headers=send_headers, reply_to=reply_to)
                 ok = res.get('ok')
 
                 if not ok and not cert and not is_test_send:

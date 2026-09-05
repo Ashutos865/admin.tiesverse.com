@@ -16,7 +16,7 @@ film, an Instagram post, a product site) that comes first, because it is where
 the work actually lives; the Tiesverse page follows. An item without its own
 link gets one button.
 
-  POST /api/mail/announce/   {kind, ref, test_to?}
+  POST /api/mail/announce/   {kind, ref, test_to?, plain?, from_name?}
        kind: blog | research | media | tech | article
        ref:  slug (blog, research) or id (media, tech, article)
        test_to: send one copy there and log nothing
@@ -274,6 +274,79 @@ def subject_for(item):
     return f'{title}'[:300]
 
 
+PLAIN_REPLY_TO = 'support@tiesverse.com'
+
+
+def _sender(tpl, name):
+    """The plain edition sends as a named person on the usual address.
+
+    Gmail's tab classifier weighs who a message is from as much as what it
+    says: a broadcast from "Tiesverse" reads as a list, the same words from a
+    named person read as a note. The address stays the verified one the
+    template resolves to, so authentication is unchanged.
+    """
+    from django.conf import settings
+    addr = tpl.from_email or getattr(settings, 'SES_FROM_EMAIL', 'noreply@tiesverse.com')
+    name = ' '.join(str(name or '').split())[:80] or getattr(tpl, 'from_name', '') or 'Tiesverse'
+    return f'"{name}" <{addr}>'
+
+
+def subject_plain(item):
+    """The plain edition's subject is the title, nothing else.
+
+    "..., our latest from the newsroom" and "New on Tiesverse:" are the
+    phrasing of a newsletter, and Gmail files newsletters under Promotions.
+    A bare title is how a person would write it.
+    """
+    return (item.get('title') or '').strip()[:300]
+
+
+def render_plain(item, name, sender=''):
+    """The Primary-friendly edition of an announcement.
+
+    Everything that marks the designed edition as a broadcast is left out on
+    purpose: no dark card, no logo lockup, no picture, no buttons, no open
+    pixel, no click-tracking redirect, no utm_ tags. What is left is what a
+    person would send - a greeting, two sentences, one bare link whose text
+    is the address itself, an invitation to reply, and a signature. The
+    unsubscribe is a single quiet line carrying {{unsubscribe_url}}, which
+    the worker and the test path both fill in; because the link is present
+    in the body neither appends the boxed footer.
+
+    The cost is real and deliberate: with no pixel and no redirect there is
+    no open or click count for a plain send. That is the trade - the
+    counters are exactly the signals that put the mail in Promotions.
+    """
+    label = (item.get('label') or '').lower()
+    what = 'a new piece from the newsroom' if 'newsroom' in label else 'a new piece'
+    link = item.get('direct_url') or item['site_url']
+    excerpt = (item.get('excerpt') or '').strip()
+    who = ' '.join(str(sender or '').split())[:80] or 'Tiesverse'
+    esc = _html.escape
+    para = 'style="margin:0 0 16px 0;"'
+    body = (
+        f'<p {para}>Hi {esc(name or "there")},</p>'
+        f'<p {para}>We have just published {what}: <strong>{esc(item["title"])}.</strong></p>'
+        + (f'<p {para}>{esc(excerpt)}</p>' if excerpt else '')
+        # Link text that is not the address: the plain-text part is written
+        # as "text: url", so an address as its own text came out twice.
+        + f'<p {para}><a href="{esc(link, quote=False)}" style="color:#1d4ed8;">Read it here</a></p>'
+        f'<p {para}>If you have a moment after reading, reply to this email and tell us what you '
+        f'think. It helps us decide what to publish next.</p>'
+        f'<p {para}>{esc(who)}<br>Tiesverse</p>'
+        f'<p style="margin:28px 0 0 0;font-size:12px;color:#6b7280;">To stop these emails, '
+        f'<a href="{{{{unsubscribe_url}}}}" style="color:#6b7280;">unsubscribe here</a>.</p>'
+    )
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0"></head>'
+        '<body style="margin:0;padding:24px 16px;background:#ffffff;color:#1f2937;'
+        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
+        'font-size:15px;line-height:1.6;">'
+        f'<div style="max-width:560px;margin:0 auto;">{body}</div></body></html>'
+    )
+
+
 def template():
     tpl, _ = EmailTemplate.objects.update_or_create(
         key=TPL_KEY,
@@ -363,17 +436,35 @@ def announce(request):
                          'engagement': _stats(kind, ref)})
 
     tpl = template()
-    subject = subject_for(item)
+    # ?plain=1 (the UI's "Plain edition" switch, on by default) sends the
+    # Primary-friendly edition: title-only subject, a note from a named
+    # person with a real Reply-To, no picture, buttons or tracking. Off, the
+    # designed edition goes out exactly as before, counters and all.
+    plain = str(data.get('plain') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+    from_name = ' '.join(str(data.get('from_name') or '').split())[:80]
+    from config.email_templates import resolve_from
+    subject = subject_plain(item) if plain else subject_for(item)
+    source = _sender(tpl, from_name) if plain else resolve_from(tpl)
+    reply_to = PLAIN_REPLY_TO if plain else None
+    body_src = (render_plain(item, '{{name}}', from_name) if plain
+                else render(item, '{{name}}', kind, ref, '{{email}}'))
 
     test_to = str(data.get('test_to') or '').strip().lower()
     if test_to:
-        from .unsubscribe import get_or_create_contact
+        from .unsubscribe import get_or_create_contact, unsubscribe_link
         contact = MailContact.objects.filter(email=test_to).first() or get_or_create_contact(test_to, name='')
         if contact is None:
             return Response({'error': 'That test address is not valid.'}, status=400)
-        ok = _send_with_unsubscribe(contact, tpl, subject,
-                                    render(item, contact.name or 'there', kind, ref, contact.email),
-                                    'newsletter_announce_test', event_key=f'{kind}:{ref}')
+        if plain:
+            # The worker fills {{unsubscribe_url}} per person; the test path
+            # has to do the same so the copy matches what the list will get.
+            body = render_plain(item, contact.name or 'there', from_name).replace(
+                '{{unsubscribe_url}}', unsubscribe_link(contact) or '')
+        else:
+            body = render(item, contact.name or 'there', kind, ref, contact.email)
+        ok = _send_with_unsubscribe(contact, tpl, subject, body,
+                                    'newsletter_announce_test', event_key=f'{kind}:{ref}',
+                                    reply_to=reply_to, from_email=source)
         return Response({'test': True, 'sent': ok, 'to': test_to, 'subject': subject,
                          'would_reach': len(todo)})
 
@@ -391,8 +482,9 @@ def announce(request):
     campaign = EmailCampaign.objects.create(
         name=f'{item["label"]}: {item["title"]}'[:200],
         template_key=tpl.key, template_name=tpl.name, subject=subject,
-        from_name=getattr(tpl, 'from_name', '') or '', from_email=resolve_from(tpl),
-        body_html=render(item, '{{name}}', kind, ref, '{{email}}'),
+        from_name=(from_name or 'Tiesverse') if plain else (getattr(tpl, 'from_name', '') or ''),
+        from_email=source,
+        body_html=body_src,
         recipient_count=len(todo), status='queued',
         created_by=(request.user.get_full_name() or request.user.get_username() or '')[:200],
     )
@@ -400,8 +492,9 @@ def announce(request):
         'recipients': [{'email': c.email, 'name': c.name or 'there'} for c in todo],
         'defaults': {},
         'subject_src': subject,
-        'body_src': render(item, '{{name}}', kind, ref, '{{email}}'),
-        'source': resolve_from(tpl),
+        'body_src': body_src,
+        'source': source,
+        'reply_to': reply_to,
         'email_field': 'email',
         'actor': (request.user.get_username() or '')[:200],
         'tpl_key': tpl.key, 'tpl_name': tpl.name,

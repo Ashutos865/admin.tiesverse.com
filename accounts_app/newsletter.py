@@ -113,22 +113,31 @@ def html_to_text(html, unsubscribe_url=''):
     return t
 
 
-def _send_with_unsubscribe(contact, tpl, subject, body, context, event_key=NEWSLETTER_EVENT):
+def _send_with_unsubscribe(contact, tpl, subject, body, context, event_key=NEWSLETTER_EVENT,
+                           reply_to=None, from_email=None):
     """Send one templated email to a contact with the unsubscribe headers and
-    footer every marketing message carries; logs it."""
+    footer every marketing message carries; logs it.
+
+    `from_email` overrides the template's sender (the plain newsletter edition
+    sends as a named person); `reply_to` sets where a reply lands. The footer
+    is only appended when the body does not already carry the unsubscribe
+    link - the same rule the broadcast worker applies - so a test copy and the
+    real send look the same and never show the link twice.
+    """
     from config.email_templates import resolve_from
     from config.email_utils import send_email
     from .unsubscribe import unsubscribe_headers, unsubscribe_link
     headers = unsubscribe_headers(contact) or None
     url = unsubscribe_link(contact)
-    if url:
+    if url and url not in body:
         footer = ('<div style="margin-top:28px;padding-top:16px;border-top:1px solid #e5e7eb;'
                   'font-family:Arial,sans-serif;font-size:12px;line-height:1.5;color:#6b7280;'
                   'text-align:center">You are receiving this because you subscribed at tiesverse.com.'
                   f'<br><a href="{url}" style="color:#6b7280;text-decoration:underline">Unsubscribe</a></div>')
         body = body.replace('</body>', footer + '</body>', 1) if '</body>' in body else body + footer
     res = send_email(contact.email, subject, body, text_body=html_to_text(body, url),
-                     from_email=resolve_from(tpl), enabled=True, detailed=True, headers=headers)
+                     from_email=from_email or resolve_from(tpl), enabled=True, detailed=True,
+                     headers=headers, reply_to=reply_to)
     ok = bool(res.get('ok')) if isinstance(res, dict) else bool(res)
     EmailSendLog.objects.create(
         recipient_email=contact.email, recipient_name=contact.name or '', template_key=tpl.key,
