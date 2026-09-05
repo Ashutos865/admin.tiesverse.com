@@ -16,7 +16,7 @@ film, an Instagram post, a product site) that comes first, because it is where
 the work actually lives; the Tiesverse page follows. An item without its own
 link gets one button.
 
-  POST /api/mail/announce/   {kind, ref, test_to?, plain?, from_name?, from_email?}
+  POST /api/mail/announce/   {kind, ref, test_to?, mode?=designed|light|plain, from_name?, from_email?}
        kind: blog | research | media | tech | article
        ref:  slug (blog, research) or id (media, tech, article)
        test_to: send one copy there and log nothing
@@ -185,16 +185,24 @@ def _button(url, text, primary=True):
             f'{_html.escape(text)}</a></td>')
 
 
-def render(item, name, kind='', ref='', email=''):
+def render(item, name, kind='', ref='', email='', track=True):
     """One item, one picture, one line of context, and the buttons.
 
     Links go out through our own counter so the admin can say how many people
     clicked, without a tracking service rewriting the address to a domain the
     reader does not recognise. `email` is only hashed, never stored.
+
+    `track=False` is the "light" edition: the same picture, buttons and
+    layout, but the links go straight to their destinations with no
+    utm_ tags and no counting redirect, and there is no open pixel. Those
+    are the parts a reader never sees and Gmail's tab classifier does.
     """
     from .clicks import pixel_url, track_url
-    site_url = tagged(item['site_url'], kind, ref, 'site-button')
-    direct_url = tagged(item.get('direct_url') or '', kind, ref, 'direct-button')
+    if not track:
+        kind, ref = '', ''      # no redirect, no pixel (both key off kind+ref)
+    site_url = tagged(item['site_url'], kind, ref, 'site-button') if track else item['site_url']
+    direct_url = (tagged(item.get('direct_url') or '', kind, ref, 'direct-button') if track
+                  else (item.get('direct_url') or ''))
     if kind and ref:
         site_url = track_url(ADMIN, site_url, kind, ref, 'site-button', email)
         if direct_url:
@@ -457,19 +465,33 @@ def announce(request):
     # Primary-friendly edition: title-only subject, a note from a named
     # person with a real Reply-To, no picture, buttons or tracking. Off, the
     # designed edition goes out exactly as before, counters and all.
-    plain = str(data.get('plain') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+    # Three editions. `mode` is the UI's switch; the older `plain=1` still
+    # means the plain edition.
+    #   designed  the picture, buttons and styled footer, with the open pixel,
+    #             counting redirects, utm_ tags and List-Unsubscribe headers -
+    #             the edition with open/click counts.
+    #   light     the same look with every invisible signal removed: no pixel,
+    #             no redirects, no utm_, no list headers, no separate Reply-To,
+    #             a title-only subject, a chosen sender. No counts.
+    #   plain     a text-only note from a person. No counts.
+    mode = str(data.get('mode') or '').strip().lower()
+    if mode not in ('designed', 'light', 'plain'):
+        mode = 'plain' if str(data.get('plain') or '').strip().lower() in ('1', 'true', 'yes', 'on') else 'designed'
+    plain = mode == 'plain'
+    quiet = mode in ('light', 'plain')
     from_name = ' '.join(str(data.get('from_name') or '').split())[:80]
     from_addr = str(data.get('from_email') or '').strip().lower()[:120]
     from config.email_templates import resolve_from
-    subject = subject_plain(item) if plain else subject_for(item)
-    source = _sender(tpl, from_name, from_addr) if plain else resolve_from(tpl)
-    # No separate Reply-To for the plain edition: a Reply-To that differs from
-    # From is itself a small mailing-list signal, and a person's mail has
-    # none. Replies go to the From address, which is why it should be a
-    # mailbox somebody reads.
+    subject = subject_plain(item) if quiet else subject_for(item)
+    source = _sender(tpl, from_name, from_addr) if quiet else resolve_from(tpl)
+    # No separate Reply-To in the quiet editions: a Reply-To that differs
+    # from From is itself a small mailing-list signal. Replies go to the
+    # From address, which is why it should be a mailbox somebody reads.
     reply_to = None
-    body_src = (render_plain(item, '{{name}}', from_name) if plain
-                else render(item, '{{name}}', kind, ref, '{{email}}'))
+    if plain:
+        body_src = render_plain(item, '{{name}}', from_name)
+    else:
+        body_src = render(item, '{{name}}', kind, ref, '{{email}}', track=not quiet)
 
     test_to = str(data.get('test_to') or '').strip().lower()
     if test_to:
@@ -483,11 +505,11 @@ def announce(request):
             body = render_plain(item, contact.name or 'there', from_name).replace(
                 '{{unsubscribe_url}}', unsubscribe_link(contact) or '')
         else:
-            body = render(item, contact.name or 'there', kind, ref, contact.email)
+            body = render(item, contact.name or 'there', kind, ref, contact.email, track=not quiet)
         ok = _send_with_unsubscribe(contact, tpl, subject, body,
                                     'newsletter_announce_test', event_key=f'{kind}:{ref}',
                                     reply_to=reply_to, from_email=source,
-                                    list_headers=not plain, text_only=plain)
+                                    list_headers=not quiet, text_only=plain)
         return Response({'test': True, 'sent': ok, 'to': test_to, 'subject': subject,
                          'would_reach': len(todo)})
 
@@ -505,7 +527,7 @@ def announce(request):
     campaign = EmailCampaign.objects.create(
         name=f'{item["label"]}: {item["title"]}'[:200],
         template_key=tpl.key, template_name=tpl.name, subject=subject,
-        from_name=(from_name or 'Tiesverse') if plain else (getattr(tpl, 'from_name', '') or ''),
+        from_name=(from_name or 'Tiesverse') if quiet else (getattr(tpl, 'from_name', '') or ''),
         from_email=source,
         body_html=body_src,
         recipient_count=len(todo), status='queued',
@@ -518,7 +540,7 @@ def announce(request):
         'body_src': body_src,
         'source': source,
         'reply_to': reply_to,
-        'list_headers': not plain,
+        'list_headers': not quiet,
         'text_only': plain,
         'email_field': 'email',
         'actor': (request.user.get_username() or '')[:200],

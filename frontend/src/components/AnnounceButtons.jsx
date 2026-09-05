@@ -30,7 +30,22 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
   const remembered = (key, fallback) => {
     try { const v = window.localStorage.getItem(key); return v === null ? fallback : v; } catch { return fallback; }
   };
-  const [plain, setPlain] = useState(() => remembered('announce.plain', '1') === '1');
+  // Three editions. "light" is the default: the designed look - picture,
+  // buttons, styled unsubscribe bar - with everything the reader never sees
+  // removed (open pixel, counting redirects, utm_ tags, list headers,
+  // separate Reply-To), a title-only subject and a chosen sender.
+  // "designed" is the original with open/click counts; "plain" is a
+  // text-only note from a person, the strongest case for the Primary tab.
+  const MODES = [
+    ['light', 'Designed, no tracking'],
+    ['designed', 'Designed + open/click counts'],
+    ['plain', 'Plain text note'],
+  ];
+  const [mode, setMode] = useState(() => {
+    const m = remembered('announce.mode', '');
+    if (m) return m;
+    return remembered('announce.plain', '') === '1' ? 'plain' : 'light';   // older switch
+  });
   const [fromName, setFromName] = useState(() => remembered('announce.from', ''));
   // The address the plain edition is sent from. Gmail learns per sender, and
   // mail@tiesverse.com carries a long promotional-tab history; a person's own
@@ -39,7 +54,8 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
   // where replies land, so it should be a mailbox somebody reads.
   const [fromEmail, setFromEmail] = useState(() => remembered('announce.from_email', ''));
   const remember = (key, value) => { try { window.localStorage.setItem(key, value); } catch { /* private mode */ } };
-  const editionArgs = () => ({ plain: plain ? 1 : 0, from_name: fromName.trim(), from_email: fromEmail.trim() });
+  const editionArgs = () => ({ mode, from_name: fromName.trim(), from_email: fromEmail.trim() });
+  const modeLabel = (MODES.find(([k]) => k === mode) || MODES[0])[1];
 
   const say = (m) => { setNote(m); window.setTimeout(() => setNote(''), 6000); };
 
@@ -70,7 +86,7 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     const res = await announceSend({ kind, ref: itemRef, test_to: to.trim(), ...editionArgs() });
     setBusy('');
     if (res?.error) return say(res.error);
-    say(res?.sent ? `${plain ? 'Plain' : 'Designed'} edition test sent to ${res.to}. It would reach ${res.would_reach} subscriber${res.would_reach === 1 ? '' : 's'}.`
+    say(res?.sent ? `${modeLabel} - test sent to ${res.to}. It would reach ${res.would_reach} subscriber${res.would_reach === 1 ? '' : 's'}.`
                   : 'The test could not be sent.');
   };
 
@@ -81,9 +97,12 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
     if (peek?.error) return say(peek.error);
     const n = peek?.to_send ?? 0;
     if (!n) return say(peek?.already_sent ? 'Every subscriber has already had this one.' : 'No subscribers yet.');
-    const edition = plain
-      ? `Plain edition (a personal note${fromName.trim() ? ` from ${fromName.trim()}` : ''}, no picture or buttons, no open/click counts)`
-      : 'Designed edition (picture, buttons, open/click counts)';
+    const who = fromName.trim() ? ` from ${fromName.trim()}` : '';
+    const edition = mode === 'designed'
+      ? 'Designed edition, with the open/click counters'
+      : mode === 'plain'
+        ? `Plain text note${who}, no picture or buttons, no open/click counts`
+        : `Designed edition${who}, no tracking (no open/click counts)`;
     if (!window.confirm(`Email "${peek.item?.title || 'this item'}" to ${n} subscriber${n === 1 ? '' : 's'}?\n\n${edition}.\n\nThis cannot be unsent.`)) return;
     setBusy('send');
     const res = await announceSend({ kind, ref: itemRef, ...editionArgs() });
@@ -159,14 +178,17 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
       {/* Which edition goes out. Plain is the default because the aim is the
           Primary tab: the designed edition's picture, buttons and counters
           are exactly what Gmail files under Promotions. */}
-      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: compact ? 11.5 : 12.5,
-                      fontWeight: 700, color: 'var(--text-main)', cursor: 'pointer', whiteSpace: 'nowrap' }}
-             title="Plain: a short note from a named person with one link - no picture, buttons or open/click tracking - the best chance of the Primary tab. Off: the designed edition with counters.">
-        <input type="checkbox" checked={plain} disabled={!!busy}
-               onChange={(e) => { setPlain(e.target.checked); remember('announce.plain', e.target.checked ? '1' : '0'); }} />
-        Plain edition
-      </label>
-      {plain && (
+      <select value={mode} disabled={!!busy}
+              onChange={(e) => { setMode(e.target.value); remember('announce.mode', e.target.value); }}
+              title={'Designed, no tracking: the picture, buttons and unsubscribe bar, with the open pixel, counting redirects, utm_ tags, list headers and separate Reply-To removed, a title-only subject and a chosen sender. No open/click counts.\n' +
+                     'Designed + counts: the original, with everything above included.\n' +
+                     'Plain text note: a text-only note from a person - the strongest case for the Primary tab.'}
+              style={{ height: compact ? 28 : 32, padding: '0 8px', border: '1px solid var(--outline-variant)',
+                       borderRadius: 8, background: 'var(--surface)', color: 'var(--text-main)',
+                       font: 'inherit', fontSize: compact ? 11.5 : 12.5, fontWeight: 700 }}>
+        {MODES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+      </select>
+      {mode !== 'designed' && (
         <>
           <input type="text" value={fromName} placeholder="From name (e.g. the editor)" disabled={!!busy}
                  onChange={(e) => { setFromName(e.target.value); remember('announce.from', e.target.value); }}
