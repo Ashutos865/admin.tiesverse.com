@@ -32,8 +32,14 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
   };
   const [plain, setPlain] = useState(() => remembered('announce.plain', '1') === '1');
   const [fromName, setFromName] = useState(() => remembered('announce.from', ''));
+  // The address the plain edition is sent from. Gmail learns per sender, and
+  // mail@tiesverse.com carries a long promotional-tab history; a person's own
+  // mailbox on the domain does not. Must be on tiesverse.com (the server
+  // refuses anything else and falls back to the default), and it is also
+  // where replies land, so it should be a mailbox somebody reads.
+  const [fromEmail, setFromEmail] = useState(() => remembered('announce.from_email', ''));
   const remember = (key, value) => { try { window.localStorage.setItem(key, value); } catch { /* private mode */ } };
-  const editionArgs = () => ({ plain: plain ? 1 : 0, from_name: fromName.trim() });
+  const editionArgs = () => ({ plain: plain ? 1 : 0, from_name: fromName.trim(), from_email: fromEmail.trim() });
 
   const say = (m) => { setNote(m); window.setTimeout(() => setNote(''), 6000); };
 
@@ -161,12 +167,20 @@ export default function AnnounceButtons({ kind, itemRef, testTo = '', compact = 
         Plain edition
       </label>
       {plain && (
-        <input type="text" value={fromName} placeholder="From name (e.g. the editor)" disabled={!!busy}
-               onChange={(e) => { setFromName(e.target.value); remember('announce.from', e.target.value); }}
-               title="Sent as this person on the usual address. Leave blank to send as Tiesverse."
-               style={{ height: compact ? 28 : 32, padding: '0 9px', border: '1px solid var(--outline-variant)',
-                        borderRadius: 8, background: 'var(--surface)', color: 'var(--text-main)',
-                        font: 'inherit', fontSize: compact ? 11.5 : 12.5, width: 190 }} />
+        <>
+          <input type="text" value={fromName} placeholder="From name (e.g. the editor)" disabled={!!busy}
+                 onChange={(e) => { setFromName(e.target.value); remember('announce.from', e.target.value); }}
+                 title="Sent as this person. Leave blank to send as Tiesverse."
+                 style={{ height: compact ? 28 : 32, padding: '0 9px', border: '1px solid var(--outline-variant)',
+                          borderRadius: 8, background: 'var(--surface)', color: 'var(--text-main)',
+                          font: 'inherit', fontSize: compact ? 11.5 : 12.5, width: 170 }} />
+          <input type="email" value={fromEmail} placeholder="From address @tiesverse.com" disabled={!!busy}
+                 onChange={(e) => { setFromEmail(e.target.value); remember('announce.from_email', e.target.value); }}
+                 title="Must be on tiesverse.com; replies land here, so use a mailbox somebody reads. Blank = mail@tiesverse.com, which Gmail already knows as a newsletter sender."
+                 style={{ height: compact ? 28 : 32, padding: '0 9px', border: '1px solid var(--outline-variant)',
+                          borderRadius: 8, background: 'var(--surface)', color: 'var(--text-main)',
+                          font: 'inherit', fontSize: compact ? 11.5 : 12.5, width: 210 }} />
+        </>
       )}
       <button type="button" style={btn} onClick={test} disabled={!!busy}
               title="Send one copy to an address so you can read it first">

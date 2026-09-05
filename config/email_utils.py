@@ -341,7 +341,12 @@ def send_email(
 
         from email.utils import formatdate
 
-        msg = MIMEMultipart('mixed')
+        # Text-only when there is no HTML and nothing attached: a single
+        # text/plain message, the shape a person's mail client sends. The
+        # usual multipart/mixed-around-alternative wrapper is the shape of
+        # generated mail, and Gmail's tab classifier reads structure too.
+        text_only = not html_body and not attachments
+        msg = MIMEText(text_body or '', 'plain', 'utf-8') if text_only else MIMEMultipart('mixed')
         msg['Subject'] = subject
         msg['From'] = from_addr
         msg['To'] = to
@@ -364,10 +369,11 @@ def send_email(
             del msg[key]                       # avoid duplicate headers on re-set
             msg[key] = value
 
-        alt = MIMEMultipart('alternative')
-        alt.attach(MIMEText(text_body or _text_from_html(html_body), 'plain', 'utf-8'))
-        alt.attach(MIMEText(html_body, 'html', 'utf-8'))
-        msg.attach(alt)
+        if not text_only:
+            alt = MIMEMultipart('alternative')
+            alt.attach(MIMEText(text_body or _text_from_html(html_body), 'plain', 'utf-8'))
+            alt.attach(MIMEText(html_body, 'html', 'utf-8'))
+            msg.attach(alt)
 
         for filename, data, subtype in (attachments or []):
             part = _attachment_part(filename, data, subtype)

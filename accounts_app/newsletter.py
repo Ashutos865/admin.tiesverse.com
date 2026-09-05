@@ -114,7 +114,7 @@ def html_to_text(html, unsubscribe_url=''):
 
 
 def _send_with_unsubscribe(contact, tpl, subject, body, context, event_key=NEWSLETTER_EVENT,
-                           reply_to=None, from_email=None):
+                           reply_to=None, from_email=None, list_headers=True, text_only=False):
     """Send one templated email to a contact with the unsubscribe headers and
     footer every marketing message carries; logs it.
 
@@ -123,11 +123,19 @@ def _send_with_unsubscribe(contact, tpl, subject, body, context, event_key=NEWSL
     is only appended when the body does not already carry the unsubscribe
     link - the same rule the broadcast worker applies - so a test copy and the
     real send look the same and never show the link twice.
+
+    `list_headers=False` leaves out List-Unsubscribe and its one-click
+    partner. They are the loudest "mailing list" signal a message can carry,
+    and Gmail requires them only above 5,000 messages a day to Gmail; our
+    busiest day to every provider combined was under 4,000. The visible
+    unsubscribe line in the body stays regardless, so opting out never gets
+    harder. `text_only=True` sends a single text/plain message with no HTML
+    part at all - the shape of a note from a person's mail client.
     """
     from config.email_templates import resolve_from
     from config.email_utils import send_email
     from .unsubscribe import unsubscribe_headers, unsubscribe_link
-    headers = unsubscribe_headers(contact) or None
+    headers = (unsubscribe_headers(contact) or None) if list_headers else None
     url = unsubscribe_link(contact)
     if url and url not in body:
         footer = ('<div style="margin-top:28px;padding-top:16px;border-top:1px solid #e5e7eb;'
@@ -135,7 +143,8 @@ def _send_with_unsubscribe(contact, tpl, subject, body, context, event_key=NEWSL
                   'text-align:center">You are receiving this because you subscribed at tiesverse.com.'
                   f'<br><a href="{url}" style="color:#6b7280;text-decoration:underline">Unsubscribe</a></div>')
         body = body.replace('</body>', footer + '</body>', 1) if '</body>' in body else body + footer
-    res = send_email(contact.email, subject, body, text_body=html_to_text(body, url),
+    res = send_email(contact.email, subject, '' if text_only else body,
+                     text_body=html_to_text(body, url),
                      from_email=from_email or resolve_from(tpl), enabled=True, detailed=True,
                      headers=headers, reply_to=reply_to)
     ok = bool(res.get('ok')) if isinstance(res, dict) else bool(res)

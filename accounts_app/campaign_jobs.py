@@ -823,6 +823,16 @@ def process_campaign(camp):
         # a reader who hits Reply reaches a person, not a bounce; other jobs
         # leave it unset and SES uses the From address as before.
         reply_to = cfg.get('reply_to') or None
+        # The plain newsletter edition sets both: no List-Unsubscribe headers
+        # (the loudest mailing-list signal; Gmail requires them only above
+        # 5,000 a day to Gmail, and our busiest day was under 4,000 to
+        # everyone) and a single text/plain message with no HTML part. The
+        # visible unsubscribe line in the body is kept either way.
+        list_headers = cfg.get('list_headers', True)
+        text_only = bool(cfg.get('text_only'))
+        # Function-level import: both modules are loaded by the time a job
+        # runs, so this cannot form an import cycle the way a top-level one could.
+        from accounts_app.newsletter import html_to_text as _html_to_text
         cert = cfg.get('certificate') or None
 
         cert_vars, cert_els, cert_tid, mapping, fname_pat = [], [], '', {}, 'certificate.pdf'
@@ -1038,7 +1048,7 @@ def process_campaign(camp):
                     from accounts_app.unsubscribe import (
                         get_or_create_contact, unsubscribe_headers)
                     _contact = get_or_create_contact(to, name=name)
-                    send_headers = unsubscribe_headers(_contact) or None
+                    send_headers = (unsubscribe_headers(_contact) or None) if list_headers else None
                     from accounts_app.unsubscribe import unsubscribe_link
                     unsub_url = unsubscribe_link(_contact)
                 except Exception:  # noqa: BLE001 — never block a send on this
@@ -1078,7 +1088,9 @@ def process_campaign(camp):
             # unsubscribing — but skipping the link meant a test looked nothing
             # like the real thing, so there was no way to check the unsubscribe
             # link before sending to a thousand people.
-            res = send_email(to, subject, body, from_email=source,
+            res = send_email(to, subject, '' if text_only else body,
+                             text_body=(_html_to_text(body, unsub_url) if text_only else None),
+                             from_email=source,
                              attachments=attachments, enabled=True, detailed=True,
                              headers=send_headers, reply_to=reply_to)
             ok = res.get('ok')
@@ -1088,7 +1100,9 @@ def process_campaign(camp):
             # fixes them. A second failure means something is actually wrong.
             if not ok:
                 time.sleep(1.5)
-                res = send_email(to, subject, body, from_email=source,
+                res = send_email(to, subject, '' if text_only else body,
+                                 text_body=(_html_to_text(body, unsub_url) if text_only else None),
+                                 from_email=source,
                                  attachments=attachments, enabled=True, detailed=True,
                                  headers=send_headers, reply_to=reply_to)
                 ok = res.get('ok')

@@ -16,7 +16,7 @@ film, an Instagram post, a product site) that comes first, because it is where
 the work actually lives; the Tiesverse page follows. An item without its own
 link gets one button.
 
-  POST /api/mail/announce/   {kind, ref, test_to?, plain?, from_name?}
+  POST /api/mail/announce/   {kind, ref, test_to?, plain?, from_name?, from_email?}
        kind: blog | research | media | tech | article
        ref:  slug (blog, research) or id (media, tech, article)
        test_to: send one copy there and log nothing
@@ -277,16 +277,25 @@ def subject_for(item):
 PLAIN_REPLY_TO = 'support@tiesverse.com'
 
 
-def _sender(tpl, name):
-    """The plain edition sends as a named person on the usual address.
+SENDER_DOMAIN = 'tiesverse.com'
+
+
+def _sender(tpl, name, addr=''):
+    """The plain edition sends as a named person, on a chosen address.
 
     Gmail's tab classifier weighs who a message is from as much as what it
-    says: a broadcast from "Tiesverse" reads as a list, the same words from a
-    named person read as a note. The address stays the verified one the
-    template resolves to, so authentication is unchanged.
+    says, and it learns per sender: mail@tiesverse.com has sent thousands of
+    promotional-tab messages, so anything from it starts with that history.
+    A person's own mailbox on the domain has no such history. Any address on
+    the verified domain is signed the same way, so authentication is
+    unchanged whichever is chosen; an address off the domain is refused and
+    the template's default used instead.
     """
+    import re as _re
     from django.conf import settings
-    addr = tpl.from_email or getattr(settings, 'SES_FROM_EMAIL', 'noreply@tiesverse.com')
+    addr = (addr or '').strip().lower()
+    if not _re.fullmatch(r'[a-z0-9._+-]+@' + _re.escape(SENDER_DOMAIN), addr):
+        addr = tpl.from_email or getattr(settings, 'SES_FROM_EMAIL', 'noreply@tiesverse.com')
     name = ' '.join(str(name or '').split())[:80] or getattr(tpl, 'from_name', '') or 'Tiesverse'
     return f'"{name}" <{addr}>'
 
@@ -316,11 +325,19 @@ def render_plain(item, name, sender=''):
     The cost is real and deliberate: with no pixel and no redirect there is
     no open or click count for a plain send. That is the trade - the
     counters are exactly the signals that put the mail in Promotions.
+
+    The HTML here is only the source the plain-text part is derived from:
+    a plain send goes out text-only (see _send_with_unsubscribe and the
+    worker), with no List-Unsubscribe headers and no separate Reply-To.
     """
     label = (item.get('label') or '').lower()
     what = 'a new piece from the newsroom' if 'newsroom' in label else 'a new piece'
     link = item.get('direct_url') or item['site_url']
-    excerpt = (item.get('excerpt') or '').strip()
+    # A newsroom item's "excerpt" is its tag list joined with commas (see
+    # _media): a caption under a picture, not a sentence. In a note it would
+    # read as "Geopolitics, Insurgency, Manipur." dropped mid-letter, so the
+    # plain edition leaves it out for those and keeps real excerpts elsewhere.
+    excerpt = '' if 'newsroom' in label else (item.get('excerpt') or '').strip()
     who = ' '.join(str(sender or '').split())[:80] or 'Tiesverse'
     esc = _html.escape
     para = 'style="margin:0 0 16px 0;"'
@@ -442,10 +459,15 @@ def announce(request):
     # designed edition goes out exactly as before, counters and all.
     plain = str(data.get('plain') or '').strip().lower() in ('1', 'true', 'yes', 'on')
     from_name = ' '.join(str(data.get('from_name') or '').split())[:80]
+    from_addr = str(data.get('from_email') or '').strip().lower()[:120]
     from config.email_templates import resolve_from
     subject = subject_plain(item) if plain else subject_for(item)
-    source = _sender(tpl, from_name) if plain else resolve_from(tpl)
-    reply_to = PLAIN_REPLY_TO if plain else None
+    source = _sender(tpl, from_name, from_addr) if plain else resolve_from(tpl)
+    # No separate Reply-To for the plain edition: a Reply-To that differs from
+    # From is itself a small mailing-list signal, and a person's mail has
+    # none. Replies go to the From address, which is why it should be a
+    # mailbox somebody reads.
+    reply_to = None
     body_src = (render_plain(item, '{{name}}', from_name) if plain
                 else render(item, '{{name}}', kind, ref, '{{email}}'))
 
@@ -464,7 +486,8 @@ def announce(request):
             body = render(item, contact.name or 'there', kind, ref, contact.email)
         ok = _send_with_unsubscribe(contact, tpl, subject, body,
                                     'newsletter_announce_test', event_key=f'{kind}:{ref}',
-                                    reply_to=reply_to, from_email=source)
+                                    reply_to=reply_to, from_email=source,
+                                    list_headers=not plain, text_only=plain)
         return Response({'test': True, 'sent': ok, 'to': test_to, 'subject': subject,
                          'would_reach': len(todo)})
 
@@ -495,6 +518,8 @@ def announce(request):
         'body_src': body_src,
         'source': source,
         'reply_to': reply_to,
+        'list_headers': not plain,
+        'text_only': plain,
         'email_field': 'email',
         'actor': (request.user.get_username() or '')[:200],
         'tpl_key': tpl.key, 'tpl_name': tpl.name,
