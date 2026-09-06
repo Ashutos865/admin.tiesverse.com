@@ -3490,29 +3490,18 @@ def _generate_certificate_pdf(template_id, data):
     which field was wrong. The body is now folded into the message, so the next
     failure of this kind names itself.
     """
-    import json
-    import urllib.error
-    import urllib.request
-    from django.conf import settings as _s
-    base = _s.CERTIFICATE_GENERATOR_API_URL.rstrip('/')
-    req = urllib.request.Request(
-        f"{base}/api/templates/{template_id}/generate",
-        data=json.dumps({'data': data or {}}).encode(),
-        headers={'Content-Type': 'application/json', 'Accept': 'application/pdf'},
-        method='POST',
-    )
+    # One renderer, shared with campaigns and the career portal: the template's
+    # blank original with every element drawn by accounts_app.campaign_jobs
+    # (overlay_values), compressed under the same 500 KB ceiling. The external
+    # generator's text engine — which wrapped a long name onto two lines at
+    # half the size, and drew nothing at all in a box shorter than its line —
+    # no longer draws webinar certificates. The verification QR is stamped by
+    # the caller (_stamp_verify_qr) as before.
+    from accounts_app.campaign_jobs import render_certificate
     try:
-        with urllib.request.urlopen(req, timeout=90) as r:
-            pdf = r.read()
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(f'{exc.code} {_cert_api_detail(exc)}') from None
-    # Same 500 KB ceiling every other certificate path honours: Gmail and
-    # Outlook bounce large attachments, and this template renders at ~2.8 MB.
-    try:
-        from accounts_app.campaign_jobs import compress_pdf
-        pdf = compress_pdf(pdf, target_kb=500) or pdf
-    except Exception:  # noqa: BLE001 — never fail a send over compression
-        pass
+        pdf = render_certificate(template_id, data or {}, cert_id='', compress=True)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f'certificate could not be rendered: {exc}') from None
     return pdf
 
 

@@ -213,89 +213,189 @@ def _font_for(el):
     for c in candidates:
         if c in fonts:
             return fonts[c]
-    if bold and italic:
-        return 'Helvetica-BoldOblique'
-    if bold:
-        return 'Helvetica-Bold'
-    if italic:
-        return 'Helvetica-Oblique'
-    return 'Helvetica'
+    return _standard_font(fam, bold, italic)
 
 
-def overlay_values(pdf_bytes, text_elements, values, design_w, design_h):
-    """Draw the real variable values onto the generated certificate ourselves —
-    the external generator doesn't substitute {{tokens}} reliably, so we stamp
-    each placeholder element's text at its exact position/font/colour. Never
-    raises; returns the original PDF if anything goes wrong."""
+def _standard_font(family, bold, italic):
+    """reportlab's built-in faces for the generator's system families, so a
+    template laid out in Times or Courier is not silently drawn in Helvetica."""
+    fam = (family or '').lower()
+    if 'times' in fam:
+        return {(False, False): 'Times-Roman', (True, False): 'Times-Bold',
+                (False, True): 'Times-Italic', (True, True): 'Times-BoldItalic'}[(bold, italic)]
+    base = 'Courier' if 'courier' in fam else 'Helvetica'
+    return base + {(False, False): '', (True, False): '-Bold',
+                   (False, True): '-Oblique', (True, True): '-BoldOblique'}[(bold, italic)]
+
+
+def _rgb_from_hex(value, default=(0, 0, 0)):
     try:
+        from reportlab.lib.colors import HexColor
+        return HexColor(value or '#000000')
+    except Exception:  # noqa: BLE001
+        from reportlab.lib.colors import Color
+        return Color(*default)
+
+
+def fitted_font_size(text_lines, font, size, inner_w, char_space=0.0, floor=7.0):
+    """The one fit rule: shrink in 0.5 pt steps until the widest line fits the
+    room the element has, never below the floor. Mirrored in the editor
+    (certificateTextObjects.fittedFontSize) so the studio shows the size the
+    PDF will carry."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    def widest(fs):
+        return max((stringWidth(line, font, fs) + char_space * max(0, len(line) - 1))
+                   for line in text_lines)
+
+    fs = float(size)
+    if not inner_w:
+        return fs
+    while fs > floor and widest(fs) > inner_w:
+        fs -= 0.5
+    return fs
+
+
+def overlay_values(pdf_bytes, text_elements, values, design_w, design_h, draw_static=True):
+    """Draw the template's elements onto the blank certificate — THE renderer.
+
+    Every path that issues a certificate (campaign worker, career portal,
+    webinar screen) comes through here, starting from the template's untouched
+    original.pdf, so the same template gives the same PDF whichever screen sent
+    it and the external generator's text engine is out of the picture.
+
+    Rules, shared with the studio's preview:
+      - (x, y) is the element box's top-left in the design's points; a page of
+        another size is scaled proportionally.
+      - Text never wraps. A line wider than the box shrinks in 0.5 pt steps to
+        a 7 pt floor (fitted_font_size).
+      - The baseline sits (line_h - fs) / 2 + 0.80 * fs below the top of the
+        line box; several lines stack by line_h; vertical_align places the
+        block inside the box (top by default).
+      - Static text (no {{token}}) is drawn too, unless draw_static is False;
+        a {{qr}} element is never drawn as text (add_verify_qr paints it);
+        an image element with an embedded data: URI is drawn as an image.
+      - Letter spacing, rotation about the box centre, text opacity and
+        text_transform are honoured. Underline and borders are not.
+    Never raises; returns the input PDF if anything goes wrong.
+    """
+    try:
+        import base64
         from io import BytesIO
         from reportlab.pdfgen import canvas
-        from reportlab.lib.colors import HexColor
         from reportlab.pdfbase.pdfmetrics import stringWidth
+        from reportlab.lib.utils import ImageReader
         from pypdf import PdfReader, PdfWriter
 
-        toks = [e for e in (text_elements or []) if _TOKEN_RE.search(e.get('content', '') or '')]
-        if not toks:
+        def is_qr(e):
+            return bool(re.search(r'\{\{\s*qr\s*\}\}', e.get('content', '') or '', re.I))
+
+        drawable = []
+        for e in (text_elements or []):
+            kind = (e.get('element_type') or 'text').lower()
+            if kind == 'image':
+                if str(e.get('image_src') or '').startswith('data:'):
+                    drawable.append(e)
+                continue
+            if is_qr(e):
+                continue
+            if not draw_static and not _TOKEN_RE.search(e.get('content', '') or ''):
+                continue
+            drawable.append(e)
+        if not drawable:
             return pdf_bytes
 
         reader = PdfReader(BytesIO(pdf_bytes))
         writer = PdfWriter()
         for pi, page in enumerate(reader.pages):
-            pw, ph = float(page.mediabox.width), float(page.mediabox.height)
+            # The studio (pdf.js) shows the page's VISIBLE box, and that box does
+            # not always start at (0, 0): one live artwork has its origin at
+            # y = 8.58, which put every stamped value 9 pt low. Draw relative to
+            # the visible box, as the editor's coordinates are.
+            box = page.cropbox if page.cropbox is not None else page.mediabox
+            ox, oy = float(box.left), float(box.bottom)
+            pw, ph = float(box.width), float(box.height)
             sx = pw / (design_w or pw)
             sy = ph / (design_h or ph)
-            page_els = [e for e in toks if int(e.get('page_number', 1) or 1) == pi + 1]
+            page_els = [e for e in drawable if int(e.get('page_number', 1) or 1) == pi + 1]
             if page_els:
                 buf = BytesIO()
                 c = canvas.Canvas(buf, pagesize=(pw, ph))
-                for e in page_els:
+                c.translate(ox, oy)
+                for e in sorted(page_els, key=lambda el: float(el.get('z_index') or 0)):
+                    ex, ey = float(e.get('x', 0)) * sx, float(e.get('y', 0)) * sy
+                    ew, eh = float(e.get('width', 0)) * sx, float(e.get('height', 0)) * sy
+                    rotation = float(e.get('rotation') or 0)
+                    c.saveState()
+                    if rotation:
+                        # CSS rotates clockwise for a positive angle about the
+                        # box centre; reportlab rotates counter-clockwise.
+                        cx, cy = ex + ew / 2.0, ph - (ey + eh / 2.0)
+                        c.translate(cx, cy)
+                        c.rotate(-rotation)
+                        c.translate(-cx, -cy)
+                    opacity = e.get('text_opacity')
+                    if opacity is not None and 0 <= float(opacity) < 1:
+                        c.setFillAlpha(float(opacity))
+
+                    if (e.get('element_type') or 'text').lower() == 'image':
+                        try:
+                            raw = base64.b64decode(str(e['image_src']).split(',', 1)[1])
+                            c.drawImage(ImageReader(BytesIO(raw)), ex, ph - ey - eh, ew, eh,
+                                        mask='auto', preserveAspectRatio=True)
+                        except Exception:  # noqa: BLE001 — a bad image must not lose the text
+                            pass
+                        c.restoreState()
+                        continue
+
                     text = _TOKEN_RE.sub(lambda m: str(values.get(m.group(1).lower(), '') or ''),
                                          e.get('content', '') or '').strip()
                     if not text:
+                        c.restoreState()
                         continue
-                    # Match the editor's box model: (x,y) is the element box's TOP-LEFT,
-                    # text is laid out inside it honouring padding, vertical_align and
-                    # line_height (top-anchored by default — NOT centred).
-                    ex, ey = float(e.get('x', 0)) * sx, float(e.get('y', 0)) * sy
-                    ew, eh = float(e.get('width', 0)) * sx, float(e.get('height', 0)) * sy
+                    transform = (e.get('text_transform') or 'none').lower()
+                    if transform == 'uppercase':
+                        text = text.upper()
+                    elif transform == 'lowercase':
+                        text = text.lower()
+                    elif transform == 'capitalize':
+                        text = text.title()
+                    lines = text.split('\n')
+
                     pl = float(e.get('padding_left', 0) or 0) * sx
                     pr = float(e.get('padding_right', 0) or 0) * sx
                     pt = float(e.get('padding_top', 0) or 0) * sy
                     pb = float(e.get('padding_bottom', 0) or 0) * sy
-                    fs = max(6.0, float(e.get('font_size', 24)) * sy)
                     font = _font_for(e)
+                    char_space = float(e.get('letter_spacing') or 0) * sx
                     inner_w = max(0.0, ew - pl - pr)
-                    # Shrink to fit the box width (the design's auto-fit behaviour).
-                    while fs > 7 and inner_w and stringWidth(text, font, fs) > inner_w:
-                        fs -= 0.5
-                    tw = stringWidth(text, font, fs)
-                    align = (e.get('text_align') or 'left').lower()
-                    if align == 'center':
-                        tx = ex + pl + max(0, (inner_w - tw) / 2)
-                    elif align == 'right':
-                        tx = ex + pl + max(0, inner_w - tw)
-                    else:
-                        tx = ex + pl
-                    # Vertical: the CSS line box height is font_size * line_height; the
-                    # glyph baseline sits ~0.8 of the font size below the line-box top.
+                    fs = fitted_font_size(lines, font, max(6.0, float(e.get('font_size', 24)) * sy),
+                                          inner_w, char_space)
                     line_h = fs * float(e.get('line_height', 1.2) or 1.2)
+                    block_h = line_h * len(lines)
                     valign = (e.get('vertical_align') or 'top').lower()
                     inner_h = max(0.0, eh - pt - pb)
                     if valign == 'middle':
-                        top_from_box = pt + max(0.0, (inner_h - line_h) / 2.0)
+                        top_from_box = pt + max(0.0, (inner_h - block_h) / 2.0)
                     elif valign == 'bottom':
-                        top_from_box = pt + max(0.0, inner_h - line_h)
-                    else:                       # top (default)
+                        top_from_box = pt + max(0.0, inner_h - block_h)
+                    else:
                         top_from_box = pt
-                    # distance from the page top down to the glyph baseline
-                    baseline_from_top = ey + top_from_box + (line_h - fs) / 2.0 + fs * 0.80
-                    baseline = ph - baseline_from_top
-                    try:
-                        c.setFillColor(HexColor(e.get('text_color') or '#000000'))
-                    except Exception:  # noqa: BLE001
-                        c.setFillColor(HexColor('#000000'))
+                    align = (e.get('text_align') or 'left').lower()
+
+                    c.setFillColor(_rgb_from_hex(e.get('text_color')))
                     c.setFont(font, fs)
-                    c.drawString(tx, baseline, text)
+                    for i, line in enumerate(lines):
+                        tw = stringWidth(line, font, fs) + char_space * max(0, len(line) - 1)
+                        if align == 'center':
+                            tx = ex + pl + max(0.0, (inner_w - tw) / 2.0)
+                        elif align == 'right':
+                            tx = ex + pl + max(0.0, inner_w - tw)
+                        else:
+                            tx = ex + pl
+                        baseline_from_top = ey + top_from_box + i * line_h + (line_h - fs) / 2.0 + fs * 0.80
+                        c.drawString(tx, ph - baseline_from_top, line, charSpace=char_space)
+                    c.restoreState()
                 c.save()
                 buf.seek(0)
                 page.merge_page(PdfReader(buf).pages[0])
@@ -304,7 +404,61 @@ def overlay_values(pdf_bytes, text_elements, values, design_w, design_h):
         writer.write(out)
         return out.getvalue()
     except Exception:  # noqa: BLE001 — overlay must never break the send
+        logger.exception('overlay_values failed; returning the input PDF')
         return pdf_bytes
+
+
+_template_lock = threading.Lock()
+_template_cache = {}     # template_id -> (fetched_at, template_json, original_pdf_bytes)
+TEMPLATE_CACHE_SECONDS = 300
+
+
+def template_and_original(template_id):
+    """The template's layout JSON and its untouched original.pdf, fetched once
+    and kept for five minutes — a broadcast to hundreds of people must not
+    download the same artwork hundreds of times. Raises if either fetch fails."""
+    now = time.time()
+    with _template_lock:
+        hit = _template_cache.get(template_id)
+        if hit and now - hit[0] < TEMPLATE_CACHE_SECONDS:
+            return hit[1], hit[2]
+    tpl = generator_get_template(template_id) or {}
+    original = generator_original(template_id)
+    if not original or original[:4] != b'%PDF':
+        raise RuntimeError('the template original PDF could not be fetched')
+    with _template_lock:
+        _template_cache[template_id] = (now, tpl, original)
+    return tpl, original
+
+
+def render_certificate(template_id, values, cert_id='', template=None, original=None, compress=True):
+    """Produce one certificate PDF the one way every screen now shares:
+    the template's blank original + overlay_values for every element + the
+    verification QR (when an id is issued) + compression under CERT_MAX_KB.
+
+    values: {variable: value}, any case; the certificate id should be in it
+    under its variable name if the design prints it.
+    Raises when the template or its original cannot be fetched; the drawing
+    steps themselves never raise.
+    """
+    if template is None or original is None:
+        tpl, blank = template_and_original(template_id)
+        template = template or tpl
+        original = original or blank
+    els = template.get('text_elements') or []
+    pages = template.get('pages') or []
+    design_w = float((pages[0].get('width') if pages else 0) or 842.0)
+    design_h = float((pages[0].get('height') if pages else 0) or 595.0)
+    lc_values = {str(k).lower(): ('' if v is None else str(v)) for k, v in (values or {}).items()}
+    pdf = overlay_values(original, els, lc_values, design_w, design_h)
+    if cert_id:
+        pdf = add_verify_qr(pdf, cert_id, design_w, design_h, els)
+    if compress:
+        try:
+            pdf = compress_pdf(pdf, target_kb=int(getattr(settings, 'CERT_MAX_KB', 500)))
+        except Exception:  # noqa: BLE001
+            pass
+    return pdf
 
 
 def build_cert_data(cert_vars, mapping, row):
@@ -372,53 +526,22 @@ def generate_single_certificate(template_id, values, id_var=None):
     # for other generator vars, and ZW for the vars WE stamp (the generator requires
     # a non-empty value — a plain space is rejected 422 — and ZW is invisible; if it
     # shows as a ⊠ box our overlay covers it).
-    gen_data = {}
-    for v in cert_vars:
-        name = str(v.get('name')).lower()
-        if v.get('generator_enabled'):
-            gen_data[name] = cert_id if (id_pick and name == id_pick.lower()) else ''
-        else:
-            gen_data[name] = ZW
-
-    pdf, gen_error = None, ''
-    for _ in range(2):   # one retry on transient failure
+    # One renderer for every certificate: the template's blank original with
+    # every value — the minted ID included — drawn by overlay_values, then the
+    # QR, then compression (render_certificate). The generator's own text
+    # engine, which wrapped long names and halved their font, is no longer
+    # asked to draw anything.
+    values = dict(lc_values)
+    if id_pick and cert_id:
+        values[id_pick.lower()] = cert_id
+    gen_error = ''
+    for _ in range(2):   # one retry on a transient fetch failure
         try:
-            pdf = generator_generate(template_id, gen_data)
-            break
+            pdf = render_certificate(template_id, values, cert_id=cert_id, template=tpl)
+            return pdf, cert_id, ''
         except Exception as exc:  # noqa: BLE001
             gen_error = str(exc)[:200]
-    if pdf is None:
-        return None, '', f'certificate not generated: {gen_error}'[:300]
-
-    # Stamp the real values onto the placeholders (generator-enabled vars, incl. the
-    # ID, are rendered by the generator itself, so we skip them here).
-    gen_names = {str(v.get('name')).lower() for v in cert_vars if v.get('generator_enabled')}
-    overlay = {name: lc_values.get(name, '') for name in
-               (str(v.get('name')).lower() for v in cert_vars) if name not in gen_names}
-    # The {{qr}} placeholder is drawn as an image (below), not as text — keep it
-    # out of the text overlay so its literal token never gets stamped.
-    text_els = [e for e in (cert_els or []) if '{{qr}}' not in (e.get('content', '') or '').lower()]
-    # Render the values (each step independent so one failing never skips the next,
-    # and — critically — never skips compression, which must ALWAYS run last).
-    try:
-        pdf = overlay_values(pdf, text_els, overlay, design_w, design_h)
-    except Exception:  # noqa: BLE001
-        pass
-    if cert_id:
-        # A cert with an ID gets a verification QR → /verify?id=<id>. It goes where a
-        # {{qr}} field is placed in the template, else the bottom-right corner.
-        try:
-            pdf = add_verify_qr(pdf, cert_id, design_w, design_h, cert_els)
-        except Exception:  # noqa: BLE001
-            pass
-    # Compression is its OWN step so a failure above can never leave a heavy PDF
-    # uncompressed. compress_pdf itself never raises (falls back to input).
-    try:
-        pdf = compress_pdf(pdf, target_kb=int(getattr(settings, 'CERT_MAX_KB', 500)))
-    except Exception:  # noqa: BLE001
-        pass
-
-    return pdf, cert_id, ''
+    return None, '', f'certificate not generated: {gen_error}'[:300]
 
 
 def add_verify_qr(pdf_bytes, cert_id, design_w, design_h, text_elements=None):
@@ -450,10 +573,14 @@ def add_verify_qr(pdf_bytes, cert_id, design_w, design_h, text_elements=None):
         writer = PdfWriter()
         for pi, page in enumerate(reader.pages):
             if pi == 0:
-                pw, ph = float(page.mediabox.width), float(page.mediabox.height)
+                # Relative to the VISIBLE box, like the studio's coordinates
+                # (see overlay_values): its origin is not always (0, 0).
+                box = page.cropbox if page.cropbox is not None else page.mediabox
+                pw, ph = float(box.width), float(box.height)
                 sx = pw / (design_w or pw); sy = ph / (design_h or ph)
                 buf = BytesIO()
                 c = canvas.Canvas(buf, pagesize=(pw, ph))
+                c.translate(float(box.left), float(box.bottom))
                 if qr_el is not None:
                     # square QR that fits the placed box, CENTERED inside it — a
                     # wide box (the editor's default element shape) must not pin

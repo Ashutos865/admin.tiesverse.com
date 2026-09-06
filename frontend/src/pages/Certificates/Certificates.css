@@ -2038,3 +2038,60 @@
   outline: none;
   white-space: pre;
 }
+
+.cert-text-line {
+  display: block;
+  width: 100%;
+  text-align: inherit;
+}
+
+/* ── Batch fit report (Generate page): what the fit rule will do to each row ── */
+.certificate-fit-report {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid #c7c4d8;
+  border-radius: 12px;
+  background: #f8fafc;
+  font-size: 12.5px;
+}
+
+.certificate-fit-report.is-ok { border-color: #bbf7d0; background: #f0fdf4; }
+.certificate-fit-report.is-warn { border-color: #fde68a; background: #fffbeb; }
+.certificate-fit-report.is-bad { border-color: #fecaca; background: #fef2f2; }
+
+.certificate-fit-summary {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.certificate-fit-summary svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+.certificate-fit-report.is-ok .certificate-fit-summary svg { color: #16a34a; }
+.certificate-fit-report.is-warn .certificate-fit-summary svg { color: #d97706; }
+.certificate-fit-report.is-bad .certificate-fit-summary svg { color: #b91c1c; }
+.certificate-fit-summary strong { display: block; font-size: 13px; color: #0b1c30; }
+.certificate-fit-summary span { display: block; margin-top: 2px; color: #4b5563; line-height: 1.45; }
+
+.certificate-fit-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.certificate-fit-list li {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 2fr auto;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.7);
+  color: #374151;
+}
+
+.certificate-fit-list li.is-bad { color: #991b1b; background: rgba(254, 226, 226, 0.6); }
+.certificate-fit-list li.certificate-fit-more { display: block; color: #6b7280; background: transparent; }
+.certificate-fit-row { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.certificate-fit-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.certificate-fit-size { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }

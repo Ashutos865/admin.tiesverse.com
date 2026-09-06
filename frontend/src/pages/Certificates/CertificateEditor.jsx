@@ -56,6 +56,7 @@ import {
   TEXT_MIN_FONT,
   TEXT_STYLE_KEYS,
   adoptTextObject,
+  baselineShift,
   fittedFontSize,
   isQrElement,
   isTextObject,
@@ -685,6 +686,11 @@ const CertificateEditor = () => {
           onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); finishEditing(); } }}
         />
       );
+    } else if (textObject) {
+      // Preview parity: nudge the glyphs onto the baseline the PDF renderer
+      // uses, so the studio shows the exact line the certificate will carry.
+      const shift = baselineShift({ ...element, font_size: shownSize }) * zoom;
+      body = <span className="cert-text-line" style={{ transform: `translateY(${shift.toFixed(2)}px)` }}>{content}</span>;
     } else body = content;
 
     return (

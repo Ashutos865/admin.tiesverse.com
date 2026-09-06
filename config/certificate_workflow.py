@@ -612,3 +612,95 @@ def certificate_records_csv(request):
     for data in record_data:
         writer.writerow({key: data.get(key, '') for key in fieldnames})
     return HttpResponse(buffer.getvalue(), content_type='text/csv')
+
+
+# ── Rendering through the ONE renderer ───────────────────────────────────────
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def certificate_render(request):
+    """Render certificates from the studio's Generate screen with the same
+    renderer every send uses (accounts_app.campaign_jobs.render_certificate):
+    the template's blank original with every element drawn by us, so a
+    download here is the PDF a campaign or webinar send would attach.
+
+    Body: { template_id, rows: [{variable: value}, ...], filename_var?: 'name' }
+    One row answers with the PDF; several answer with a ZIP of PDFs. The
+    X-Generated-Count / X-Generation-Error-Count headers match the generator's
+    batch endpoint the screen used before. Nothing is recorded: this is the
+    manual download path, not an issue. Capped at 500 rows per call.
+    """
+    import zipfile
+    from accounts_app.campaign_jobs import render_certificate, template_and_original
+
+    data = request.data or {}
+    template_id = str(data.get('template_id') or '').strip()
+    rows = data.get('rows') or []
+    if not template_id or not isinstance(rows, list) or not rows:
+        return JsonResponse({'detail': 'template_id and at least one row are required.'}, status=400)
+    if len(rows) > 500:
+        return JsonResponse({'detail': 'At most 500 certificates per call.'}, status=400)
+    try:
+        template, original = template_and_original(template_id)
+    except Exception as exc:  # noqa: BLE001
+        return JsonResponse({'detail': f'Template could not be loaded: {exc}'[:300]}, status=502)
+
+    variables = template.get('variables') or []
+    filename_var = str(data.get('filename_var') or '').strip().lower()
+    if not filename_var:
+        names = [str(v.get('name') or '').lower() for v in variables]
+        filename_var = next((n for n in names if 'name' in n), names[0] if names else 'name')
+
+    def one(row):
+        values = {}
+        for v in variables:
+            name = str(v.get('name') or '').lower()
+            raw = row.get(name)
+            if raw is None:
+                raw = next((val for key, val in row.items() if str(key).lower() == name), None)
+            if raw is None or str(raw).strip() == '':
+                raw = v.get('default_value') or ''
+            values[name] = str(raw)
+        cert_id = ''
+        for v in variables:
+            name = str(v.get('name') or '').lower()
+            if 'id' in name and 'email' not in name and values.get(name):
+                cert_id = values[name]
+                break
+        return render_certificate(template_id, values, cert_id=cert_id, template=template, original=original)
+
+    if len(rows) == 1:
+        try:
+            pdf = one(rows[0] if isinstance(rows[0], dict) else {})
+        except Exception as exc:  # noqa: BLE001
+            return JsonResponse({'detail': f'Could not render: {exc}'[:300]}, status=502)
+        resp = HttpResponse(pdf, content_type='application/pdf')
+        resp['Content-Disposition'] = 'attachment; filename="certificate.pdf"'
+        resp['X-Generated-Count'] = '1'
+        resp['X-Generation-Error-Count'] = '0'
+        return resp
+
+    buf = io.BytesIO()
+    generated = errors = 0
+    used = set()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for i, row in enumerate(rows):
+            try:
+                pdf = one(row if isinstance(row, dict) else {})
+            except Exception:  # noqa: BLE001
+                errors += 1
+                continue
+            label = _slug(str((row or {}).get(filename_var) or ''), fallback='') or f'certificate-{i + 1}'
+            name = f'{label}.pdf'
+            n = 2
+            while name in used:
+                name = f'{label}-{n}.pdf'
+                n += 1
+            used.add(name)
+            zf.writestr(name, pdf)
+            generated += 1
+    resp = HttpResponse(buf.getvalue(), content_type='application/zip')
+    resp['Content-Disposition'] = 'attachment; filename="certificates.zip"'
+    resp['X-Generated-Count'] = str(generated)
+    resp['X-Generation-Error-Count'] = str(errors)
+    return resp

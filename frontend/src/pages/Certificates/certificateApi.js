@@ -115,6 +115,28 @@ export const uploadCertificateFont = (file, family, onProgress) => {
   if (family?.trim()) form.append('family', family.trim());
   return upload('/api/editor/fonts', form, onProgress);
 };
+// The studio's own downloads come from the admin's renderer — the one every
+// campaign and webinar send uses — not from the generator's text engine.
+// One row answers with a PDF, several with a ZIP; the count headers match.
+export const renderCertificates = async (templateId, rows, filenameVar = '') => {
+  const response = await fetch(`${API_URL}/api/certificates/render/`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ template_id: templateId, rows, filename_var: filenameVar }),
+  });
+  if (response.status === 401) {
+    setApiToken(null);
+    window.location.href = '/login';
+    throw new Error('Session expired.');
+  }
+  if (!response.ok) throw new Error(await parseError(response));
+  return {
+    blob: await response.blob(),
+    generated_count: Number(response.headers.get('X-Generated-Count') || rows.length),
+    error_count: Number(response.headers.get('X-Generation-Error-Count') || 0),
+  };
+};
+
 export const generateCertificate = (id, data) => requestBlob(`/api/templates/${id}/generate`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
