@@ -4069,12 +4069,20 @@ def _backfill_meeting_guests(ev, send_update=False):
     if not ev.calendar_event_id:
         return 0
     from config import google_calendar
+    # One read of the live list up front: add_guest answers True for someone
+    # already invited, so counting its answers reported every confirmed seat
+    # as "added" (40 on a sync that actually added 14).
+    live = google_calendar.get_event_guests(ev.calendar_event_id) or {}
+    present = {(a.get('email') or '').strip().lower() for a in live.get('attendees') or []}
     added = 0
     for email in _confirmed_registrant_emails(ev):
+        if email.strip().lower() in present:
+            continue
         try:
             if google_calendar.add_guest(ev.calendar_event_id, email,
                                          send_update=send_update):
                 added += 1
+                present.add(email.strip().lower())
         except Exception:  # noqa: BLE001
             logger.exception('Backfill could not add %s', email)
     return added
