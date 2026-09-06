@@ -187,6 +187,14 @@ export const certificatePdfSource = (id) => ({
 });
 export const certificateAssetUrl = (path) => `${PROXY_BASE}${path}`;
 
+// A generator-hosted file (an uploaded font) as bytes, through the
+// authenticated proxy — FontFace cannot send the bearer header itself.
+export const fetchCertificateAssetBuffer = async (path) => {
+  const response = await fetch(certificateAssetUrl(path), { headers: authHeaders() });
+  if (!response.ok) throw new Error(await parseError(response));
+  return response.arrayBuffer();
+};
+
 export const downloadCertificateAsset = async (path, filename) => {
   const blob = path instanceof Blob
     ? path

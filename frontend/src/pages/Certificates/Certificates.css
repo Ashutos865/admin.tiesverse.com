@@ -1872,3 +1872,169 @@
   border-radius: 10px;
   background: #e5eeff;
 }
+
+
+/* ── Text objects (Slides model): the text is the thing, not a box ─────────── */
+.certificate-overlay.is-text-object {
+  white-space: pre;
+  overflow: visible;
+  align-items: flex-start;
+}
+
+.certificate-overlay.is-text-object.is-selected {
+  outline: 1px dashed #fe7a00;
+  outline-offset: 0;
+  background-color: transparent !important;
+  box-shadow: none;
+}
+
+/* The old single corner square is replaced by real handles. */
+.certificate-overlay.is-selected::after {
+  content: none;
+}
+
+.certificate-overlay.is-editing {
+  cursor: text;
+  outline: 1px solid #fe7a00;
+  caret-color: #fe7a00;
+}
+
+.certificate-overlay.is-editing:focus {
+  outline: 1px solid #fe7a00;
+}
+
+.certificate-overlay.is-locked {
+  cursor: default;
+}
+
+.cert-handle {
+  position: absolute;
+  z-index: 5;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid #fe7a00;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(11, 28, 48, 0.25);
+}
+
+.cert-handle.nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.cert-handle.ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.cert-handle.sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.cert-handle.se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.cert-handle.w { left: -5px; top: 50%; margin-top: -5px; cursor: ew-resize; border-radius: 999px; }
+.cert-handle.e { right: -5px; top: 50%; margin-top: -5px; cursor: ew-resize; border-radius: 999px; }
+
+.cert-guide {
+  position: absolute;
+  z-index: 40;
+  background: #fe7a00;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.cert-guide.v { top: 0; bottom: 0; width: 1px; }
+.cert-guide.h { left: 0; right: 0; height: 1px; }
+
+.cert-fit-badge {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  top: 100%;
+  transform: translate(-50%, 6px);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #0b1c30;
+  color: #ffffff;
+  font: 700 10px/1 system-ui, sans-serif;
+  letter-spacing: 0;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.cert-fit-badge.is-bad {
+  background: #b91c1c;
+}
+
+.certificate-overlay.is-qr {
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed #6b7280;
+  background: rgba(255, 255, 255, 0.6) !important;
+  color: #374151;
+}
+
+.certificate-overlay.is-qr svg {
+  width: 60%;
+  height: 60%;
+}
+
+.certificate-pdf-canvas.is-placing,
+.certificate-pdf-canvas.is-placing .certificate-overlay {
+  cursor: crosshair;
+}
+
+.cert-placing-hint {
+  position: sticky;
+  z-index: 24;
+  top: 66px;
+  justify-self: center;
+  margin: -8px 0 14px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #0b1c30;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 8px 20px rgba(11, 28, 48, 0.2);
+}
+
+.certificate-floating-tools button.is-active {
+  color: #fe7a00;
+  background: rgba(254, 122, 0, 0.1);
+}
+
+.certificate-floating-tools button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.certificate-position-buttons {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.cert-meta-line {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-muted, #6b7280);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.cert-stepper {
+  display: grid;
+  grid-template-columns: 28px 1fr 28px;
+  align-items: stretch;
+}
+
+.cert-stepper button {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--outline-variant, #c7c4d8);
+  background: transparent;
+  color: var(--text-muted, #6b7280);
+  cursor: pointer;
+}
+
+.cert-stepper button:first-child { border-radius: 8px 0 0 8px; border-right: 0; }
+.cert-stepper button:last-child { border-radius: 0 8px 8px 0; border-left: 0; }
+.cert-stepper button svg { width: 12px; height: 12px; }
+.cert-stepper input { border-radius: 0 !important; text-align: center; }
+
+.cert-editable {
+  display: block;
+  min-width: 1ch;
+  width: 100%;
+  outline: none;
+  white-space: pre;
+}
