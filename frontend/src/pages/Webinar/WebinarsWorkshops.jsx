@@ -1475,8 +1475,8 @@ function MeetingTab({ item, showToast }) {
     }
     if (res?.status === 'ok') {
       showToast?.(res.added
-        ? `${res.added} paid registrant${res.added === 1 ? '' : 's'} added to the guest list.`
-        : 'Every paid registrant is already on the guest list.', 'success');
+        ? `${res.added} confirmed registrant${res.added === 1 ? '' : 's'} added to the guest list.`
+        : 'Every confirmed registrant (paid and free seats) is already on the guest list.', 'success');
       loadGuests();
     } else showToast?.(res?.error || 'Could not sync the guest list.', 'error');
   };
@@ -1525,8 +1525,9 @@ function MeetingTab({ item, showToast }) {
   return (
     <div className="ww-tab-body">
       <p className="ww-tab-hint">
-        One Google Meet for this {badge(item.kind).toLowerCase()}. <strong>Only paid registrants get the link</strong> —
-        they're added as guests automatically on payment. Set the host controls, then generate.
+        One Google Meet for this {badge(item.kind).toLowerCase()}. <strong>Only confirmed registrants get the link</strong> —
+        paid seats are added as guests on payment, free seats (crew, 100% coupons, free webinars) on registration.
+        Set the host controls, then generate.
       </p>
 
       {link && (
@@ -1553,7 +1554,7 @@ function MeetingTab({ item, showToast }) {
         </label>
         <label style={F.field}>Who can join
           <select style={F.input} value={joinAccess} onChange={(e) => setJoinAccess(e.target.value)}>
-            <option value="invited">Invited only (paid guests + hosts)</option>
+            <option value="invited">Invited only (confirmed registrants + hosts)</option>
             <option value="org">Anyone in the organisation</option>
             <option value="open">Anyone with the link</option>
           </select>
@@ -1585,16 +1586,17 @@ function MeetingTab({ item, showToast }) {
               {guestInfo.guests_can_see_other_guests ? '👁 Guests CAN see each other' : '🙈 Guests can’t see each other'}
             </span>
             <button className="ww-btn ww-btn-ghost" onClick={syncPaidGuests} disabled={busy}
-              title="Invite any paid registrant who is not on the list yet"
+              title="Invite every confirmed registrant (paid or free seat, including crew) who is not on the list yet"
               style={{ padding: '4px 10px', fontSize: 12 }}>
-              Sync paid registrants
+              Sync confirmed registrants
             </button>
             <button className="ww-btn ww-btn-ghost" onClick={loadGuests} title="Refresh" style={{ padding: '4px 10px' }}>↺</button>
           </div>
           {(guestInfo.attendees || []).length === 0 ? (
             <p className="ww-tab-hint" style={{ margin: 0 }}>
-              No guests yet. Hosts appear here after generating, and paid registrants are added when they pay.
-              Anyone who paid before this meeting was generated can be swept in with “Sync paid registrants”.
+              No guests yet. Hosts appear here after generating; paid registrants are added when they pay and
+              free seats when they register. Anyone who registered before this meeting was generated can be
+              swept in with “Sync confirmed registrants”.
             </p>
           ) : (
             <div style={{ display: 'grid', gap: 4 }}>

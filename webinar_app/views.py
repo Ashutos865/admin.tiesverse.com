@@ -3866,8 +3866,9 @@ def webinar_meeting_guest_manage(request):
     Body: { event_key|event_pk, action: 'add'|'remove'|'sync', email?,
             notify?: bool }
 
-    'sync' invites every paid registrant who is missing — the repair for
-    anyone who paid before the meeting existed. 'notify' decides whether
+    'sync' invites every confirmed registrant who is missing — paid seats and
+    free seats (crew, 100% coupons, free webinars) alike — the repair for
+    anyone who registered before the meeting existed. 'notify' decides whether
     Google emails the person about the change; it defaults to off so a
     correction does not spam somebody who is already expecting to attend.
     """
@@ -4021,11 +4022,18 @@ def generate_webinar_meeting(request):
     })
 
 
-def _paid_registrant_emails(ev):
-    """Everyone who has paid for this webinar and not been refunded.
+def _confirmed_registrant_emails(ev):
+    """Everyone who holds a confirmed seat for this webinar.
 
-    A refunded registrant is deliberately excluded: they no longer hold a
-    ticket, so they should not be carried into the meeting.
+    That is anyone who paid (and was not fully refunded), anyone whose seat
+    was free — a crew member on the TIES-CREW coupon, a 100%-off coupon, or a
+    registration on a webinar with no price at all — matching what the
+    Analytics tab counts as "Paid / confirmed". Free seats are stored as
+    payment_required 0 with status 'free' (coupons) or no status at all (free
+    webinars). A pending, failed or refunded row holds no seat and is left out.
+
+    The guest list used to be built from paid rows only, so every crew member
+    was missing from every meeting.
     """
     if not turso_client.is_configured():
         return []
@@ -4036,7 +4044,9 @@ def _paid_registrant_emails(ev):
             rows = turso_client.execute(
                 """SELECT email, payment_status FROM registrations
                    WHERE (event_id=:k OR event_title=:k)
-                     AND payment_status IN ('paid','partially_refunded')""",
+                     AND (payment_status IN ('paid','partially_refunded','free')
+                          OR (COALESCE(payment_required,0)=0
+                              AND COALESCE(payment_status,'') IN ('','free')))""",
                 {'k': key},
             ) or []
         except turso_client.TursoError:
@@ -4050,7 +4060,8 @@ def _paid_registrant_emails(ev):
 
 
 def _backfill_meeting_guests(ev, send_update=False):
-    """Invite every paid registrant who is not already on the meeting.
+    """Invite every confirmed registrant (paid or free seat) who is not already
+    on the meeting.
 
     add_guest is a no-op for anyone already invited, so this is safe to run
     repeatedly. Returns how many were added.
@@ -4059,7 +4070,7 @@ def _backfill_meeting_guests(ev, send_update=False):
         return 0
     from config import google_calendar
     added = 0
-    for email in _paid_registrant_emails(ev):
+    for email in _confirmed_registrant_emails(ev):
         try:
             if google_calendar.add_guest(ev.calendar_event_id, email,
                                          send_update=send_update):
