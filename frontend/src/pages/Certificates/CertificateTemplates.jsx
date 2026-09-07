@@ -48,7 +48,7 @@ const CertificateTemplates = () => {
       const selection = Object.fromEntries((report.lines || []).filter((l) => l.suggested).map((l) => [l.key, l.suggested]));
       // A "GOES HERE" continuation line belongs to the field above it.
       (report.fields || []).forEach((f) => (f.keys || []).forEach((k) => { selection[k] = f.variable; }));
-      setReview({ file, name: analysed?.name || file.name.replace(/\.pdf$/i, ''), report, selection });
+      setReview({ file, name: analysed?.name || file.name.replace(/\.pdf$/i, ''), report, selection, initial: { ...selection } });
     } catch (caught) {
       setError(caught?.message || 'The PDF could not be read.');
       setProgress(0);
@@ -215,6 +215,20 @@ const CertificateTemplates = () => {
               </header>
               <label className="certificate-field is-wide"><span>Template name</span><input value={review.name} onChange={(event) => setReview({ ...review, name: event.target.value })} /></label>
               {lines.length > 0 && (
+                <div className="certificate-import-tools">
+                  <button type="button" className="certificate-secondary-action" disabled={uploading}
+                    title="Every line of text becomes an object you can move, resize and restyle; the words stay as they are"
+                    onClick={() => setReview({ ...review, selection: Object.fromEntries(lines.map((l) => [l.key, selection[l.key] || 'text'])) })}>
+                    Make all text editable
+                  </button>
+                  <button type="button" className="certificate-secondary-action" disabled={uploading}
+                    onClick={() => setReview({ ...review, selection: { ...(review.initial || {}) }, previous: {} })}>
+                    Only placeholders
+                  </button>
+                  <small>Text is what can be edited here. Images, shapes, lines and signatures stay as artwork; change those in Canva and export again.</small>
+                </div>
+              )}
+              {lines.length > 0 && (
                 <ul className="certificate-import-lines">
                   {lines.map((l, index) => {
                     const variable = selection[l.key] || '';
@@ -228,8 +242,9 @@ const CertificateTemplates = () => {
                         </div>
                         <select value={variable} disabled={!variable} aria-label="Field" onChange={(event) => setReview({ ...review, lastVariable: event.target.value, selection: { ...selection, [l.key]: event.target.value } })}>
                           <option value="">— keep as artwork —</option>
+                          <option value="text">editable text (keep the words)</option>
                           {['name', 'title', 'date', 'speakers', 'cert_id', 'qr', 'organization', 'role', 'duration', 'score'].map((v) => <option key={v} value={v}>{v === 'cert_id' ? 'certificate id' : v === 'qr' ? 'QR code' : v}</option>)}
-                          {variable && !['name', 'title', 'date', 'speakers', 'cert_id', 'qr', 'organization', 'role', 'duration', 'score'].includes(variable) && <option value={variable}>{variable}</option>}
+                          {variable && !['text', 'name', 'title', 'date', 'speakers', 'cert_id', 'qr', 'organization', 'role', 'duration', 'score'].includes(variable) && <option value={variable}>{variable}</option>}
                         </select>
                       </li>
                     );

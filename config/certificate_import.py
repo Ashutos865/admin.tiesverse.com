@@ -12,6 +12,7 @@ Nothing here talks to the generator or the database: analyse() is a pure
 function of the PDF bytes, so it can be probed offline.
 """
 import io
+import math
 import re
 from datetime import date
 
@@ -61,6 +62,9 @@ VARIABLE_ALIASES = {
     'id': 'cert_id', 'certificate id': 'cert_id', 'cert id': 'cert_id', 'certificate no': 'cert_id',
     'org': 'organization', 'company': 'organization',
 }
+# The choice "editable text": keep the words, just make them an object the
+# studio can move, resize and restyle. Not a variable.
+STATIC = 'text'
 SAMPLES = {
     'name': 'Priya Sharma', 'title': 'A Sample Webinar Title', 'speakers': 'Dr. A. Speaker',
     'organization': 'Tiesverse', 'role': 'Participant', 'duration': '2 hours', 'score': '92%',
@@ -221,7 +225,7 @@ def _read_lines(doc):
                     'size': float(lead.get('size') or 12), 'color': _hex(lead.get('color', 0)),
                     'baseline': float(lead.get('origin', (bbox.x0, bbox.y1))[1]),
                     'bbox': [bbox.x0, bbox.y0, bbox.x1, bbox.y1], 'align': align,
-                    'page_w': page_w, 'page_h': page_h,
+                    'page_w': page_w, 'page_h': page_h, 'dir': tuple(line.get('dir') or (1, 0)),
                     'suggested': var, 'suggested_content': content,
                     'continuation': bool(CONTINUATION.match(_norm(text))),
                 })
@@ -296,7 +300,11 @@ def analyse(pdf_bytes, known_families=(), selection=None):
             # right under the previous one (a title set over two lines often
             # lands in two blocks when the fonts differ).
             gap = line['bbox'][1] - prev_line['bbox'][3]
-            if prev_line['block'] == line['block'] or -2 <= gap <= max(prev_line['size'], line['size']) * 0.9:
+            adjacent = prev_line['block'] == line['block'] or -2 <= gap <= max(prev_line['size'], line['size']) * 0.9
+            # Editable text (kept words) only merges lines set in one style —
+            # a heading and the line under it in another size stay separate.
+            same_style = all(prev_line[k] == line[k] for k in ('font', 'size', 'bold', 'italic', 'align', 'color'))
+            if adjacent and (var != STATIC or same_style):
                 last['lines'].append(line)
                 continue
         groups.append({'var': var, 'lines': [line]})
@@ -318,7 +326,12 @@ def analyse(pdf_bytes, known_families=(), selection=None):
             fonts_used[first['font']] = matched
         else:
             fonts_missing[first['font']] = fonts_missing.get(first['font'], 0) + 1
-        content = _content_for(var, first, selection)
+        if var == STATIC:
+            # Keep the words. Several merged lines become one multi-line
+            # object with the design's own line spacing (baseline to baseline).
+            content = '\n'.join(l['text'] for l in group['lines'])
+        else:
+            content = _content_for(var, first, selection)
         margin = 24.0
         if var == 'qr':
             bbox = rects[0]
@@ -338,8 +351,21 @@ def analyse(pdf_bytes, known_families=(), selection=None):
             width = min(page_w - x0 - margin, max(measured * 1.6, page_w * 0.35))
             el = _element(page_number, z, content, matched or 'Helvetica', size, first['bold'], first['italic'], first['color'], 'left',
                           x0, first['baseline'] - 0.9 * size, width, size * 2)
+        if len(group['lines']) > 1:
+            # The design's own spacing: baseline to baseline over the size.
+            lh = (group['lines'][1]['baseline'] - first['baseline']) / max(size, 1.0)
+            el['line_height'] = round(min(max(lh, 0.9), 3.0), 2)
+            el['height'] = round(max(size * 2, len(group['lines']) * size * el['line_height']), 2)
+            # The renderer puts the first baseline (line_h − size) / 2 + 0.8 × size
+            # below the top, so the top moves with the spacing.
+            el['y'] = round(first['baseline'] - ((el['line_height'] - 1) / 2 + 0.8) * size, 2)
+        dx, dy = first.get('dir') or (1, 0)
+        if abs(dy) > 0.01:
+            # A rotated line: the angle is carried, the box is approximate.
+            el['rotation'] = round(math.degrees(math.atan2(dy, dx)), 1)
         elements.append(el)
-        seen_vars[var] = seen_vars.get(var, 0) + 1
+        if var != STATIC:
+            seen_vars[var] = seen_vars.get(var, 0) + 1
         fields.append({
             'variable': var, 'page': page_number, 'keys': [l['key'] for l in group['lines']],
             'found': ' / '.join(l['text'] for l in group['lines']), 'content': content,
