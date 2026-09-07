@@ -193,9 +193,14 @@ const CertificateEditor = () => {
     variable.name,
     variable.sample_value || variable.default_value || variable.label || variable.name,
   ])), [effectiveVariables]);
-  const pdfFile = useMemo(() => (
-    templateId ? certificatePdfSource(templateId) : null
-  ), [templateId]);
+  // Right after an import the generator can answer before its storage has
+  // the whole file ("Bad end offset"); a retry re-fetches with a fresh URL.
+  const [pdfAttempt, setPdfAttempt] = useState(0);
+  const pdfFile = useMemo(() => {
+    if (!templateId) return null;
+    const source = certificatePdfSource(templateId);
+    return pdfAttempt ? { ...source, url: `${source.url}?retry=${pdfAttempt}` } : source;
+  }, [templateId, pdfAttempt]);
 
   const sampleFor = useCallback(
     (element) => fillCertificateVariables(element.content, sampleData, effectiveVariables, { preview: true }),
@@ -819,7 +824,14 @@ const CertificateEditor = () => {
             </div>
           </Document>
           </CertificatePdfBoundary>
-          {pdfError && <div className="certificate-editor-message is-error">{pdfError}</div>}
+          {pdfError && (
+            <div className="certificate-editor-message is-error">
+              {pdfError}
+              <button type="button" className="certificate-inline-action" style={{ marginLeft: 10 }} onClick={() => { setPdfError(''); setPdfAttempt((n) => n + 1); }}>
+                Try again
+              </button>
+            </div>
+          )}
         </main>
 
         <aside className="certificate-properties">

@@ -787,15 +787,40 @@ def certificate_import_pdf(request):
     except ValueError as exc:
         return JsonResponse({'detail': str(exc)}, status=400)
     report = result['report']
+
+    # Fonts the design uses that the studio lacks: most Canva fonts are Google
+    # Fonts, so fetch them into the studio now and read the design again with
+    # them known, so the fields carry the right face from the start.
+    fonts = {}
+    if report.get('fonts_missing'):
+        from config.certificate_fonts import fetch_missing_fonts
+        fonts = fetch_missing_fonts(report['fonts_missing'], families)
+        if fonts.get('fetched'):
+            families = sorted(set(families) | {name for names in fonts['fetched'].values() for name in names})
+            result = analyse(pdf_bytes, families, selection=selection)
+            report = result['report']
+    report['fonts_fetched'] = fonts.get('fetched', {})
+    report['fonts_not_found'] = fonts.get('not_found', list(report.get('fonts_missing', [])))
     if dry_run:
         return JsonResponse({'report': report, 'name': name})
 
+    # The generator is an external service that answers an occasional 500 to
+    # a perfectly good request; one retry after a short pause covers that.
+    import time as _time
+
+    def _twice(call, *args):
+        try:
+            return call(*args)
+        except Exception:  # noqa: BLE001
+            _time.sleep(2)
+            return call(*args)
+
     try:
-        template = _generator_upload_pdf(result['cleaned_pdf'], (upload.name or 'template.pdf'))
+        template = _twice(_generator_upload_pdf, result['cleaned_pdf'], (upload.name or 'template.pdf'))
         if result['elements']:
-            template = _generator_save_layout(template['id'], name, result['elements'], result['variables'])
+            template = _twice(_generator_save_layout, template['id'], name, result['elements'], result['variables'])
         elif name and template.get('name') != name:
-            template = _generator_save_layout(template['id'], name, [], [])
+            template = _twice(_generator_save_layout, template['id'], name, [], [])
     except Exception as exc:  # noqa: BLE001
         logger.error('certificate import upload failed: %s', exc)
         return JsonResponse({'detail': f'The template could not be stored: {exc}'[:300]}, status=502)

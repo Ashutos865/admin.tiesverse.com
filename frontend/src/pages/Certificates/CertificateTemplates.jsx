@@ -187,7 +187,8 @@ const CertificateTemplates = () => {
         const selection = review.selection || {};
         const chosen = Object.entries(selection).filter(([, v]) => v);
         const count = chosen.length;
-        const missing = (r.fonts_missing || []).filter((family) => lines.some((l) => selection[l.key] && l.font === family));
+        const fetched = Object.keys(r.fonts_fetched || {});
+        const missing = (r.fonts_not_found || r.fonts_missing || []).filter((family) => lines.some((l) => selection[l.key] && l.font === family));
         // Unticking remembers what the line was, so ticking it again restores
         // it; a fresh tick takes the recognised variable, else the ticked line
         // just above (a second title line), else the last one chosen.
@@ -238,7 +239,7 @@ const CertificateTemplates = () => {
                           onChange={(event) => setLine(l.key, event.target.checked ? defaultFor(l, index) : '')} />
                         <div className="certificate-import-line-text">
                           <span title={l.text}>{l.text}</span>
-                          <small>{l.font}{l.bold ? ' Bold' : ''}{l.italic ? ' Italic' : ''} · {Math.round(l.size * 2) / 2} pt · {l.align}{l.page > 1 ? ` · page ${l.page}` : ''}{variable && (r.fonts_missing || []).includes(l.font) ? ' · font not uploaded, Helvetica for now' : ''}</small>
+                          <small>{l.font}{l.bold ? ' Bold' : ''}{l.italic ? ' Italic' : ''} · {Math.round(l.size * 2) / 2} pt · {l.align}{l.page > 1 ? ` · page ${l.page}` : ''}{variable && (r.fonts_not_found || r.fonts_missing || []).includes(l.font) ? ' · font not uploaded, Helvetica for now' : ''}</small>
                         </div>
                         <select value={variable} disabled={!variable} aria-label="Field" onChange={(event) => setReview({ ...review, lastVariable: event.target.value, selection: { ...selection, [l.key]: event.target.value } })}>
                           <option value="">— keep as artwork —</option>
@@ -250,6 +251,11 @@ const CertificateTemplates = () => {
                     );
                   })}
                 </ul>
+              )}
+              {fetched.length > 0 && (
+                <p className="certificate-import-note is-ok">
+                  Fonts the design uses were fetched into the studio from Google Fonts: <strong>{fetched.join(', ')}</strong>. The fields keep their faces.
+                </p>
               )}
               {missing.length > 0 && (
                 <p className="certificate-import-note">

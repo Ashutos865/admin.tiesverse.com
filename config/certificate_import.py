@@ -14,6 +14,7 @@ function of the PDF bytes, so it can be probed offline.
 import io
 import math
 import re
+import uuid
 from datetime import date
 
 import fitz  # PyMuPDF
@@ -177,7 +178,9 @@ def _hex(color_int):
 
 def _element(page_number, z, content, font_family, font_size, bold, italic, color, align, x, y, width, height):
     return {
-        'id': f'imported-{page_number}-{z}', 'page_number': page_number, 'element_type': 'text', 'content': content,
+        # The generator accepts only UUID element ids (a non-UUID id fails its
+        # save-layout with a 500), the same ids the studio mints.
+        'id': str(uuid.uuid4()), 'page_number': page_number, 'element_type': 'text', 'content': content,
         'image_src': None, 'image_alt': None, 'hyperlink_url': '',
         'x': round(x, 2), 'y': round(y, 2), 'width': round(width, 2), 'height': round(height, 2),
         'font_family': font_family, 'font_size': round(font_size * 2) / 2, 'font_weight': '700' if bold else '400',
@@ -191,49 +194,124 @@ def _element(page_number, z, content, font_family, font_size, bold, italic, colo
     }
 
 
+def _line_from_chars(chars, page_index, page_w, page_h, block_index):
+    """One line from its characters (x order): the words with real spaces,
+    the tracking (letter spacing) the design used, and the dominant font."""
+    chars = sorted(chars, key=lambda ch: ch['origin'][0])
+    # The dominant span: the largest size carries the line (a superscript
+    # "rd" must not decide the size of "3rd July 2026").
+    lead = max((ch['span'] for ch in chars), key=lambda s: (float(s.get('size') or 0), len(s.get('text', ''))))
+    size = float(lead.get('size') or 12)
+    # Gaps between consecutive characters: the tracking is what every letter
+    # pair shows; a much larger gap is a word break the design drew without a
+    # space glyph (Canva positions words separately).
+    gaps = []
+    for a, b in zip(chars, chars[1:]):
+        if a['c'] != ' ' and b['c'] != ' ':
+            gaps.append(b['origin'][0] - a['bbox'][2])
+    tracking = 0.0
+    if gaps:
+        ordered = sorted(gaps)
+        tracking = ordered[len(ordered) // 2]
+        if tracking < 0.3:
+            tracking = 0.0
+    pieces = []
+    for i, ch in enumerate(chars):
+        if i:
+            prev = chars[i - 1]
+            gap = ch['origin'][0] - prev['bbox'][2]
+            if prev['c'] != ' ' and ch['c'] != ' ' and gap > tracking + 0.22 * size:
+                pieces.append(' ')
+        pieces.append(ch['c'])
+    text = re.sub(r'\s+', ' ', ''.join(pieces)).strip()
+    x0 = min(ch['bbox'][0] for ch in chars)
+    x1 = max(ch['bbox'][2] for ch in chars)
+    y0 = min(ch['bbox'][1] for ch in chars)
+    y1 = max(ch['bbox'][3] for ch in chars)
+    lead_char = next(ch for ch in chars if ch['span'] is lead)
+    family, bold, italic = _font_parts(lead)
+    return {
+        'page': page_index + 1, 'block': block_index, 'text': text,
+        'font': family, 'bold': bold, 'italic': italic, 'size': size,
+        'color': _hex(lead.get('color', 0)), 'baseline': float(lead_char['origin'][1]),
+        'bbox': [x0, y0, x1, y1], 'letter_spacing': round(tracking, 2),
+        'page_w': page_w, 'page_h': page_h, 'dir': lead.get('dir', (1, 0)),
+    }
+
+
+def _merge_fragments(page_lines):
+    """Join text the design drew as separate pieces on one baseline — a
+    superscript ("3" + "rd" + "July 2026"), a word set apart — into one line,
+    left to right. Pieces are merged when their baselines agree within half
+    the size and the horizontal gap is small; a small piece (a superscript)
+    joins without a space, a word-sized gap gets one."""
+    merged = []
+    for line in sorted(page_lines, key=lambda l: (round(l['baseline']), l['bbox'][0])):
+        last = merged[-1] if merged else None
+        if last:
+            big = max(last['size'], line['size'])
+            gap = line['bbox'][0] - last['bbox'][2]
+            same_baseline = abs(line['baseline'] - last['baseline']) <= 0.5 * big
+            if same_baseline and -1.0 <= gap <= 1.2 * big:
+                small = min(last['size'], line['size']) < 0.72 * big
+                joiner = '' if (small or gap < 0.2 * big) else ' '
+                last['text'] = (last['text'] + joiner + line['text']).strip()
+                last['bbox'] = [min(last['bbox'][0], line['bbox'][0]), min(last['bbox'][1], line['bbox'][1]),
+                                max(last['bbox'][2], line['bbox'][2]), max(last['bbox'][3], line['bbox'][3])]
+                if line['size'] > last['size']:
+                    for k in ('font', 'bold', 'italic', 'size', 'color', 'baseline', 'letter_spacing', 'dir'):
+                        last[k] = line[k]
+                continue
+        merged.append(dict(line))
+    return merged
+
+
 def _read_lines(doc):
     """Every text line in the document, in reading order, with the geometry
     and font the importer needs. Each carries a stable key ("p1-l4") so the
-    review screen can point back at it."""
+    review screen can point back at it.
+
+    Reads characters (rawdict) with PyMuPDF's space insertion off, so a
+    design with letter spacing comes back as its words plus a tracking
+    value, instead of "F o r p a r t i c i p a t i n g"."""
     lines = []
     for page_index, page in enumerate(doc):
         page_w, page_h = page.rect.width, page.rect.height
         page_lines = []
-        for block_index, block in enumerate(page.get_text('dict').get('blocks', [])):
-            block_lines = block.get('lines') or []
-            xs0 = [fitz.Rect(l['bbox']).x0 for l in block_lines]
-            xs1 = [fitz.Rect(l['bbox']).x1 for l in block_lines]
-            for line in block_lines:
-                spans = [s for s in line.get('spans', []) if s.get('text', '').strip()]
-                if not spans:
+        raw = page.get_text('rawdict', flags=fitz.TEXT_INHIBIT_SPACES | fitz.TEXT_PRESERVE_WHITESPACE)
+        for block_index, block in enumerate(raw.get('blocks', [])):
+            for line in block.get('lines') or []:
+                chars = []
+                for span in line.get('spans', []):
+                    span_dir = tuple(line.get('dir') or (1, 0))
+                    for ch in span.get('chars', []):
+                        c = ch.get('c', '')
+                        if not c:
+                            continue
+                        chars.append({'c': c, 'bbox': ch['bbox'], 'origin': ch['origin'],
+                                      'span': {**span, 'dir': span_dir, 'text': ''.join(x.get('c', '') for x in span.get('chars', []))}})
+                if not any(ch['c'].strip() for ch in chars):
                     continue
-                text = ''.join(s['text'] for s in spans).strip()
-                lead = spans[0]
-                bbox = fitz.Rect(line['bbox'])
-                family, bold, italic = _font_parts(lead)
-                centre = (bbox.x0 + bbox.x1) / 2
-                if abs(centre - page_w / 2) <= 6:
-                    align = 'center'
-                elif len(block_lines) > 1 and all(abs(x - bbox.x1) <= 2 for x in xs1) and any(abs(x - bbox.x0) > 4 for x in xs0):
-                    align = 'right'
-                else:
-                    align = 'left'
-                var, content = _classify(text)
-                page_lines.append({
-                    'page': page_index + 1, 'block': block_index,
-                    'text': text, 'font': family, 'bold': bold, 'italic': italic,
-                    'size': float(lead.get('size') or 12), 'color': _hex(lead.get('color', 0)),
-                    'baseline': float(lead.get('origin', (bbox.x0, bbox.y1))[1]),
-                    'bbox': [bbox.x0, bbox.y0, bbox.x1, bbox.y1], 'align': align,
-                    'page_w': page_w, 'page_h': page_h, 'dir': tuple(line.get('dir') or (1, 0)),
-                    'suggested': var, 'suggested_content': content,
-                    'continuation': bool(CONTINUATION.match(_norm(text))),
-                })
+                page_lines.append(_line_from_chars(chars, page_index, page_w, page_h, block_index))
+        page_lines = _merge_fragments(page_lines)
         # Top to bottom, then left to right — a PDF's own block order follows
         # how the design tool wrote it, not how the page reads.
         page_lines.sort(key=lambda l: (round(l['bbox'][1]), l['bbox'][0]))
         for i, line in enumerate(page_lines):
             line['key'] = f'p{page_index + 1}-l{i}'
+            var, content = _classify(line['text'])
+            line['suggested'] = var
+            line['suggested_content'] = content
+            line['continuation'] = bool(CONTINUATION.match(_norm(line['text'])))
+            xs0 = [l['bbox'][0] for l in page_lines if l['block'] == line['block']]
+            xs1 = [l['bbox'][2] for l in page_lines if l['block'] == line['block']]
+            centre = (line['bbox'][0] + line['bbox'][2]) / 2
+            if abs(centre - page_w / 2) <= 6:
+                line['align'] = 'center'
+            elif len(xs1) > 1 and all(abs(x - line['bbox'][2]) <= 2 for x in xs1) and any(abs(x - line['bbox'][0]) > 4 for x in xs0):
+                line['align'] = 'right'
+            else:
+                line['align'] = 'left'
         lines.extend(page_lines)
     return lines
 
@@ -359,6 +437,9 @@ def analyse(pdf_bytes, known_families=(), selection=None):
             # The renderer puts the first baseline (line_h − size) / 2 + 0.8 × size
             # below the top, so the top moves with the spacing.
             el['y'] = round(first['baseline'] - ((el['line_height'] - 1) / 2 + 0.8) * size, 2)
+        # The design's letter spacing (tracking), measured between the glyphs.
+        if first.get('letter_spacing'):
+            el['letter_spacing'] = first['letter_spacing']
         dx, dy = first.get('dir') or (1, 0)
         if abs(dy) > 0.01:
             # A rotated line: the angle is carried, the box is approximate.
@@ -405,7 +486,7 @@ def analyse(pdf_bytes, known_families=(), selection=None):
         'flattened': len(lines) == 0,
         # Every line, for the review screen: what it says, how it is set, and
         # what the importer thinks it is (None = keep as artwork).
-        'lines': [{k: l[k] for k in ('key', 'page', 'text', 'font', 'bold', 'italic', 'size', 'align', 'suggested')} for l in lines],
+        'lines': [{k: l.get(k) for k in ('key', 'page', 'text', 'font', 'bold', 'italic', 'size', 'align', 'suggested', 'letter_spacing')} for l in lines],
     }
     return {'elements': elements, 'variables': variables, 'report': report, 'cleaned_pdf': cleaned}
 

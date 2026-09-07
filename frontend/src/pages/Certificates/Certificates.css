@@ -2220,3 +2220,9 @@
   font-size: 11.5px;
   line-height: 1.45;
 }
+
+.certificate-import-note.is-ok {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #14532d;
+}
