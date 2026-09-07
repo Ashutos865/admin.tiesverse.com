@@ -782,25 +782,49 @@ def certificate_import_pdf(request):
     except Exception:  # noqa: BLE001 — the cached map is a fine fallback
         pass
 
+    # substitutions: JSON {design family: stand-in family} chosen on the review
+    # screen for a font Google Fonts does not have (a Canva-only face).
+    substitutions = {}
+    raw_subs = request.POST.get('substitutions')
+    if raw_subs:
+        try:
+            parsed = json.loads(raw_subs)
+            if isinstance(parsed, dict):
+                substitutions = {str(k): str(v) for k, v in parsed.items() if v}
+        except ValueError:
+            return JsonResponse({'detail': 'substitutions must be JSON.'}, status=400)
+
+    from config.certificate_import import _match_family
+    from config.certificate_fonts import fetch_missing_fonts
+
     try:
-        result = analyse(pdf_bytes, families, selection=selection)
+        result = analyse(pdf_bytes, families, selection=selection, substitutions=substitutions)
     except ValueError as exc:
         return JsonResponse({'detail': str(exc)}, status=400)
     report = result['report']
 
-    # Fonts the design uses that the studio lacks: most Canva fonts are Google
-    # Fonts, so fetch them into the studio now and read the design again with
-    # them known, so the fields carry the right face from the start.
-    fonts = {}
-    if report.get('fonts_missing'):
-        from config.certificate_fonts import fetch_missing_fonts
-        fonts = fetch_missing_fonts(report['fonts_missing'], families)
-        if fonts.get('fetched'):
-            families = sorted(set(families) | {name for names in fonts['fetched'].values() for name in names})
-            result = analyse(pdf_bytes, families, selection=selection)
-            report = result['report']
+    # Every font the design uses — not only the chosen lines' — is looked up
+    # now, so the review can already say which faces are ready. Most Canva
+    # fonts are Google Fonts: fetch those into the studio, plus any stand-in
+    # the person picked, then read the design again with them known.
+    wanted = {l['font'] for l in report.get('lines', []) if l.get('font')} | set(substitutions.values())
+    unknown = sorted(f for f in wanted if not _match_family(f, families))
+    fonts = fetch_missing_fonts(unknown, families) if unknown else {'fetched': {}, 'not_found': []}
+    if fonts.get('fetched'):
+        families = sorted(set(families) | {name for names in fonts['fetched'].values() for name in names})
+    if fonts.get('fetched') or substitutions:
+        result = analyse(pdf_bytes, families, selection=selection, substitutions=substitutions)
+        report = result['report']
+    still_missing = sorted(f for f in wanted if not _match_family(f, families) and f not in substitutions)
     report['fonts_fetched'] = fonts.get('fetched', {})
-    report['fonts_not_found'] = fonts.get('not_found', list(report.get('fonts_missing', [])))
+    report['fonts_not_found'] = still_missing
+    report['fonts_substituted'] = {k: v for k, v in substitutions.items() if _match_family(v, families)}
+    # Stand-ins the screen may offer for a face that cannot be fetched.
+    report['stand_ins'] = {
+        'script': ['Great Vibes', 'Alex Brush', 'Allura', 'Dancing Script', 'Parisienne', 'Sacramento'],
+        'serif': ['Playfair Display', 'Cormorant Garamond', 'Libre Baskerville', 'Cinzel', 'Radley'],
+        'sans': ['Montserrat', 'Poppins', 'Open Sans', 'Lato', 'Raleway'],
+    }
     if dry_run:
         return JsonResponse({'report': report, 'name': name})
 

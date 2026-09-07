@@ -67,7 +67,8 @@ const CertificateTemplates = () => {
     setError('');
     try {
       const selection = Object.fromEntries(Object.entries(review.selection || {}).filter(([, v]) => v));
-      const result = await importCertificatePdf(review.file, { name: review.name, selection, onProgress: setProgress });
+      const substitutions = Object.fromEntries(Object.entries(review.substitutions || {}).filter(([, v]) => v));
+      const result = await importCertificatePdf(review.file, { name: review.name, selection, substitutions, onProgress: setProgress });
       setProgress(100);
       setReview(null);
       navigate(`/certificates/templates/${result.template.id}/editor`);
@@ -258,9 +259,29 @@ const CertificateTemplates = () => {
                 </p>
               )}
               {missing.length > 0 && (
-                <p className="certificate-import-note">
-                  Fonts used by chosen lines but not in the studio yet: <strong>{missing.join(', ')}</strong>. Upload them in the editor (Upload font) and the fields will switch to them; until then those fields render in Helvetica.
-                </p>
+                <div className="certificate-import-note">
+                  <p style={{ margin: '0 0 8px' }}>
+                    These fonts are used by chosen lines but are not on Google Fonts (a Canva-only face, usually), so the studio cannot fetch them: <strong>{missing.join(', ')}</strong>.
+                    Pick a similar free font to stand in, or upload the real font file later in the editor (Upload font).
+                  </p>
+                  {missing.map((family) => {
+                    const standIns = r.stand_ins || {};
+                    const current = (review.substitutions || {})[family] || '';
+                    return (
+                      <label key={family} className="certificate-import-standin">
+                        <span>{family} → use instead</span>
+                        <select value={current} onChange={(event) => setReview({ ...review, substitutions: { ...(review.substitutions || {}), [family]: event.target.value } })}>
+                          <option value="">Helvetica for now</option>
+                          {Object.entries(standIns).map(([group, names]) => (
+                            <optgroup key={group} label={group === 'script' ? 'Script / signature' : group === 'serif' ? 'Serif' : 'Sans'}>
+                              {names.map((n) => <option key={n} value={n}>{n}</option>)}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
               )}
               <footer>
                 <button type="button" className="certificate-secondary-action" disabled={uploading} onClick={() => setReview(null)}>Cancel</button>

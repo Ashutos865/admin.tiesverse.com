@@ -194,19 +194,55 @@ def _element(page_number, z, content, font_family, font_size, bold, italic, colo
     }
 
 
+def _cluster_fragments(fragments):
+    """Group the pieces a design tool drew separately into visual lines.
+
+    A fragment is a run of characters PyMuPDF reported together. Two
+    fragments belong to one line when their baselines agree within half the
+    larger size and they touch, overlap or sit within a word-and-a-bit of
+    each other horizontally — a superscript "rd" drawn over the gap between
+    "3" and "July 2026", a word placed apart, a differently styled word in
+    the middle of a sentence. The characters of a line are then ordered by x.
+    """
+    fragments = sorted(fragments, key=lambda f: (f['baseline'], f['x0']))
+    lines = []
+    for frag in fragments:
+        home = None
+        for line in lines:
+            big = max(line['size'], frag['size'])
+            if abs(frag['baseline'] - line['baseline']) > 0.5 * big:
+                continue
+            gap = max(frag['x0'] - line['x1'], line['x0'] - frag['x1'])
+            if gap <= 1.2 * big:
+                home = line
+                break
+        if home is None:
+            lines.append({'chars': list(frag['chars']), 'baseline': frag['baseline'], 'size': frag['size'],
+                          'x0': frag['x0'], 'x1': frag['x1'], 'block': frag['block']})
+        else:
+            home['chars'].extend(frag['chars'])
+            home['x0'] = min(home['x0'], frag['x0'])
+            home['x1'] = max(home['x1'], frag['x1'])
+            if frag['size'] > home['size']:
+                home['size'], home['baseline'] = frag['size'], frag['baseline']
+    return lines
+
+
 def _line_from_chars(chars, page_index, page_w, page_h, block_index):
     """One line from its characters (x order): the words with real spaces,
     the tracking (letter spacing) the design used, and the dominant font."""
     chars = sorted(chars, key=lambda ch: ch['origin'][0])
     # The dominant span: the largest size carries the line (a superscript
-    # "rd" must not decide the size of "3rd July 2026").
-    lead = max((ch['span'] for ch in chars), key=lambda s: (float(s.get('size') or 0), len(s.get('text', ''))))
+    # "rd" must not decide the size of "3rd July 2026"); ties go to the
+    # span with the most characters.
+    lead = max((ch['span'] for ch in chars), key=lambda s: (round(float(s.get('size') or 0), 1), len(s.get('text', ''))))
     size = float(lead.get('size') or 12)
-    # Gaps between consecutive characters: the tracking is what every letter
-    # pair shows; a much larger gap is a word break the design drew without a
-    # space glyph (Canva positions words separately).
+    main = [ch for ch in chars if abs(float(ch['span'].get('size') or 0) - size) < 0.6]
+    # Gaps between consecutive main-size characters: the tracking is what
+    # every letter pair shows; a much larger gap is a word break the design
+    # drew without a space glyph (Canva positions words separately).
     gaps = []
-    for a, b in zip(chars, chars[1:]):
+    for a, b in zip(main, main[1:]):
         if a['c'] != ' ' and b['c'] != ' ':
             gaps.append(b['origin'][0] - a['bbox'][2])
     tracking = 0.0
@@ -220,14 +256,22 @@ def _line_from_chars(chars, page_index, page_w, page_h, block_index):
         if i:
             prev = chars[i - 1]
             gap = ch['origin'][0] - prev['bbox'][2]
-            if prev['c'] != ' ' and ch['c'] != ' ' and gap > tracking + 0.22 * size:
+            small = float(ch['span'].get('size') or size) < 0.72 * size or float(prev['span'].get('size') or size) < 0.72 * size
+            if prev['c'] != ' ' and ch['c'] != ' ' and not small and gap > tracking + 0.22 * size:
+                pieces.append(' ')
+            elif small and prev['c'] != ' ' and ch['c'] != ' ' and gap > tracking + 0.15 * size:
+                # A superscript hugs its number ("3rd": gap ≈ 0); a gap after
+                # it is the word break before the next word.
                 pieces.append(' ')
         pieces.append(ch['c'])
     text = re.sub(r'\s+', ' ', ''.join(pieces)).strip()
-    x0 = min(ch['bbox'][0] for ch in chars)
-    x1 = max(ch['bbox'][2] for ch in chars)
-    y0 = min(ch['bbox'][1] for ch in chars)
-    y1 = max(ch['bbox'][3] for ch in chars)
+    # The box is the ink: a trailing space glyph Canva leaves at the end of a
+    # line must not widen it (it shifted centred text 2 pt to the right).
+    inked = [ch for ch in chars if ch['c'].strip()] or chars
+    x0 = min(ch['bbox'][0] for ch in inked)
+    x1 = max(ch['bbox'][2] for ch in inked)
+    y0 = min(ch['bbox'][1] for ch in inked)
+    y1 = max(ch['bbox'][3] for ch in inked)
     lead_char = next(ch for ch in chars if ch['span'] is lead)
     family, bold, italic = _font_parts(lead)
     return {
@@ -239,31 +283,30 @@ def _line_from_chars(chars, page_index, page_w, page_h, block_index):
     }
 
 
-def _merge_fragments(page_lines):
-    """Join text the design drew as separate pieces on one baseline — a
-    superscript ("3" + "rd" + "July 2026"), a word set apart — into one line,
-    left to right. Pieces are merged when their baselines agree within half
-    the size and the horizontal gap is small; a small piece (a superscript)
-    joins without a space, a word-sized gap gets one."""
-    merged = []
-    for line in sorted(page_lines, key=lambda l: (round(l['baseline']), l['bbox'][0])):
-        last = merged[-1] if merged else None
-        if last:
-            big = max(last['size'], line['size'])
-            gap = line['bbox'][0] - last['bbox'][2]
-            same_baseline = abs(line['baseline'] - last['baseline']) <= 0.5 * big
-            if same_baseline and -1.0 <= gap <= 1.2 * big:
-                small = min(last['size'], line['size']) < 0.72 * big
-                joiner = '' if (small or gap < 0.2 * big) else ' '
-                last['text'] = (last['text'] + joiner + line['text']).strip()
-                last['bbox'] = [min(last['bbox'][0], line['bbox'][0]), min(last['bbox'][1], line['bbox'][1]),
-                                max(last['bbox'][2], line['bbox'][2]), max(last['bbox'][3], line['bbox'][3])]
-                if line['size'] > last['size']:
-                    for k in ('font', 'bold', 'italic', 'size', 'color', 'baseline', 'letter_spacing', 'dir'):
-                        last[k] = line[k]
-                continue
-        merged.append(dict(line))
-    return merged
+def _infer_alignment(page_lines, page_w):
+    """How each line is anchored, read from its neighbours rather than from
+    the page: lines that share a centre are centred (a design centres its
+    text on a column, not always on the page), lines that share a right edge
+    are right-aligned, otherwise left. A line with no neighbour is centred
+    when it sits on the page's or the text column's centre line."""
+    centres = [(l['bbox'][0] + l['bbox'][2]) / 2 for l in page_lines]
+    column = sorted(centres)[len(centres) // 2] if centres else page_w / 2
+    for i, line in enumerate(page_lines):
+        c = centres[i]
+        x0, x1 = line['bbox'][0], line['bbox'][2]
+        tol = max(3.0, 0.25 * line['size'])
+        near = [(j, l) for j, l in enumerate(page_lines) if j != i and abs(l['bbox'][1] - line['bbox'][1]) <= 3.5 * max(l['size'], line['size'])]
+        if any(abs(centres[j] - c) <= tol and abs((l['bbox'][2] - l['bbox'][0]) - (x1 - x0)) > 2 * tol for j, l in near):
+            line['align'] = 'center'
+        elif any(abs(l['bbox'][2] - x1) <= tol and abs(l['bbox'][0] - x0) > 2 * tol for j, l in near):
+            line['align'] = 'right'
+        elif any(abs(l['bbox'][0] - x0) <= tol and abs(l['bbox'][2] - x1) > 2 * tol for j, l in near):
+            line['align'] = 'left'
+        elif abs(c - page_w / 2) <= 6 or abs(c - column) <= 6:
+            line['align'] = 'center'
+        else:
+            line['align'] = 'left'
+    return page_lines
 
 
 def _read_lines(doc):
@@ -273,45 +316,42 @@ def _read_lines(doc):
 
     Reads characters (rawdict) with PyMuPDF's space insertion off, so a
     design with letter spacing comes back as its words plus a tracking
-    value, instead of "F o r p a r t i c i p a t i n g"."""
+    value, instead of "F o r p a r t i c i p a t i n g"; the pieces a tool
+    drew separately on one baseline are put back together."""
     lines = []
     for page_index, page in enumerate(doc):
         page_w, page_h = page.rect.width, page.rect.height
-        page_lines = []
+        fragments = []
         raw = page.get_text('rawdict', flags=fitz.TEXT_INHIBIT_SPACES | fitz.TEXT_PRESERVE_WHITESPACE)
         for block_index, block in enumerate(raw.get('blocks', [])):
             for line in block.get('lines') or []:
-                chars = []
+                span_dir = tuple(line.get('dir') or (1, 0))
                 for span in line.get('spans', []):
-                    span_dir = tuple(line.get('dir') or (1, 0))
+                    chars = []
+                    meta = {**span, 'dir': span_dir, 'text': ''.join(x.get('c', '') for x in span.get('chars', []))}
                     for ch in span.get('chars', []):
                         c = ch.get('c', '')
                         if not c:
                             continue
-                        chars.append({'c': c, 'bbox': ch['bbox'], 'origin': ch['origin'],
-                                      'span': {**span, 'dir': span_dir, 'text': ''.join(x.get('c', '') for x in span.get('chars', []))}})
-                if not any(ch['c'].strip() for ch in chars):
-                    continue
-                page_lines.append(_line_from_chars(chars, page_index, page_w, page_h, block_index))
-        page_lines = _merge_fragments(page_lines)
+                        chars.append({'c': c, 'bbox': ch['bbox'], 'origin': ch['origin'], 'span': meta})
+                    if not any(ch['c'].strip() for ch in chars):
+                        continue
+                    fragments.append({
+                        'chars': chars, 'size': float(span.get('size') or 12), 'block': block_index,
+                        'baseline': float(chars[0]['origin'][1]),
+                        'x0': min(ch['bbox'][0] for ch in chars), 'x1': max(ch['bbox'][2] for ch in chars),
+                    })
+        page_lines = [_line_from_chars(cl['chars'], page_index, page_w, page_h, cl['block']) for cl in _cluster_fragments(fragments)]
         # Top to bottom, then left to right — a PDF's own block order follows
         # how the design tool wrote it, not how the page reads.
         page_lines.sort(key=lambda l: (round(l['bbox'][1]), l['bbox'][0]))
+        _infer_alignment(page_lines, page_w)
         for i, line in enumerate(page_lines):
             line['key'] = f'p{page_index + 1}-l{i}'
             var, content = _classify(line['text'])
             line['suggested'] = var
             line['suggested_content'] = content
             line['continuation'] = bool(CONTINUATION.match(_norm(line['text'])))
-            xs0 = [l['bbox'][0] for l in page_lines if l['block'] == line['block']]
-            xs1 = [l['bbox'][2] for l in page_lines if l['block'] == line['block']]
-            centre = (line['bbox'][0] + line['bbox'][2]) / 2
-            if abs(centre - page_w / 2) <= 6:
-                line['align'] = 'center'
-            elif len(xs1) > 1 and all(abs(x - line['bbox'][2]) <= 2 for x in xs1) and any(abs(x - line['bbox'][0]) > 4 for x in xs0):
-                line['align'] = 'right'
-            else:
-                line['align'] = 'left'
         lines.extend(page_lines)
     return lines
 
@@ -324,7 +364,7 @@ def _content_for(var, line, selection):
     return f'{{{{{var}}}}}'
 
 
-def analyse(pdf_bytes, known_families=(), selection=None):
+def analyse(pdf_bytes, known_families=(), selection=None, substitutions=None):
     """Read the PDF's text layer and return
         {'elements': [...], 'variables': [...], 'report': {...}, 'cleaned_pdf': bytes}
     where the elements are ready for /save-layout, the variables carry
@@ -381,7 +421,7 @@ def analyse(pdf_bytes, known_families=(), selection=None):
             adjacent = prev_line['block'] == line['block'] or -2 <= gap <= max(prev_line['size'], line['size']) * 0.9
             # Editable text (kept words) only merges lines set in one style —
             # a heading and the line under it in another size stay separate.
-            same_style = all(prev_line[k] == line[k] for k in ('font', 'size', 'bold', 'italic', 'align', 'color'))
+            same_style = all(prev_line[k] == line[k] for k in ('font', 'size', 'bold', 'italic', 'align', 'color', 'letter_spacing'))
             if adjacent and (var != STATIC or same_style):
                 last['lines'].append(line)
                 continue
@@ -400,6 +440,12 @@ def analyse(pdf_bytes, known_families=(), selection=None):
         align = first['align']
         size = first['size']
         matched = _match_family(first['font'], known)
+        substituted = None
+        if not matched and substitutions and substitutions.get(first['font']):
+            # A font the studio cannot get (a Canva-only face): the person
+            # chose a stand-in on the review screen.
+            substituted = _match_family(substitutions[first['font']], known)
+            matched = substituted
         if matched:
             fonts_used[first['font']] = matched
         else:
@@ -418,7 +464,10 @@ def analyse(pdf_bytes, known_families=(), selection=None):
                           max(0.0, centre - side / 2), max(0.0, (bbox.y0 + bbox.y1) / 2 - side / 2), side, side)
             el['vertical_align'] = 'middle'
         elif align == 'center':
-            width = min(page_w - 2 * margin, max(measured * 1.6, page_w * 0.5))
+            # Room around the centre, never past the page's margins (a wide
+            # block centred on the left panel must not start off the page).
+            room = 2 * max(measured / 2 + 2, min(centre - margin, page_w - margin - centre))
+            width = min(room, max(measured * 1.6, page_w * 0.5))
             el = _element(page_number, z, content, matched or 'Helvetica', size, first['bold'], first['italic'], first['color'], 'center',
                           centre - width / 2, first['baseline'] - 0.9 * size, width, size * 2)
         elif align == 'right':
@@ -450,7 +499,7 @@ def analyse(pdf_bytes, known_families=(), selection=None):
         fields.append({
             'variable': var, 'page': page_number, 'keys': [l['key'] for l in group['lines']],
             'found': ' / '.join(l['text'] for l in group['lines']), 'content': content,
-            'font': first['font'], 'font_matched': matched, 'size': round(size, 1),
+            'font': first['font'], 'font_matched': matched, 'font_substituted': substituted, 'size': round(size, 1),
             'bold': first['bold'], 'italic': first['italic'], 'align': align,
             'x': round(el['x'], 1), 'y': round(el['y'], 1),
         })
