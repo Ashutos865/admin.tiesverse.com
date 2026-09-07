@@ -33,6 +33,7 @@ from config.newsroom import (
 )
 from config.certificate_workflow import (
     certificate_import_records,
+    certificate_import_pdf,
     certificate_import_rows,
     certificate_mark_emailed,
     certificate_records,
@@ -128,6 +129,7 @@ urlpatterns = [
     path('api/certificates/records/mark-emailed/', certificate_mark_emailed, name='certificate_mark_emailed'),
     path('api/certificates/records/send-emails/', certificate_send_emails, name='certificate_send_emails'),
     path('api/certificates/render/', certificate_render, name='certificate_render'),
+    path('api/certificates/import-pdf/', certificate_import_pdf, name='certificate_import_pdf'),
     path('api/data-sources/', list_data_sources, name='data_sources'),
     path('api/data-sources/<str:source_id>/rows/', data_source_rows, name='data_source_rows'),
     path('api/technical/stats/', technical_stats, name='technical_stats'),

@@ -5,6 +5,7 @@ import {
   CERTIFICATE_BACKEND,
   deleteCertificateTemplate,
   listCertificateTemplates,
+  importCertificatePdf,
   uploadCertificateTemplate,
 } from './certificateApi';
 import './Certificates.css';
@@ -15,6 +16,9 @@ const CertificateTemplates = () => {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
+  // The uploaded PDF is analysed first; what was found is shown before
+  // anything is stored, so a wrong export is caught here, not in the editor.
+  const [review, setReview] = useState(null);   // { file, name, report }
   const [deleting, setDeleting] = useState('');
   const inputRef = useRef(null);
   const navigate = useNavigate();
@@ -36,15 +40,55 @@ const CertificateTemplates = () => {
     setProgress(3);
     setError('');
     try {
-      const template = await uploadCertificateTemplate(file, setProgress);
+      // Analyse only: which placeholders the design carries, in which fonts.
+      const analysed = await importCertificatePdf(file, { dryRun: true, onProgress: setProgress });
+      setProgress(0);
+      setReview({ file, name: analysed?.name || file.name.replace(/\.pdf$/i, ''), report: analysed?.report || {} });
+    } catch (caught) {
+      setError(caught?.message || 'The PDF could not be read.');
+      setProgress(0);
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  // Store it: the cleaned artwork plus the detected fields (or, for a design
+  // without placeholders, the artwork alone exactly as before).
+  const confirmImport = async () => {
+    if (!review) return;
+    setUploading(true);
+    setProgress(5);
+    setError('');
+    try {
+      const result = await importCertificatePdf(review.file, { name: review.name, onProgress: setProgress });
       setProgress(100);
+      setReview(null);
+      navigate(`/certificates/templates/${result.template.id}/editor`);
+    } catch (caught) {
+      setError(caught?.message || 'Template import failed.');
+      setProgress(0);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  // The old path, kept for a design the importer should leave alone entirely.
+  const uploadAsIs = async () => {
+    if (!review) return;
+    setUploading(true);
+    setProgress(5);
+    setError('');
+    try {
+      const template = await uploadCertificateTemplate(review.file, setProgress);
+      setProgress(100);
+      setReview(null);
       navigate(`/certificates/templates/${template.id}/editor`);
     } catch (caught) {
       setError(caught?.message || 'Template upload failed.');
       setProgress(0);
     } finally {
       setUploading(false);
-      if (inputRef.current) inputRef.current.value = '';
     }
   };
 
@@ -87,7 +131,7 @@ const CertificateTemplates = () => {
         <input ref={inputRef} type="file" accept="application/pdf,.pdf" hidden onChange={(event) => handleUpload(event.target.files?.[0])} />
         <span className="certificate-upload-icon">{uploading ? <LoaderCircle className="certificate-spin" /> : <Upload />}</span>
         <strong>{uploading ? 'Preparing template…' : 'Upload certificate PDF'}</strong>
-        <small>The original artwork stays untouched; editable fields are stored as overlay metadata.</small>
+        <small>Type placeholders in the design where values go (NAME HERE, WEBINAR TITLE, DATE HERE, SPEAKER NAME, {'{{'}date{'}}'}) and export as PDF with “Flatten PDF” off: each becomes a field at that spot, in that font and size.</small>
         {uploading && <span className="certificate-progress"><i style={{ width: `${progress}%` }} /></span>}
       </button>
 
@@ -131,6 +175,52 @@ const CertificateTemplates = () => {
       )}
 
       <p className="certificate-backend-note">API: {CERTIFICATE_BACKEND}</p>
+      {review && (() => {
+        const r = review.report || {};
+        const fields = r.fields || [];
+        const missing = r.fonts_missing || [];
+        return (
+          <div className="certificate-import-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !uploading) setReview(null); }}>
+            <div className="certificate-import-review" role="dialog" aria-modal="true" aria-label="Import review">
+              <header>
+                <strong>{fields.length ? `Found ${fields.length} field${fields.length === 1 ? '' : 's'} in the design` : (r.flattened ? 'No text layer in this PDF' : 'No placeholders found')}</strong>
+                <span>
+                  {fields.length
+                    ? 'Each becomes a text field at exactly that spot, in that font, size and alignment. The placeholder words are removed from the artwork.'
+                    : r.flattened
+                      ? 'The PDF is flattened (text became pixels), so nothing can be detected. In Canva, download as PDF with "Flatten PDF" unticked. It can still be used as a blank artwork.'
+                      : `The design has ${r.text_lines || 0} lines of text but none look like placeholders (NAME HERE, WEBINAR TITLE, {{date}}, [Speaker]). It will be imported as a blank artwork and fields placed by hand.`}
+                </span>
+              </header>
+              <label className="certificate-field is-wide"><span>Template name</span><input value={review.name} onChange={(event) => setReview({ ...review, name: event.target.value })} /></label>
+              {fields.length > 0 && (
+                <ul className="certificate-import-fields">
+                  {fields.map((f, i) => (
+                    <li key={i}>
+                      <code>{f.content}</code>
+                      <span>found as “{f.found}”</span>
+                      <em>{f.font}{f.bold ? ' Bold' : ''}{f.italic ? ' Italic' : ''} · {f.size} pt · {f.align}{f.page > 1 ? ` · page ${f.page}` : ''}</em>
+                      {!f.font_matched && f.variable !== 'qr' && <b className="is-missing">font not uploaded, Helvetica for now</b>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {missing.length > 0 && (
+                <p className="certificate-import-note">
+                  Fonts used in the design but not in the studio yet: <strong>{missing.join(', ')}</strong>. Upload them in the editor (Upload font) and the fields will switch to them; until then those fields render in Helvetica.
+                </p>
+              )}
+              <footer>
+                <button type="button" className="certificate-secondary-action" disabled={uploading} onClick={() => setReview(null)}>Cancel</button>
+                {fields.length > 0 && <button type="button" className="certificate-secondary-action" disabled={uploading} onClick={uploadAsIs} title="Keep the artwork exactly as exported, no fields">Import without fields</button>}
+                <button type="button" className="certificate-primary-action" disabled={uploading} onClick={fields.length ? confirmImport : uploadAsIs}>
+                  {uploading ? 'Importing…' : fields.length ? `Import with ${fields.length} field${fields.length === 1 ? '' : 's'}` : 'Import artwork'}
+                </button>
+              </footer>
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 };

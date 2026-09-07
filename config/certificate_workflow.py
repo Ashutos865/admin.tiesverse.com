@@ -704,3 +704,88 @@ def certificate_render(request):
     resp['X-Generated-Count'] = str(generated)
     resp['X-Generation-Error-Count'] = str(errors)
     return resp
+
+
+# ── Import a designed PDF as a laid-out template ─────────────────────────────
+
+def _generator_upload_pdf(pdf_bytes, filename):
+    """Upload a PDF to the generator as a new template; returns its JSON."""
+    from urllib.request import Request, urlopen
+    from accounts_app.campaign_jobs import _gen_base
+    boundary = f'----tiesverse-{uuid4().hex}'
+    body = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f'Content-Type: application/pdf\r\n\r\n'
+    ).encode() + pdf_bytes + f'\r\n--{boundary}--\r\n'.encode()
+    req = Request(f'{_gen_base()}/api/templates/upload', data=body,
+                  headers={'Content-Type': f'multipart/form-data; boundary={boundary}'}, method='POST')
+    with urlopen(req, timeout=240) as r:
+        return json.loads(r.read())
+
+
+def _generator_save_layout(template_id, name, elements, variables):
+    from urllib.request import Request, urlopen
+    from accounts_app.campaign_jobs import _gen_base
+    req = Request(f'{_gen_base()}/api/templates/{template_id}/save-layout',
+                  data=json.dumps({'name': name, 'text_elements': elements, 'variables': variables}).encode(),
+                  headers={'Content-Type': 'application/json'}, method='POST')
+    with urlopen(req, timeout=120) as r:
+        return json.loads(r.read())
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def certificate_import_pdf(request):
+    """Turn an uploaded design PDF (a Canva export) into a template that is
+    already laid out: the placeholders typed in the design ("NAME HERE",
+    "WEBINAR TITLE", "{{date}}") become fields at their exact position, font,
+    size, colour and alignment, and are blanked out of the artwork.
+
+    multipart: file (PDF), name (optional), dry_run ('1' to analyse only)
+    Returns { report, template? }. With dry_run the design is analysed and
+    nothing is stored; otherwise the cleaned artwork is uploaded to the
+    generator and the fields saved, and `template` is the stored template.
+    A flattened PDF (no text layer) imports as a plain artwork, as before.
+    """
+    from config.certificate_import import analyse
+    from accounts_app.campaign_jobs import _load_generator_fonts
+
+    upload = request.FILES.get('file')
+    if not upload:
+        return JsonResponse({'detail': 'Choose a PDF.'}, status=400)
+    pdf_bytes = upload.read()
+    if not pdf_bytes.startswith(b'%PDF'):
+        return JsonResponse({'detail': 'That file is not a PDF.'}, status=400)
+    if len(pdf_bytes) > 40 * 1024 * 1024:
+        return JsonResponse({'detail': 'The PDF is over 40 MB.'}, status=400)
+    name = str(request.POST.get('name') or '').strip() or re.sub(r'\.pdf$', '', upload.name or 'Template', flags=re.I)
+    dry_run = str(request.POST.get('dry_run') or '').lower() in ('1', 'true', 'yes')
+
+    families = list(_load_generator_fonts().keys())
+    # The generator lists families in their own case; the font map is lower-case.
+    try:
+        from urllib.request import urlopen
+        from accounts_app.campaign_jobs import _gen_base
+        with urlopen(f'{_gen_base()}/api/editor/fonts', timeout=30) as r:
+            families = sorted({str(f.get('family') or '') for f in json.loads(r.read()) if f.get('family')})
+    except Exception:  # noqa: BLE001 — the cached map is a fine fallback
+        pass
+
+    try:
+        result = analyse(pdf_bytes, families)
+    except ValueError as exc:
+        return JsonResponse({'detail': str(exc)}, status=400)
+    report = result['report']
+    if dry_run:
+        return JsonResponse({'report': report, 'name': name})
+
+    try:
+        template = _generator_upload_pdf(result['cleaned_pdf'], (upload.name or 'template.pdf'))
+        if result['elements']:
+            template = _generator_save_layout(template['id'], name, result['elements'], result['variables'])
+        elif name and template.get('name') != name:
+            template = _generator_save_layout(template['id'], name, [], [])
+    except Exception as exc:  # noqa: BLE001
+        logger.error('certificate import upload failed: %s', exc)
+        return JsonResponse({'detail': f'The template could not be stored: {exc}'[:300]}, status=502)
+    return JsonResponse({'report': report, 'template': template, 'name': name})
