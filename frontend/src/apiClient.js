@@ -340,6 +340,12 @@ export const deletePosition = (id) => adminFetch(`/api/career/positions/${id}`, 
 export const getCandidates = () => adminFetch('/api/career/enrollments').catch(() => []);
 export const getEnrollments = getCandidates;
 export const updateCandidateStatus = (id, data) => adminFetch(`/api/career/enrollments/${id}/update_status`, 'PATCH', data);
+// Remarks on a candidate: one row each, with author + time, saved the moment
+// they are posted. The tracker list already carries them (candidate.remarks).
+export const getCandidateRemarks = (id) => adminFetch(`/api/career/enrollments/${id}/remarks`);
+export const addCandidateRemark = (id, data) => adminFetch(`/api/career/enrollments/${id}/remarks`, 'POST', data);
+export const updateCandidateRemark = (id, remarkId, data) => adminFetch(`/api/career/enrollments/${id}/remarks/${remarkId}`, 'PATCH', data);
+export const deleteCandidateRemark = (id, remarkId) => adminFetch(`/api/career/enrollments/${id}/remarks/${remarkId}`, 'DELETE');
 export const scheduleInterview = (id, data) => adminFetch(`/api/career/enrollments/${id}/schedule_interview`, 'POST', data);
 /* Moves an interview KEEPING the same Meet link — the link a candidate already
    has stays valid. Scheduling again would mint a new one. */

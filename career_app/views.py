@@ -592,6 +592,34 @@ class InterviewMailMixin:
         })
 
 
+def _can_touch_remark(user, remark):
+    """The author may edit or delete their own remark; an admin may edit or
+    delete anyone's. Everyone signed in may read and add."""
+    if getattr(user, 'is_superuser', False) or getattr(user, 'is_staff', False):
+        return True
+    mine = {str(user.email or '').strip().lower(), str(user.username or '').strip().lower()} - {''}
+    return str(remark.get('author_email') or '').strip().lower() in mine
+
+
+def _with_can_edit(remark, user):
+    remark['can_edit'] = _can_touch_remark(user, remark)
+    return remark
+
+
+def _attach_remarks(candidates, user):
+    """Put each candidate's remarks (newest first) on its row: `remarks`,
+    `remarks_count`, `latest_remark`, each remark carrying `can_edit` for the
+    caller. One D1 query for the whole list, never one per candidate; a
+    remarks outage leaves the tracker usable with empty lists."""
+    by_candidate = cloudflare_proxy.list_remarks([c.get('id') for c in candidates]) or {}
+    for c in candidates:
+        remarks = [_with_can_edit(r, user) for r in by_candidate.get(int(c.get('id') or 0), [])]
+        c['remarks'] = remarks
+        c['remarks_count'] = len(remarks)
+        c['latest_remark'] = remarks[0] if remarks else None
+    return candidates
+
+
 class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
     permission_classes = [IsAuthenticated]
 
@@ -599,7 +627,7 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
         candidates = cloudflare_proxy.get_candidates()
         if candidates is None:
             return Response({'error': 'Cloudflare D1 unreachable', 'results': []}, status=503)
-        return Response(candidates)
+        return Response(_attach_remarks(candidates, request.user))
 
     def retrieve(self, request, pk=None):
         candidates = cloudflare_proxy.get_candidates()
@@ -608,7 +636,64 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
         match = next((c for c in candidates if str(c.get('id')) == str(pk)), None)
         if not match:
             return Response({'error': 'Not found'}, status=404)
-        return Response(match)
+        return Response(_attach_remarks([match], request.user)[0])
+
+    # ── Remarks: what the interviewer actually thought ──────────────────────
+    # A star rating says how much; a remark says why. Each remark is its own
+    # row with an author and a time, added as soon as it is posted (no "Save
+    # Evaluation" needed), so several interviewers can each leave one.
+
+    @staticmethod
+    def _clean_remark(data):
+        text = str(data.get('text') or '').strip()
+        if not text:
+            return None, None, 'Write the remark first.'
+        if len(text) > cloudflare_proxy.REMARK_MAX_LEN:
+            return None, None, f'A remark can be at most {cloudflare_proxy.REMARK_MAX_LEN} characters.'
+        kind = str(data.get('kind') or 'interview').strip().lower()
+        if kind not in cloudflare_proxy.REMARK_KINDS:
+            kind = 'interview'
+        return text, kind, None
+
+    @action(detail=True, methods=['get', 'post'])
+    def remarks(self, request, pk=None):
+        if not str(pk).lstrip('-').isdigit():
+            return Response({'error': 'Not found'}, status=404)
+        if request.method == 'GET':
+            by_candidate = cloudflare_proxy.list_remarks([pk])
+            if by_candidate is None:
+                return Response({'error': 'Cloudflare D1 unreachable'}, status=503)
+            return Response({'remarks': [_with_can_edit(r, request.user) for r in by_candidate.get(int(pk), [])]})
+        text, kind, err = self._clean_remark(request.data or {})
+        if err:
+            return Response({'error': err}, status=400)
+        user = request.user
+        remark = cloudflare_proxy.add_remark(
+            pk, text, kind=kind,
+            author_email=(user.email or user.username or '').strip().lower(),
+            author_name=_actor_name(user),
+        )
+        if remark is None:
+            return Response({'error': 'The remark could not be saved.'}, status=503)
+        return Response({'status': 'added', 'remark': _with_can_edit(remark, user)}, status=201)
+
+    @action(detail=True, methods=['patch', 'delete'], url_path=r'remarks/(?P<remark_id>\d+)')
+    def remark(self, request, pk=None, remark_id=None):
+        current = cloudflare_proxy.get_remark(remark_id)
+        if not current or str(current.get('candidate_id')) != str(pk):
+            return Response({'error': 'Remark not found'}, status=404)
+        if not _can_touch_remark(request.user, current):
+            return Response({'error': 'Only the person who wrote this remark, or an admin, can change it.'}, status=403)
+        if request.method == 'DELETE':
+            if not cloudflare_proxy.delete_remark(remark_id):
+                return Response({'error': 'The remark could not be deleted.'}, status=503)
+            return Response({'status': 'deleted', 'id': int(remark_id)})
+        text, kind, err = self._clean_remark({**current, **(request.data or {})})
+        if err:
+            return Response({'error': err}, status=400)
+        if not cloudflare_proxy.update_remark(remark_id, text, kind):
+            return Response({'error': 'The remark could not be saved.'}, status=503)
+        return Response({'status': 'updated', 'remark': _with_can_edit(cloudflare_proxy.get_remark(remark_id), request.user)})
 
     @action(detail=True, methods=['patch'])
     def update_status(self, request, pk=None):

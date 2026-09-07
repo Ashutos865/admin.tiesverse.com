@@ -4,10 +4,11 @@ import {
     getPositions, createPosition, updatePosition, deletePosition,
     getOfferLetters, createOfferLetter, updateOfferLetter, deleteOfferLetter,
     getCandidates, updateCandidateStatus, scheduleInterview, rescheduleInterview,
+    addCandidateRemark, updateCandidateRemark, deleteCandidateRemark,
     sendInterviewLink, getFormGates, updateFormGates,
     getOnboardingList, downloadFile, sendOffer, initiateOnboarding
 } from '../../apiClient';
-import { Plus, Edit2, Trash2, X, Sparkles, Briefcase, FileText, Mail, ToggleRight, CheckCircle, ExternalLink, Search, Download, Eye, UserCheck, Award, Send, CalendarDays, List as ListIcon } from 'lucide-react';
+import { Plus, Edit2, Trash2, X, Sparkles, Briefcase, FileText, Mail, ToggleRight, CheckCircle, ExternalLink, Search, Download, Eye, UserCheck, Award, Send, CalendarDays, List as ListIcon, MessageSquare } from 'lucide-react';
 import ScheduleCalendar from '../../components/ScheduleCalendar.jsx';
 import SearchableSelect from '../../components/SearchableSelect';
 import GenerateCertModal from './GenerateCertModal';
@@ -333,6 +334,17 @@ const CareerAdmin = ({ tab = 'positions' }) => {
     const [detailsModal, setDetailsModal] = useState({ open: false, candidate: null });
     const [detailsTab, setDetailsTab] = useState('summary');
     const [applicationDrafts, setApplicationDrafts] = useState({});
+    // Remarks are their own rows, saved the moment they are posted (not part
+    // of the evaluation draft), so several interviewers can each leave one.
+    const [remarkDrafts, setRemarkDrafts] = useState({});       // candidate id -> text being typed
+    const [remarkBusy, setRemarkBusy] = useState(null);          // candidate id or remark id in flight
+    const [editingRemark, setEditingRemark] = useState(null);    // { id, text }
+    // "3 min ago" labels re-read the clock once a minute, not on every render.
+    const [clockNow, setClockNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setClockNow(Date.now()), 60000);
+        return () => clearInterval(timer);
+    }, []);
     const [savingApplication, setSavingApplication] = useState(null);
     const [schedulingId, setSchedulingId] = useState(null);
     const [linkSendingId, setLinkSendingId] = useState(null);
@@ -580,10 +592,11 @@ const CareerAdmin = ({ tab = 'positions' }) => {
             return matchDept && matchStatus;
         });
 
-        const tableColumns = ['Name', 'Email', 'Role', 'Dept', 'Interviewer', 'Rating', 'Decision'];
+        const tableColumns = ['Name', 'Email', 'Role', 'Dept', 'Interviewer', 'Rating', 'Decision', 'Latest remark'];
         const tableRows = exportItems.map(i => [
             `${i.first_name || ''} ${i.last_name || ''}`, i.email || '-', i.roles || '-', i.department || '-',
-            i.interviewer || '-', i.rating || '-', i.final_decision || 'Under Review'
+            i.interviewer || '-', i.rating || '-', i.final_decision || 'Under Review',
+            i.latest_remark ? `${i.latest_remark.text}${i.latest_remark.author_name ? ` — ${i.latest_remark.author_name}` : ''}` : '-',
         ]);
 
         autoTable(doc, {
@@ -760,8 +773,8 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         return null;
     };
 
-    const openApplicationDetails = (candidate) => {
-        setDetailsTab('summary');
+    const openApplicationDetails = (candidate, tab = 'summary') => {
+        setDetailsTab(tab);
         setDetailsModal({ open: true, candidate });
     };
 
@@ -920,6 +933,163 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         } finally {
             setSavingApplication(null);
         }
+    };
+
+    // ---- remarks ---------------------------------------------------------
+    // A star rating says how much; a remark says why. Each one is posted on
+    // its own, with the signed-in person as its author, and shows on the card
+    // (latest two), in the details modal (all), and in the PDF report (latest).
+
+    const relativeTime = (iso) => {
+        if (!iso) return '';
+        const then = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
+        if (Number.isNaN(then.getTime())) return '';
+        const minutes = Math.round((clockNow - then.getTime()) / 60000);
+        if (minutes < 1) return 'just now';
+        if (minutes < 60) return `${minutes} min ago`;
+        const hours = Math.round(minutes / 60);
+        if (hours < 24) return `${hours} h ago`;
+        const days = Math.round(hours / 24);
+        if (days < 7) return `${days} d ago`;
+        return then.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    };
+
+    // Apply a change to one candidate's remark list everywhere it is shown.
+    const patchCandidateRemarks = (candidateId, updater) => {
+        const apply = (c) => {
+            if (!c || String(getApplicationId(c)) !== String(candidateId)) return c;
+            const remarks = updater(c.remarks || []);
+            return { ...c, remarks, remarks_count: remarks.length, latest_remark: remarks[0] || null };
+        };
+        setItems((current) => current.map(apply));
+        setDetailsModal((current) => (current?.candidate ? { ...current, candidate: apply(current.candidate) } : current));
+    };
+
+    const addRemark = async (application) => {
+        const id = getApplicationId(application);
+        const text = String(remarkDrafts[id] || '').trim();
+        if (!text) { showNotice('Write the remark first.', 'error'); return; }
+        setRemarkBusy(id);
+        try {
+            const res = await addCandidateRemark(id, { text, kind: 'interview' });
+            if (res?.error || !res?.remark) throw new Error(res?.error || 'Could not save the remark');
+            patchCandidateRemarks(id, (remarks) => [res.remark, ...remarks]);
+            setRemarkDrafts((current) => ({ ...current, [id]: '' }));
+            showNotice('Remark added.');
+        } catch (error) {
+            showNotice(`Could not add the remark: ${error?.message || 'Unknown error'}`, 'error');
+        } finally {
+            setRemarkBusy(null);
+        }
+    };
+
+    const saveRemarkEdit = async (application) => {
+        if (!editingRemark) return;
+        const id = getApplicationId(application);
+        const text = String(editingRemark.text || '').trim();
+        if (!text) { showNotice('A remark cannot be empty. Delete it instead.', 'error'); return; }
+        setRemarkBusy(editingRemark.id);
+        try {
+            const res = await updateCandidateRemark(id, editingRemark.id, { text });
+            if (res?.error || !res?.remark) throw new Error(res?.error || 'Could not save the remark');
+            patchCandidateRemarks(id, (remarks) => remarks.map((r) => (r.id === res.remark.id ? res.remark : r)));
+            setEditingRemark(null);
+            showNotice('Remark updated.');
+        } catch (error) {
+            showNotice(`Could not update the remark: ${error?.message || 'Unknown error'}`, 'error');
+        } finally {
+            setRemarkBusy(null);
+        }
+    };
+
+    const removeRemark = async (application, remark) => {
+        if (!window.confirm('Delete this remark? This cannot be undone.')) return;
+        const id = getApplicationId(application);
+        setRemarkBusy(remark.id);
+        try {
+            const res = await deleteCandidateRemark(id, remark.id);
+            if (res?.error) throw new Error(res.error);
+            patchCandidateRemarks(id, (remarks) => remarks.filter((r) => r.id !== remark.id));
+            if (editingRemark?.id === remark.id) setEditingRemark(null);
+            showNotice('Remark deleted.');
+        } catch (error) {
+            showNotice(`Could not delete the remark: ${error?.message || 'Unknown error'}`, 'error');
+        } finally {
+            setRemarkBusy(null);
+        }
+    };
+
+    const renderRemarks = (application, { compact = false } = {}) => {
+        const id = getApplicationId(application);
+        const remarks = application.remarks || [];
+        const shown = compact ? remarks.slice(0, 2) : remarks;
+        const draft = remarkDrafts[id] || '';
+        const posting = remarkBusy === id;
+        return (
+            <div className={`application-remarks ${compact ? 'is-compact' : ''}`}>
+                <div className="application-remarks-list">
+                    {remarks.length === 0 && (
+                        <p className="application-remarks-empty">No remarks yet. What stood out in the interview, and what should happen next?</p>
+                    )}
+                    {shown.map((remark) => (
+                        <article className="application-remark" key={remark.id}>
+                            <header>
+                                <strong>{remark.author_name || remark.author_email || 'HR'}</strong>
+                                <time dateTime={remark.created_at} title={remark.created_at ? new Date(`${remark.created_at}Z`).toLocaleString('en-IN') : ''}>
+                                    {relativeTime(remark.created_at)}{remark.updated_at ? ' · edited' : ''}
+                                </time>
+                                {remark.can_edit && editingRemark?.id !== remark.id && (
+                                    <span className="application-remark-actions">
+                                        <button type="button" onClick={() => setEditingRemark({ id: remark.id, text: remark.text })} aria-label="Edit remark" title="Edit"><Edit2 size={13} /></button>
+                                        <button type="button" className="is-danger" disabled={remarkBusy === remark.id} onClick={() => removeRemark(application, remark)} aria-label="Delete remark" title="Delete"><Trash2 size={13} /></button>
+                                    </span>
+                                )}
+                            </header>
+                            {editingRemark?.id === remark.id ? (
+                                <div className="application-remark-edit">
+                                    <textarea
+                                        value={editingRemark.text}
+                                        maxLength={2000}
+                                        autoFocus
+                                        onChange={(event) => setEditingRemark({ ...editingRemark, text: event.target.value })}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Escape') setEditingRemark(null);
+                                            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') saveRemarkEdit(application);
+                                        }}
+                                    />
+                                    <div>
+                                        <button type="button" className="application-save-button" disabled={remarkBusy === remark.id} onClick={() => saveRemarkEdit(application)}>
+                                            {remarkBusy === remark.id ? 'Saving…' : 'Save'}
+                                        </button>
+                                        <button type="button" className="application-remark-cancel" onClick={() => setEditingRemark(null)}>Cancel</button>
+                                    </div>
+                                </div>
+                            ) : <p>{remark.text}</p>}
+                        </article>
+                    ))}
+                    {compact && remarks.length > shown.length && (
+                        <button type="button" className="application-remarks-more" onClick={() => openApplicationDetails(application, 'remarks')}>
+                            All {remarks.length} remarks →
+                        </button>
+                    )}
+                </div>
+                <div className="application-remark-compose">
+                    <textarea
+                        value={draft}
+                        maxLength={2000}
+                        placeholder="Add a remark — what went well, concerns, the next step…"
+                        onChange={(event) => setRemarkDrafts((current) => ({ ...current, [id]: event.target.value }))}
+                        onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') addRemark(application); }}
+                    />
+                    <div>
+                        <small>{draft.length ? `${draft.length}/2000 · ` : ''}Saved the moment you post it · Ctrl+Enter</small>
+                        <button type="button" className="application-save-button" disabled={posting || !draft.trim()} onClick={() => addRemark(application)}>
+                            <Send size={13} /> {posting ? 'Posting…' : 'Add remark'}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        );
     };
 
     // ---- custom openings -------------------------------------------------
@@ -1405,6 +1575,10 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                 ))}
                             </div>
                         </fieldset>
+                        <fieldset className="application-remarks-field">
+                            <legend><MessageSquare size={11} style={{ verticalAlign: '-1px', marginRight: 4 }} />Remarks{(item.remarks_count || 0) > 0 ? ` (${item.remarks_count})` : ''}</legend>
+                            {renderRemarks(item, { compact: true })}
+                        </fieldset>
                     </section>
 
                     <section className="application-card-decision">
@@ -1880,6 +2054,9 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                             <div className="application-detail-tabs" role="tablist" aria-label="Application detail sections">
                                 <button type="button" role="tab" aria-selected={detailsTab === 'summary'} className={detailsTab === 'summary' ? 'is-active' : ''} onClick={() => setDetailsTab('summary')}>Summary</button>
                                 <button type="button" role="tab" aria-selected={detailsTab === 'assessment'} className={detailsTab === 'assessment' ? 'is-active' : ''} onClick={() => setDetailsTab('assessment')}>Assessment</button>
+                                <button type="button" role="tab" aria-selected={detailsTab === 'remarks'} className={detailsTab === 'remarks' ? 'is-active' : ''} onClick={() => setDetailsTab('remarks')}>
+                                    Remarks{(detailCandidate.remarks_count || 0) > 0 ? ` (${detailCandidate.remarks_count})` : ''}
+                                </button>
                             </div>
 
                             {detailsTab === 'summary' ? (
@@ -1887,6 +2064,13 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                     <div className="application-detail-tile is-wide">
                                         <span>Why join Tiesverse?</span>
                                         <p>{detailCandidate.why_join || 'No summary was provided.'}</p>
+                                    </div>
+                                </section>
+                            ) : detailsTab === 'remarks' ? (
+                                <section className="application-detail-panel" role="tabpanel">
+                                    <div className="application-detail-tile is-wide">
+                                        <span>Interview remarks</span>
+                                        {renderRemarks(detailCandidate)}
                                     </div>
                                 </section>
                             ) : (
@@ -1907,7 +2091,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                         </div>
 
                         <footer className="application-detail-footer">
-                            <span>Rating: {detailCandidate.rating || 0}/5</span>
+                            <span>Rating: {detailCandidate.rating || 0}/5{(detailCandidate.remarks_count || 0) > 0 ? ` · ${detailCandidate.remarks_count} remark${detailCandidate.remarks_count === 1 ? '' : 's'}` : ''}</span>
                             {detailCandidate.resume_link && (
                                 <button type="button" onClick={() => downloadFile(detailCandidate.resume_link, `resume_${detailCandidate.first_name || 'applicant'}.pdf`)}>
                                     <Download size={16} /> Download Resume
