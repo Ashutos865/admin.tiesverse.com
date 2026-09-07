@@ -187,111 +187,175 @@ def _element(page_number, z, content, font_family, font_size, bold, italic, colo
     }
 
 
-def analyse(pdf_bytes, known_families=()):
+def _read_lines(doc):
+    """Every text line in the document, in reading order, with the geometry
+    and font the importer needs. Each carries a stable key ("p1-l4") so the
+    review screen can point back at it."""
+    lines = []
+    for page_index, page in enumerate(doc):
+        page_w, page_h = page.rect.width, page.rect.height
+        page_lines = []
+        for block_index, block in enumerate(page.get_text('dict').get('blocks', [])):
+            block_lines = block.get('lines') or []
+            xs0 = [fitz.Rect(l['bbox']).x0 for l in block_lines]
+            xs1 = [fitz.Rect(l['bbox']).x1 for l in block_lines]
+            for line in block_lines:
+                spans = [s for s in line.get('spans', []) if s.get('text', '').strip()]
+                if not spans:
+                    continue
+                text = ''.join(s['text'] for s in spans).strip()
+                lead = spans[0]
+                bbox = fitz.Rect(line['bbox'])
+                family, bold, italic = _font_parts(lead)
+                centre = (bbox.x0 + bbox.x1) / 2
+                if abs(centre - page_w / 2) <= 6:
+                    align = 'center'
+                elif len(block_lines) > 1 and all(abs(x - bbox.x1) <= 2 for x in xs1) and any(abs(x - bbox.x0) > 4 for x in xs0):
+                    align = 'right'
+                else:
+                    align = 'left'
+                var, content = _classify(text)
+                page_lines.append({
+                    'page': page_index + 1, 'block': block_index,
+                    'text': text, 'font': family, 'bold': bold, 'italic': italic,
+                    'size': float(lead.get('size') or 12), 'color': _hex(lead.get('color', 0)),
+                    'baseline': float(lead.get('origin', (bbox.x0, bbox.y1))[1]),
+                    'bbox': [bbox.x0, bbox.y0, bbox.x1, bbox.y1], 'align': align,
+                    'page_w': page_w, 'page_h': page_h,
+                    'suggested': var, 'suggested_content': content,
+                    'continuation': bool(CONTINUATION.match(_norm(text))),
+                })
+        # Top to bottom, then left to right — a PDF's own block order follows
+        # how the design tool wrote it, not how the page reads.
+        page_lines.sort(key=lambda l: (round(l['bbox'][1]), l['bbox'][0]))
+        for i, line in enumerate(page_lines):
+            line['key'] = f'p{page_index + 1}-l{i}'
+        lines.extend(page_lines)
+    return lines
+
+
+def _content_for(var, line, selection):
+    """The field's content: the auto-detected form ("Date: {{date}}") when the
+    line was recognised as that variable, else the plain token."""
+    if line.get('suggested') == var and line.get('suggested_content'):
+        return line['suggested_content']
+    return f'{{{{{var}}}}}'
+
+
+def analyse(pdf_bytes, known_families=(), selection=None):
     """Read the PDF's text layer and return
         {'elements': [...], 'variables': [...], 'report': {...}, 'cleaned_pdf': bytes}
     where the elements are ready for /save-layout, the variables carry
-    samples, and cleaned_pdf is the artwork with every placeholder blanked.
-    Raises ValueError for a PDF that cannot be opened."""
+    samples, and cleaned_pdf is the artwork with every chosen line blanked.
+
+    Which lines become fields:
+      - with `selection` ({line_key: variable}): exactly those — the review
+        screen lets a person point at the sample name or title the designer
+        typed ("Vibha", a real webinar title) and say what it stands for;
+      - without: the lines that look like placeholders (NAME HERE, {{date}}…),
+        plus a "GOES HERE" continuation line under one.
+    Consecutive chosen lines in one block with the same variable become ONE
+    field (a two-line title), anchored on the first line.
+    The report always carries every text line (`lines`) with its suggestion,
+    so the review can offer them. Raises ValueError for an unreadable PDF."""
     try:
         doc = fitz.open(stream=pdf_bytes, filetype='pdf')
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f'not a readable PDF: {exc}') from None
     known = list(known_families or [])
-    elements, fields, fonts_missing, fonts_used = [], [], {}, {}
-    seen_vars = {}
-    text_lines_total = 0
-    z = 0
+    lines = _read_lines(doc)
 
-    for page_index, page in enumerate(doc):
-        page_w, page_h = page.rect.width, page.rect.height
-        page_number = page_index + 1
-        removals = []
-        blocks = page.get_text('dict').get('blocks', [])
-        for block in blocks:
-            lines = block.get('lines') or []
-            i = 0
-            while i < len(lines):
-                line = lines[i]
-                spans = [s for s in line.get('spans', []) if s.get('text', '').strip()]
-                i += 1
-                if not spans:
-                    continue
-                text_lines_total += 1
-                text = ''.join(s['text'] for s in spans).strip()
-                var, content = _classify(text)
-                if not var:
-                    continue
-                lead = spans[0]
-                bbox = fitz.Rect(line['bbox'])
-                rects = [bbox]
-                # A continuation line ("GOES HERE") in the same block is part of
-                # the placeholder: remove it too, and let the field span both.
-                while i < len(lines):
-                    nxt = lines[i]
-                    nxt_text = ''.join(s['text'] for s in nxt.get('spans', [])).strip()
-                    if nxt_text and CONTINUATION.match(_norm(nxt_text)):
-                        rects.append(fitz.Rect(nxt['bbox']))
-                        i += 1
-                    else:
-                        break
-                family, bold, italic = _font_parts(lead)
-                size = float(lead.get('size') or 12)
-                matched = _match_family(family, known)
-                if matched:
-                    fonts_used[family] = matched
-                else:
-                    fonts_missing[family] = fonts_missing.get(family, 0) + 1
-                color = _hex(lead.get('color', 0))
-                baseline = float(lead.get('origin', (bbox.x0, bbox.y1))[1])
-                x0, x1 = min(r.x0 for r in rects), max(r.x1 for r in rects)
-                measured = max(1.0, x1 - x0)
-                centre = (x0 + x1) / 2
-                if abs(centre - page_w / 2) <= 6:
-                    align = 'center'
-                elif len(lines) > 1 and all(abs(fitz.Rect(l['bbox']).x1 - x1) <= 2 for l in lines) and any(abs(fitz.Rect(l['bbox']).x0 - x0) > 4 for l in lines):
-                    align = 'right'
-                else:
-                    align = 'left'
-                # Room for the real value: at least 1.6× the placeholder, never
-                # past the page's margins; the renderer shrinks anything longer.
-                margin = 24.0
-                if var == 'qr':
-                    side = max(60.0, min(120.0, max(measured, bbox.height) * 1.2))
-                    qx, qy = centre - side / 2, (bbox.y0 + bbox.y1) / 2 - side / 2
-                    el = _element(page_number, z + 1, '{{qr}}', 'Helvetica', 8, False, False, '#111827', 'center',
-                                  max(0.0, qx), max(0.0, qy), side, side)
-                    el['vertical_align'] = 'middle'
-                elif align == 'center':
-                    width = min(page_w - 2 * margin, max(measured * 1.6, page_w * 0.5))
-                    el = _element(page_number, z + 1, content, matched or 'Helvetica', size, bold, italic, color, 'center',
-                                  centre - width / 2, baseline - 0.9 * size, width, size * 2)
-                elif align == 'right':
-                    width = min(x1 - margin, max(measured * 1.6, page_w * 0.35))
-                    el = _element(page_number, z + 1, content, matched or 'Helvetica', size, bold, italic, color, 'right',
-                                  x1 - width, baseline - 0.9 * size, width, size * 2)
-                else:
-                    width = min(page_w - x0 - margin, max(measured * 1.6, page_w * 0.35))
-                    el = _element(page_number, z + 1, content, matched or 'Helvetica', size, bold, italic, color, 'left',
-                                  x0, baseline - 0.9 * size, width, size * 2)
-                z += 1
-                elements.append(el)
-                seen_vars.setdefault(var, 0)
-                seen_vars[var] += 1
-                fields.append({
-                    'variable': var, 'page': page_number, 'found': text, 'content': content,
-                    'font': family, 'font_matched': matched, 'size': round(size, 1),
-                    'bold': bold, 'italic': italic, 'align': align, 'x': round(el['x'], 1), 'y': round(el['y'], 1),
-                })
-                for r in rects:
-                    removals.append(r)
-        # Blank the placeholders out of the artwork: text only, no fill, so
-        # a gradient or a photo behind the words is untouched.
-        for r in removals:
+    # Decide the variable of every line.
+    chosen = {}
+    if selection:
+        for key, var in selection.items():
+            var = _slug(var) if var else ''
+            if var:
+                chosen[key] = var
+    else:
+        prev = None
+        for line in lines:
+            if line['suggested']:
+                chosen[line['key']] = line['suggested']
+                prev = line
+            elif prev and line['continuation'] and line['block'] == prev['block'] and line['page'] == prev['page']:
+                chosen[line['key']] = prev['suggested']     # "GOES HERE" under "WEBINAR TITLE"
+            else:
+                prev = None
+
+    # Group consecutive chosen lines of one block + variable into one field.
+    groups = []
+    for line in lines:
+        var = chosen.get(line['key'])
+        if not var:
+            continue
+        last = groups[-1] if groups else None
+        if last and last['var'] == var and last['lines'][-1]['page'] == line['page']:
+            prev_line = last['lines'][-1]
+            # Adjacent in the design: the same block, or the next line sits
+            # right under the previous one (a title set over two lines often
+            # lands in two blocks when the fonts differ).
+            gap = line['bbox'][1] - prev_line['bbox'][3]
+            if prev_line['block'] == line['block'] or -2 <= gap <= max(prev_line['size'], line['size']) * 0.9:
+                last['lines'].append(line)
+                continue
+        groups.append({'var': var, 'lines': [line]})
+
+    elements, fields, fonts_missing, fonts_used, seen_vars = [], [], {}, {}, {}
+    removals = {}    # page index -> [rects]
+    for z, group in enumerate(groups, start=1):
+        var, first = group['var'], group['lines'][0]
+        page_w = first['page_w']
+        page_number = first['page']
+        rects = [fitz.Rect(l['bbox']) for l in group['lines']]
+        x0, x1 = min(r.x0 for r in rects), max(r.x1 for r in rects)
+        measured = max(1.0, x1 - x0)
+        centre = (x0 + x1) / 2
+        align = first['align']
+        size = first['size']
+        matched = _match_family(first['font'], known)
+        if matched:
+            fonts_used[first['font']] = matched
+        else:
+            fonts_missing[first['font']] = fonts_missing.get(first['font'], 0) + 1
+        content = _content_for(var, first, selection)
+        margin = 24.0
+        if var == 'qr':
+            bbox = rects[0]
+            side = max(60.0, min(120.0, max(measured, bbox.height) * 1.2))
+            el = _element(page_number, z, '{{qr}}', 'Helvetica', 8, False, False, '#111827', 'center',
+                          max(0.0, centre - side / 2), max(0.0, (bbox.y0 + bbox.y1) / 2 - side / 2), side, side)
+            el['vertical_align'] = 'middle'
+        elif align == 'center':
+            width = min(page_w - 2 * margin, max(measured * 1.6, page_w * 0.5))
+            el = _element(page_number, z, content, matched or 'Helvetica', size, first['bold'], first['italic'], first['color'], 'center',
+                          centre - width / 2, first['baseline'] - 0.9 * size, width, size * 2)
+        elif align == 'right':
+            width = min(x1 - margin, max(measured * 1.6, page_w * 0.35))
+            el = _element(page_number, z, content, matched or 'Helvetica', size, first['bold'], first['italic'], first['color'], 'right',
+                          x1 - width, first['baseline'] - 0.9 * size, width, size * 2)
+        else:
+            width = min(page_w - x0 - margin, max(measured * 1.6, page_w * 0.35))
+            el = _element(page_number, z, content, matched or 'Helvetica', size, first['bold'], first['italic'], first['color'], 'left',
+                          x0, first['baseline'] - 0.9 * size, width, size * 2)
+        elements.append(el)
+        seen_vars[var] = seen_vars.get(var, 0) + 1
+        fields.append({
+            'variable': var, 'page': page_number, 'keys': [l['key'] for l in group['lines']],
+            'found': ' / '.join(l['text'] for l in group['lines']), 'content': content,
+            'font': first['font'], 'font_matched': matched, 'size': round(size, 1),
+            'bold': first['bold'], 'italic': first['italic'], 'align': align,
+            'x': round(el['x'], 1), 'y': round(el['y'], 1),
+        })
+        removals.setdefault(page_number - 1, []).extend(rects)
+
+    # Blank the chosen lines out of the artwork: text only, no fill, so a
+    # gradient or a photo behind the words is untouched.
+    for page_index, rects in removals.items():
+        page = doc[page_index]
+        for r in rects:
             page.add_redact_annot(r + (-1, -1, 1, 1), fill=False)
-        if removals:
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=0, text=0)
-
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=0, text=0)
     cleaned = doc.tobytes(garbage=1, deflate=True) if elements else pdf_bytes
     doc.close()
 
@@ -307,12 +371,15 @@ def analyse(pdf_bytes, known_families=()):
         variables.append(v)
 
     report = {
-        'pages': len(fields) and max(f['page'] for f in fields) or 0,
-        'text_lines': text_lines_total,
+        'pages': max((f['page'] for f in fields), default=0),
+        'text_lines': len(lines),
         'fields': fields,
         'fonts_matched': fonts_used,
         'fonts_missing': sorted(fonts_missing),
-        'flattened': text_lines_total == 0,
+        'flattened': len(lines) == 0,
+        # Every line, for the review screen: what it says, how it is set, and
+        # what the importer thinks it is (None = keep as artwork).
+        'lines': [{k: l[k] for k in ('key', 'page', 'text', 'font', 'bold', 'italic', 'size', 'align', 'suggested')} for l in lines],
     }
     return {'elements': elements, 'variables': variables, 'report': report, 'cleaned_pdf': cleaned}
 

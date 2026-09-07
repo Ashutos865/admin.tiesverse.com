@@ -102,11 +102,13 @@ export const uploadCertificateTemplate = (file, onProgress) => {
 // layer, turns placeholders ("NAME HERE", "{{date}}") into fields at their
 // position/font/size/alignment and blanks them from the artwork. dryRun
 // analyses only and returns the report; otherwise the template is stored.
-export const importCertificatePdf = (file, { name = '', dryRun = false, onProgress } = {}) => new Promise((resolve, reject) => {
+export const importCertificatePdf = (file, { name = '', dryRun = false, selection = null, onProgress } = {}) => new Promise((resolve, reject) => {
   const form = new FormData();
   form.append('file', file);
   if (name) form.append('name', name);
   if (dryRun) form.append('dry_run', '1');
+  // {line_key: variable}: which of the design's text lines become fields.
+  if (selection) form.append('selection', JSON.stringify(selection));
   const xhr = new XMLHttpRequest();
   xhr.open('POST', `${API_URL}/api/certificates/import-pdf/`);
   xhr.setRequestHeader('Authorization', `Bearer ${getApiToken()}`);

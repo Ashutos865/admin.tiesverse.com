@@ -760,6 +760,17 @@ def certificate_import_pdf(request):
         return JsonResponse({'detail': 'The PDF is over 40 MB.'}, status=400)
     name = str(request.POST.get('name') or '').strip() or re.sub(r'\.pdf$', '', upload.name or 'Template', flags=re.I)
     dry_run = str(request.POST.get('dry_run') or '').lower() in ('1', 'true', 'yes')
+    # selection: JSON {line_key: variable} chosen on the review screen — the
+    # designer's sample name or title, pointed at and named. Absent = auto.
+    selection = None
+    raw_selection = request.POST.get('selection')
+    if raw_selection:
+        try:
+            parsed = json.loads(raw_selection)
+            if isinstance(parsed, dict):
+                selection = {str(k): str(v or '') for k, v in parsed.items()}
+        except ValueError:
+            return JsonResponse({'detail': 'selection must be JSON.'}, status=400)
 
     families = list(_load_generator_fonts().keys())
     # The generator lists families in their own case; the font map is lower-case.
@@ -772,7 +783,7 @@ def certificate_import_pdf(request):
         pass
 
     try:
-        result = analyse(pdf_bytes, families)
+        result = analyse(pdf_bytes, families, selection=selection)
     except ValueError as exc:
         return JsonResponse({'detail': str(exc)}, status=400)
     report = result['report']
