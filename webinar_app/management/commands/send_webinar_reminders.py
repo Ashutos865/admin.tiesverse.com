@@ -99,6 +99,9 @@ class Command(BaseCommand):
 
     def one_event(self, ev, now, opts):
         title = ev.title[:50]
+        if getattr(ev, 'reminders_paused', False) and not opts.get('test_to'):
+            self.stdout.write(f'{title}: reminders paused for this webinar; skipped')
+            return
         start = J.event_start(ev)
         if start is None:
             self.stdout.write(f'{title}: no readable date/time ({ev.date!r} {ev.time_tz!r}); skipped')

@@ -510,6 +510,9 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
 
         tpl = self.get_object()
         recipients = request.data.get('recipients') or []
+        # Uploaded files ({url, filename}) — fetched once, sent with every mail.
+        from config.attachments import fetch_url_attachments as _fetch_docs, clean_metas as _clean_metas
+        extra_docs = _fetch_docs(_clean_metas(request.data.get('attachments')))
         email_field = request.data.get('email_field') or 'email'
         variables = request.data.get('variables', tpl.variables) or []
         defaults = variable_defaults(variables)
@@ -580,12 +583,15 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             # Optional per-recipient attachment (e.g. a personalised certificate PDF).
             attachments = None
             cert_filename = ''
+            if extra_docs:
+                attachments = list(extra_docs)
+                had_attachment = True
             att = row.get('attachment')
             if isinstance(att, dict) and att.get('content_base64'):
                 try:
                     raw = base64.b64decode(att['content_base64'])
                     cert_filename = (att.get('filename') or 'attachment.pdf').strip() or 'attachment.pdf'
-                    attachments = [(cert_filename, raw, att.get('subtype') or 'pdf')]
+                    attachments = [(cert_filename, raw, att.get('subtype') or 'pdf')] + list(extra_docs or [])
                     had_attachment = True
                 except Exception:  # noqa: BLE001 — a bad attachment must not block the email
                     attachments = None
@@ -659,6 +665,8 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             source = resolve_from(tpl)
 
         cert = request.data.get('certificate') or None
+        from config.attachments import clean_metas as _clean_metas
+        extra_files = _clean_metas(request.data.get('attachments'))
 
         # Notify address for the completion email = the campaign's From (bare email).
         notify_email = from_email or ''
@@ -672,12 +680,13 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             from_email=(from_email or resolve_from(tpl)),
             body_html=render_tokens(body_src, defaults),
             recipient_count=len(recipients), status='queued',
-            had_attachment=bool(cert), created_by=self._actor(),
+            had_attachment=bool(cert or extra_files), created_by=self._actor(),
             notify_email=notify_email,
             job_config={
                 'recipients': recipients, 'defaults': defaults, 'subject_src': subject_src,
                 'body_src': body_src, 'source': source, 'email_field': email_field,
                 'actor': self._actor(), 'tpl_key': tpl.key, 'tpl_name': tpl.name, 'certificate': cert,
+                'attachments': extra_files,   # the same file(s) to everyone, next to the certificate
             },
         )
         return response.Response({'campaign_id': campaign.id, 'status': 'queued',

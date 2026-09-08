@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Megaphone, Upload, Table, Database, Eye, Send, Plus, Trash2, ExternalLink, CheckCircle2, AlertTriangle, Award, Loader2, Save, FileEdit, FilePlus2, Clock, StopCircle, Info } from 'lucide-react';
-import { getEmailTemplates, sendCampaign, sendCampaignAsync, getCampaignStatus, cancelCampaign, getCampaigns, getCampaignRecipients, getSESSenders, getDataSources, getDataSourceRows, getEmailDrafts, createEmailDraft, updateEmailDraft, deleteEmailDraft, getCertDocTypes, saveCertDocType } from '../../apiClient';
+import { Megaphone, Upload, Table, Database, Eye, Send, Plus, Trash2, ExternalLink, CheckCircle2, AlertTriangle, Award, Loader2, Save, FileEdit, FilePlus2, Clock, StopCircle, Info, Paperclip } from 'lucide-react';
+import { uploadFile, getEmailTemplates, sendCampaign, sendCampaignAsync, getCampaignStatus, cancelCampaign, getCampaigns, getCampaignRecipients, getSESSenders, getDataSources, getDataSourceRows, getEmailDrafts, createEmailDraft, updateEmailDraft, deleteEmailDraft, getCertDocTypes, saveCertDocType } from '../../apiClient';
 import { listCertificateTemplates, getCertificateTemplate, generateCertificate } from '../Certificates/certificateApi';
 import { variableNamesFromElements } from '../Certificates/certificateUtils';
 
@@ -149,6 +149,25 @@ export default function MailAutomation() {
     const [loadingCampaign, setLoadingCampaign] = useState(false);
 
     const showToast = (msg, err = false) => { setToast({ msg, err }); setTimeout(() => setToast(null), 3200); };
+
+    // Extra PDF(s) — optional, the same file(s) to everyone, next to the certificate or alone.
+    const [extraFiles, setExtraFiles] = useState([]);       // [{url, filename, bytes}]
+    const [attachExtra, setAttachExtra] = useState(false);
+    const [uploadingExtra, setUploadingExtra] = useState(false);
+    const extraInputRef = useRef(null);
+    const pickExtra = async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (e.target) e.target.value = '';
+        if (!files.length) return;
+        setUploadingExtra(true);
+        for (const f of files) {
+            const res = await uploadFile(f).catch(() => ({ error: 'Upload failed' }));
+            if (res && res.url) setExtraFiles((prev) => [...prev, { url: res.url, filename: res.filename || f.name, bytes: res.bytes || f.size }]);
+            else showToast(res?.error || `Could not upload ${f.name}`, true);
+        }
+        setUploadingExtra(false);
+    };
+    const extraPayload = () => (attachExtra ? extraFiles.map((f) => ({ url: f.url, filename: f.filename, bytes: f.bytes })) : []);
 
     const load = useCallback(async () => {
         const [tpls, camps, snd, src, certs] = await Promise.all([
@@ -441,6 +460,7 @@ export default function MailAutomation() {
                 name: testTo ? 'Test send' : `Campaign · ${template.name}`,
                 email_field: 'email', subject, recipients: recips,
                 from_email: fromEmail, from_name: fromName,
+                attachments: extraPayload(),
                 certificate: {
                     template_id: certTemplateId, mapping: certMapping, filename_pattern: certFilename,
                     verify_qr: certVerifyQR, doc_type: certVerifyQR ? certDocType : '',
@@ -464,6 +484,7 @@ export default function MailAutomation() {
             name: testTo ? 'Test send' : `Campaign · ${template.name}`,
             email_field: 'email', subject, recipients: list,
             from_email: fromEmail, from_name: fromName,
+            attachments: extraPayload(),
         });
         setSending(false);
         if (res?.results) {
@@ -694,6 +715,31 @@ export default function MailAutomation() {
                                     <span><strong style={{ color: 'var(--text-main)' }}>{recipients.length}</strong> rows</span>
                                     <span style={{ color: '#16a34a' }}>✓ {validCount} valid</span>
                                     {invalidCount > 0 && <span style={{ color: '#f59e0b' }}><AlertTriangle size={12} style={{ verticalAlign: -1 }} /> {invalidCount} invalid/blank email</span>}
+                                </div>
+                            )}
+                        </Card>
+                    )}
+
+                    {/* Attach an extra PDF (optional) — with or without a certificate */}
+                    {template && (
+                        <Card title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><Paperclip size={15} color="var(--primary)" />Attach an extra PDF (optional)</span>}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13, color: 'var(--text-main)', cursor: 'pointer' }}>
+                                <input type="checkbox" checked={attachExtra} onChange={(e) => setAttachExtra(e.target.checked)} />
+                                Send the same PDF(s) to every recipient — next to the certificate, or on their own
+                            </label>
+                            {attachExtra && (
+                                <div style={{ marginTop: 12, display: 'grid', gap: 8 }}>
+                                    {extraFiles.map((f, i) => (
+                                        <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
+                                            <Paperclip size={13} /> <span style={{ flex: 1 }}>{f.filename} <span style={{ color: 'var(--text-muted)' }}>({Math.max(1, Math.round((f.bytes || 0) / 1024))} KB)</span></span>
+                                            <button type="button" onClick={() => setExtraFiles((prev) => prev.filter((_, j) => j !== i))} style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', fontSize: 12.5 }}>Remove</button>
+                                        </div>
+                                    ))}
+                                    <div>
+                                        <button type="button" className="btn-secondary" disabled={uploadingExtra} onClick={() => extraInputRef.current?.click()} style={{ fontSize: 12.5 }}>{uploadingExtra ? 'Uploading…' : extraFiles.length ? '+ Add another PDF' : 'Upload PDF'}</button>
+                                        <input ref={extraInputRef} type="file" accept=".pdf,.doc,.docx,.ppt,.pptx" multiple hidden onChange={pickExtra} />
+                                    </div>
+                                    <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>Uploaded files stay on record and can be reused. Keep the total under about 10 MB so mails are not clipped.</p>
                                 </div>
                             )}
                         </Card>

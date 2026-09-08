@@ -67,6 +67,7 @@ def run_broadcast(ev, audience, dry_run=False):
         'certificate_template_id': ev.certificate_template_id,
         'include_certificate': True, 'include_id': True,
         'certificate_fields': {},    # the server fills every field from the event + registrant
+        'attachments': list(getattr(ev, 'auto_certificates_attachments', None) or []),   # optional extra PDF(s)
         'queue': True,
     }
     if dry_run:

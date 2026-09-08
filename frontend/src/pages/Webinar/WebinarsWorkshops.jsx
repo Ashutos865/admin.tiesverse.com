@@ -1691,6 +1691,25 @@ function EmailsTab({ item, showToast }) {
     setAuto(d);
     if ('enabled' in patch) showToast?.(patch.enabled ? 'Automatic certificates on.' : 'Automatic certificates off.', 'success');
   };
+  // Extra PDF(s) for the automatic certificate mail — stored on the webinar.
+  const [autoUploading, setAutoUploading] = useState(false);
+  const [extraOpen, setExtraOpen] = useState(false);
+  const autoFileRef = useRef(null);
+  const pickAutoPdf = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (e.target) e.target.value = '';
+    if (!files.length || !auto) return;
+    setAutoUploading(true);
+    const next = [...(auto.attachments || [])];
+    for (const f of files) {
+      const res = await uploadFile(f).catch(() => ({ error: 'Upload failed' }));
+      if (res && res.url) next.push({ url: res.url, filename: res.filename || f.name, bytes: res.bytes || f.size });
+      else showToast?.(res?.error || `Could not upload ${f.name}`, 'error');
+    }
+    setAutoUploading(false);
+    await patchAuto({ attachments: next });
+  };
+  const removeAutoPdf = (idx) => patchAuto({ attachments: (auto?.attachments || []).filter((_, i) => i !== idx) });
 
   // Extra file attachments (PDFs / docs) — the same set is sent to every recipient.
   const [attachFiles, setAttachFiles] = useState([]);     // [{ url, filename, bytes }]
@@ -2021,6 +2040,85 @@ function EmailsTab({ item, showToast }) {
         <div style={S.stat}><div style={{ ...S.statN, color: '#16a34a' }}>{attended}</div><div style={S.statL}>Attended</div></div>
         <div style={S.stat}><div style={{ ...S.statN, color: '#d97706' }}>{noShow}</div><div style={S.statL}>No-show</div></div>
         <div style={S.stat}><div style={{ ...S.statN, color: '#6366f1' }}>{history.summary?.total_sends || 0}</div><div style={S.statL}>Emails sent</div></div>
+      </div>
+
+      {/* automation: everything that goes out by itself for this webinar */}
+      <div style={S.card}>
+        <p style={S.section}>⚙️ Automation · what goes out by itself</p>
+        {!auto ? (
+          <p className="ww-tab-hint" style={{ margin: 0 }}>Loading…</p>
+        ) : (
+          <div style={{ display: 'grid', gap: 10 }}>
+            <AutoRow icon="✉️" title="Confirmation" when="The moment a seat is confirmed (registration, or payment) · carries the join-page link"
+              status={<Pill tone="ok">Always on</Pill>} />
+            {(auto.reminders || []).map((r) => (
+              <AutoRow key={r.key} icon="⏰" title={r.label} when={r.at ? `${fmt(r.at)} · join-page link to everyone confirmed` : 'Needs a start time on the Details tab'}
+                status={r.sent_count ? <Pill tone="ok">Sent to {r.sent_count}</Pill> : auto.reminders_paused ? <Pill tone="warn">Paused</Pill> : <Pill tone="info">Scheduled</Pill>}
+                controls={(
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                    <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!auto.reminders_paused} disabled={autoBusy} onChange={(e) => patchAuto({ reminders_paused: !e.target.checked })} />
+                    {auto.reminders_paused ? 'Paused' : 'On'}
+                  </label>
+                )} />
+            ))}
+            <AutoRow icon="🎓" title="Certificates" when={auto.due_at ? `${fmt(auto.due_at)} · ${auto.delay_hours} h after the start` : 'Needs a start time on the Details tab'}
+              status={auto.sent_at ? <Pill tone="ok">{auto.note || `Sent ${fmt(auto.sent_at)}`}</Pill> : !auto.enabled ? <Pill tone="warn">Off</Pill> : auto.note ? <Pill tone="warn">{auto.note}</Pill> : <Pill tone="info">Scheduled</Pill>}
+              controls={(
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                  <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!!auto.enabled} disabled={autoBusy} onChange={(e) => patchAuto({ enabled: e.target.checked })} />
+                  {auto.enabled ? 'On' : 'Off'}
+                </label>
+              )}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <label style={S.label}>Send to
+                  <select style={S.input} value={auto.audience} disabled={autoBusy} onChange={(e) => patchAuto({ audience: e.target.value })}>
+                    <option value="attended">People who pressed Join Now / marked attended ({auto.attended})</option>
+                    <option value="confirmed">Everyone confirmed ({auto.confirmed})</option>
+                  </select>
+                </label>
+                <label style={S.label}>Hours after the start
+                  <input type="number" min="0" max="168" style={{ ...S.input, width: 90 }} value={auto.delay_hours} disabled={autoBusy} onChange={(e) => setAuto({ ...auto, delay_hours: e.target.value })} onBlur={(e) => patchAuto({ delay_hours: Number(e.target.value) || 0 })} />
+                </label>
+                <label style={S.label}>Certificate
+                  <div style={{ fontSize: 13, padding: '8px 0' }}>{auto.template_name ? auto.template_name : <span style={{ color: '#b45309' }}>None — assign one on the Details tab</span>}</div>
+                </label>
+              </div>
+              <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                  <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={extraOpen || (auto.attachments || []).length > 0} disabled={autoBusy}
+                    onChange={(e) => { setExtraOpen(e.target.checked); if (!e.target.checked && (auto.attachments || []).length) patchAuto({ attachments: [] }); }} />
+                  Attach an extra PDF with the certificate (the same file to everyone)
+                </label>
+                {(extraOpen || (auto.attachments || []).length > 0) && (
+                  <div style={{ display: 'grid', gap: 6, paddingLeft: 22 }}>
+                    {(auto.attachments || []).map((f, i) => (
+                      <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                        📎 <span style={{ flex: 1 }}>{f.filename} <span style={{ color: '#8a8aa0' }}>({fmtSize(f.bytes)})</span></span>
+                        <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '2px 8px', fontSize: 12, color: '#dc2626' }} disabled={autoBusy} onClick={() => removeAutoPdf(i)}>Remove</button>
+                      </div>
+                    ))}
+                    <div>
+                      <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px', fontSize: 12.5 }} disabled={autoUploading || autoBusy} onClick={() => autoFileRef.current?.click()}>
+                        {autoUploading ? 'Uploading…' : (auto.attachments || []).length ? '+ Add another PDF' : 'Upload PDF'}
+                      </button>
+                      <input ref={autoFileRef} type="file" accept=".pdf" multiple hidden onChange={pickAutoPdf} />
+                    </div>
+                    <span className="ww-tab-hint" style={{ margin: 0 }}>Uploaded files stay on record for this webinar. Keep the total under about 10 MB.</span>
+                  </div>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                <button type="button" className="ww-btn ww-btn-primary" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy || !auto.template_id}
+                  onClick={() => { if (window.confirm(`Send the certificates now to ${auto.audience === 'confirmed' ? `everyone confirmed (${auto.confirmed})` : `everyone marked attended (${auto.attended})`}? Anyone who already has one is skipped.`)) patchAuto({ send_now: true }); }}>
+                  Send now
+                </button>
+                {auto.sent_at && (
+                  <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy} onClick={() => patchAuto({ reset: true })}>Send again to anyone new</button>
+                )}
+              </div>
+            </AutoRow>
+          </div>
+        )}
       </div>
 
       {/* composer */}
@@ -2385,43 +2483,6 @@ function EmailsTab({ item, showToast }) {
         </p>
       </div>
 
-      {/* automatic certificates */}
-      <div style={S.card}>
-        <p style={S.section}>🎓 Automatic certificates</p>
-        {!auto ? (
-          <p className="ww-tab-hint" style={{ margin: 0 }}>Loading…</p>
-        ) : (
-          <div style={{ display: 'grid', gap: 10 }}>
-            <label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 13.5, fontWeight: 700, color: 'var(--ink)', cursor: 'pointer' }}>
-              <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!!auto.enabled} disabled={autoBusy} onChange={(e) => patchAuto({ enabled: e.target.checked })} />
-              Send certificates by themselves after this {eType} starts
-            </label>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', paddingLeft: 28 }}>
-              <label style={S.label}>Send to
-                <select style={S.input} value={auto.audience} disabled={autoBusy} onChange={(e) => patchAuto({ audience: e.target.value })}>
-                  <option value="attended">People marked attended ({auto.attended})</option>
-                  <option value="confirmed">Everyone confirmed ({auto.confirmed})</option>
-                </select>
-              </label>
-              <label style={S.label}>Hours after it starts
-                <input type="number" min="0" max="168" style={{ ...S.input, width: 90 }} value={auto.delay_hours} disabled={autoBusy} onChange={(e) => setAuto({ ...auto, delay_hours: e.target.value })} onBlur={(e) => patchAuto({ delay_hours: Number(e.target.value) || 0 })} />
-              </label>
-            </div>
-            <p className="ww-tab-hint" style={{ margin: 0, paddingLeft: 28 }}>
-              {auto.template_name
-                ? <>Uses the “{auto.template_name}” certificate: name, title, date, speakers, number and QR are filled automatically, and every certificate is logged in the Certificates page. </>
-                : <span style={{ color: '#b45309' }}>Assign a certificate template to this {eType} first (Details tab). </span>}
-              {!auto.due_at && <span style={{ color: '#b45309' }}>No start time is known — generate the meeting, or set the date and time on the Details tab. </span>}
-              {auto.sent_at
-                ? <><strong style={{ color: '#15803d' }}>{auto.note || `Sent ${fmt(auto.sent_at)}`}</strong>{' '}<button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '2px 8px', fontSize: 12 }} disabled={autoBusy} onClick={() => patchAuto({ reset: true })}>Send again to anyone new</button></>
-                : auto.enabled && auto.due_at
-                  ? <strong>{auto.note || `Scheduled for ${fmt(auto.due_at)}`}</strong>
-                  : auto.note ? <strong style={{ color: '#b45309' }}>{auto.note}</strong> : null}
-            </p>
-          </div>
-        )}
-      </div>
-
       {/* send history / counts */}
       <div style={S.card}>
         <p style={S.section}><Mail size={13} style={{ verticalAlign: -2, marginRight: 6 }} />Send history · {history.summary?.unique_recipients || 0} people · {history.summary?.total_sends || 0} emails</p>
@@ -2464,6 +2525,25 @@ function EmailsTab({ item, showToast }) {
    compose fields, and repainting thousands of <tr>s per keypress was most of
    the "Emails tab is laggy" report. These only re-render when the history
    itself changes. */
+/* One row of the Automation panel: what goes out, when, its state, its switch. */
+const Pill = ({ tone, children }) => {
+  const tones = { ok: ['rgba(22,163,74,.12)', '#15803d'], warn: ['rgba(217,119,6,.14)', '#b45309'], info: ['rgba(99,102,241,.12)', '#4f46e5'] };
+  const [bg, fg] = tones[tone] || tones.info;
+  return <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11.5, fontWeight: 700, background: bg, color: fg, maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>{children}</span>;
+};
+const AutoRow = ({ icon, title, when, status, controls, children }) => (
+  <div style={{ border: '1px solid #ececf3', borderRadius: 10, padding: '10px 12px', background: 'var(--surface, #fff)' }}>
+    <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+      <span style={{ fontSize: 16 }}>{icon}</span>
+      <strong style={{ fontSize: 13.5 }}>{title}</strong>
+      <span style={{ fontSize: 12.5, color: '#6b6b80', flex: '1 1 260px' }}>{when}</span>
+      {status}
+      {controls}
+    </div>
+    {children && <div style={{ marginTop: 10, paddingLeft: 26 }}>{children}</div>}
+  </div>
+);
+
 const HistoryRecipients = React.memo(function HistoryRecipients({ recipients, fmt }) {
   return (
     <div className="ww-reg-wrap">

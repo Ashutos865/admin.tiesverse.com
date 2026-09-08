@@ -2719,6 +2719,11 @@ def _load_event_registrants(event_key, audience='all'):
 
 
 def _fetch_url_attachments(metas):
+    from config.attachments import fetch_url_attachments
+    return fetch_url_attachments(metas)
+
+
+def _fetch_url_attachments_legacy(metas):
     """Download admin-uploaded files ({url, filename}) into email attachment
     tuples. The same files go to every recipient, so this runs once per send.
     Skips anything that fails; caps combined size to keep emails deliverable."""
@@ -3231,6 +3236,9 @@ def webinar_broadcast(request):
             'certificate': _cert_cfg,
             'event_key': event_key,
             'event_type': event_type,
+            # The admin's uploaded files. A queued send used to lose them:
+            # only the inline (≤25) path attached them.
+            'attachments': data.get('attachments') or [],
         })
         logger.info('Webinar broadcast queued: campaign %s, %d recipients',
                     campaign.id, len(job_recipients))
@@ -4305,8 +4313,36 @@ def webinar_auto_certificates(request):
             # send skips anyone who already received this certificate mail.
             ev.auto_certificates_sent_at = None
             ev.auto_certificates_note = ''
+        if 'attachments' in data:
+            from config.attachments import clean_metas
+            ev.auto_certificates_attachments = clean_metas(data.get('attachments'))
+        if 'reminders_paused' in data:
+            ev.reminders_paused = bool(data.get('reminders_paused'))
         ev.save(update_fields=['auto_certificates', 'auto_certificates_audience', 'auto_certificates_delay_hours',
-                               'auto_certificates_sent_at', 'auto_certificates_note'])
+                               'auto_certificates_sent_at', 'auto_certificates_note',
+                               'auto_certificates_attachments', 'reminders_paused'])
+        if data.get('send_now'):
+            # The admin's own decision to send the certificates right away,
+            # due or not — the same queued send the job would run.
+            from webinar_app.management.commands.send_webinar_certificates import run_broadcast
+            from django.utils import timezone as _tz
+            aud = 'attended' if ev.auto_certificates_audience != 'confirmed' else ('paid' if int(ev.price or 0) > 0 else 'all')
+            if not ev.certificate_template_id:
+                return Response({'error': 'Assign a certificate template first (Details tab).'}, status=400)
+            result = run_broadcast(ev, aud)
+            if result.get('error'):
+                return Response({'error': result['error']}, status=502)
+            total = result.get('total', 0)
+            note = (f'Sent now on {_tz.localtime(_tz.now()):%d %b %Y %H:%M} to {total} '
+                    f'{"attendee" if aud == "attended" else "registrant"}{"" if total == 1 else "s"}')
+            if result.get('already_sent'):
+                note += f' ({result["already_sent"]} already had it)'
+            if not total and not result.get('already_sent'):
+                note = 'Send now: nobody to send to (' + ('nobody marked attended' if aud == 'attended' else 'nobody confirmed') + ')'
+            else:
+                ev.auto_certificates_sent_at = _tz.now()
+            ev.auto_certificates_note = note[:300]
+            ev.save(update_fields=['auto_certificates_sent_at', 'auto_certificates_note'])
     attended = confirmed = 0
     try:
         attended = len(_load_event_registrants(ev.title, 'attended'))
@@ -4314,6 +4350,20 @@ def webinar_auto_certificates(request):
     except Exception:  # noqa: BLE001
         pass
     due = due_at(ev)
+    # The reminders, as rows the Automation panel can show: when each goes
+    # out and how many it already reached.
+    reminders = []
+    try:
+        from webinar_app.management.commands.send_webinar_reminders import WINDOWS
+        from webinar_app.joining_email import event_start
+        from accounts_app.models import EmailSendLog
+        start = event_start(ev)
+        labels = {'24h': 'Reminder — day before', '1h': 'Reminder — last hour'}
+        for key, (lead, _tail) in WINDOWS.items():
+            sent = EmailSendLog.objects.filter(context=f'reminder_{key}', event_key=slugify(ev.title)[:200], status__in=['sent', 'delivered']).count()
+            reminders.append({'key': key, 'label': labels.get(key, key), 'at': (start - lead).isoformat() if start else '', 'sent_count': sent})
+    except Exception:  # noqa: BLE001
+        reminders = []
     return Response({
         'enabled': bool(ev.auto_certificates),
         'audience': ev.auto_certificates_audience,
@@ -4326,6 +4376,9 @@ def webinar_auto_certificates(request):
         'template_id': ev.certificate_template_id or '',
         'template_name': ev.certificate_template_name or '',
         'attended': attended, 'confirmed': confirmed,
+        'attachments': list(ev.auto_certificates_attachments or []),
+        'reminders_paused': bool(ev.reminders_paused),
+        'reminders': reminders,
     })
 
 

@@ -218,6 +218,11 @@ class EventRegistration(models.Model):
     auto_certificates_delay_hours = models.PositiveSmallIntegerField(default=4)
     auto_certificates_sent_at = models.DateTimeField(null=True, blank=True)
     auto_certificates_note = models.CharField(max_length=300, blank=True)
+    # Optional extra PDF(s) that ride on the automatic certificate mail —
+    # [{url, filename, bytes}], the same file(s) to everyone. Kept on record.
+    auto_certificates_attachments = models.JSONField(default=list, blank=True)
+    # Pause the day-before / last-hour reminders for this webinar only.
+    reminders_paused = models.BooleanField(default=False)
 
     # Meeting (Google Meet via Calendar) — one link per event; only paid registrants receive it
     meeting_link = models.CharField(max_length=500, blank=True)

@@ -995,6 +995,11 @@ def process_campaign(camp):
         # runs, so this cannot form an import cycle the way a top-level one could.
         from accounts_app.newsletter import html_to_text as _html_to_text
         cert = cfg.get('certificate') or None
+        # Admin-uploaded files ({url, filename}) — fetched ONCE, attached to
+        # every recipient's mail next to the certificate (or alone). Queued
+        # sends used to drop them silently: only the inline path attached them.
+        from config.attachments import fetch_url_attachments as _fetch_docs
+        doc_attachments = _fetch_docs(cfg.get('attachments')) if cfg.get('attachments') else []
 
         cert_vars, cert_els, cert_tid, mapping, fname_pat = [], [], '', {}, 'certificate.pdf'
         cert_tpl_name = ''
@@ -1198,6 +1203,9 @@ def process_campaign(camp):
                     fname += '.pdf'
                 cert_fname = fname
                 attachments = [(fname, pdf, 'pdf')]
+
+            if doc_attachments:
+                attachments = list(attachments or []) + list(doc_attachments)
 
             # The body is rendered AFTER certificate generation so the email can
             # use what only exists then: the certificate's ID and its public
