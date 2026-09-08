@@ -68,7 +68,35 @@ CASES = [
      _element(id='qr', content='{{qr}}', x=700, y=440, width=90, height=90),
      {},
      lambda sp, pg: _qr(pg, 700, 440, 90)),
+    ('paragraph wraps at its width, bold run + optional part + plural, pushes its own lines down',
+     _element(id='para', content='For participating in the **{{kind}}** on **"{{ptitle}}"**[[ featuring **{{people}}** as Guest Speaker(s)]].\n\nOrganised on {{when}}.',
+              x=420, y=40, width=220, height=40, font_size=11, line_height=1.4, wrap=True, max_lines=0),
+     {'kind': 'Policy Dialogue', 'ptitle': 'A Japanese Perspective for India: Maritime Aggression and Hard Power Politics', 'people': 'Dr. A; Prof. B', 'when': '6 Sep 2026'},
+     lambda sp, pg: _para(sp, 420, 220, 11 * 1.4)),
 ]
+
+
+def _para(sp, x, width, line_h):
+    rows = {}
+    for s in sp:
+        if s['x0'] >= x - 1 and s['x1'] <= x + width + 60 and s['baseline'] < 300:
+            rows.setdefault(round(s['baseline']), []).append(s)
+    lines = [''.join(t['text'] for t in sorted(v, key=lambda t: t['x0'])) for _, v in sorted(rows.items())]
+    if not lines or not lines[0].startswith('For participating'):
+        return False, f'paragraph not found: {lines[:2]}'
+    if any(max(t['x1'] for t in v) > x + width + 1 for v in rows.values()):
+        return False, 'a line runs past the paragraph width'
+    body = [ln for ln in lines if ln.strip()]
+    joined = ' '.join(body)
+    if 'Dr. A and Prof. B as Guest Speakers.' not in joined:
+        return False, f'speakers/plural wrong: {joined[-80:]}'
+    if not any(ln.startswith('Organised on') for ln in lines) or len(lines) < 5:
+        return False, f'expected ≥5 lines with the "Organised" line after a blank: {lines}'
+    baselines = sorted(rows)
+    gaps = [b - a for a, b in zip(baselines, baselines[1:])]
+    if any(abs(g - line_h) > 1 and abs(g - 2 * line_h) > 1 for g in gaps):
+        return False, f'line gaps not multiples of the line height: {gaps}'
+    return True, f'{len(lines)} lines, gaps {[round(g, 1) for g in gaps]}'
 
 
 def _find(sp, text):

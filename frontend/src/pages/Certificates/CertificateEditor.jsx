@@ -60,7 +60,9 @@ import {
   fittedFontSize,
   isQrElement,
   isTextObject,
+  layoutLines,
   layoutTextObject,
+  lineCount,
   minimumTextWidth,
   newQrElement,
   scaleTextObject,
@@ -617,6 +619,8 @@ const CertificateEditor = () => {
     const fitted = fittedFontSize(element, sample);
     return fitted < element.font_size ? fitted : null;
   };
+  // For a paragraph the interesting number is how many lines the sample takes.
+  const linesOf = (element) => (element.wrap ? lineCount(element, sampleFor(element)) : 0);
 
   const renderHandles = (element) => {
     const handles = isTextObject(element) ? ['nw', 'ne', 'sw', 'se', 'w', 'e'] : ['nw', 'ne', 'sw', 'se'];
@@ -682,6 +686,7 @@ const CertificateEditor = () => {
       // into it, so nothing doubles up when editing ends and the span goes.
       body = (
         <span
+          key="editing"
           className="cert-editable"
           ref={editableRef}
           contentEditable="plaintext-only"
@@ -694,8 +699,19 @@ const CertificateEditor = () => {
     } else if (textObject) {
       // Preview parity: nudge the glyphs onto the baseline the PDF renderer
       // uses, so the studio shows the exact line the certificate will carry.
+      // Lines come from the same wrap rule as the renderer; **bold** runs
+      // render bold (the markers show only while typing).
       const shift = baselineShift({ ...element, font_size: shownSize }) * zoom;
-      body = <span className="cert-text-line" style={{ transform: `translateY(${shift.toFixed(2)}px)` }}>{content}</span>;
+      const lines = layoutLines({ ...element, font_size: shownSize }, content);
+      body = (
+        <span key="view" className="cert-text-line" style={{ transform: `translateY(${shift.toFixed(2)}px)` }}>
+          {lines.map((line, li) => (
+            <span className="cert-text-row" key={li}>
+              {line.length ? line.map((run, ri) => (run.bold ? <b key={ri}>{run.text}</b> : <span key={ri}>{run.text}</span>)) : '​'}
+            </span>
+          ))}
+        </span>
+      );
     } else body = content;
 
     return (
@@ -717,6 +733,11 @@ const CertificateEditor = () => {
         {fitted != null && (
           <span className={`cert-fit-badge ${fitted < 10 ? 'is-bad' : ''}`} title="A longer value is shrunk to fit the room this text has. Drag a side handle to give it more.">
             {`shrinks to ${fitted} pt`}
+          </span>
+        )}
+        {fitted == null && element.wrap && (preview || isSelected) && linesOf(element) > 1 && (
+          <span className="cert-fit-badge is-info" title="With the sample values this paragraph wraps to this many lines; the objects below it do not move.">
+            {`${linesOf(element)} lines`}
           </span>
         )}
       </div>
@@ -862,6 +883,27 @@ const CertificateEditor = () => {
                       <span>Position on page</span>
                       {positionButtons}
                       <small className="cert-meta-line">{Math.round(textAnchorX(selected))}, {Math.round(selected.y)} pt · room for {Math.round(selected.width)} pt · arrows nudge, Shift for 10</small>
+                    </div>
+                    <div className="certificate-field is-wide">
+                      <span>Paragraph</span>
+                      <label className="certificate-check" title="Text breaks between words at the object's width and the object grows downward, at the same size. Drag a side handle to set the width.">
+                        <input type="checkbox" checked={!!selected.wrap} onChange={(event) => patchText(selected.id, { wrap: event.target.checked })} /> Wrap at width
+                      </label>
+                      {selected.wrap && (
+                        <div className="certificate-field-grid">
+                          <label className="certificate-field"><span>Most lines (0 = any)</span><input type="number" min="0" max="40" value={selected.max_lines || 0} onChange={(event) => patchText(selected.id, { max_lines: Math.max(0, Math.round(numberValue(event.target.value, 0))) })} /></label>
+                          <label className="certificate-field"><span>Grows from</span>
+                            <select value={selected.vertical_align || 'top'} onChange={(event) => patchText(selected.id, { vertical_align: event.target.value })}>
+                              <option value="top">top (down)</option>
+                              <option value="middle">middle (both ways)</option>
+                              <option value="bottom">bottom (up)</option>
+                            </select>
+                          </label>
+                        </div>
+                      )}
+                      <small className="cert-meta-line">
+                        Write <code>{'{{title}}'}</code> for a value, <code>**bold**</code> for bold, <code>[[ only if {'{{speakers}}'} has a value ]]</code> for an optional part; several names separated by ; read as “A, B and C”; <code>Speaker(s)</code> pluralises.
+                      </small>
                     </div>
                   </>
                 )}

@@ -37,39 +37,111 @@ export const elementFontCss = (element, scale = 1) => {
 };
 
 let measureContext = null;
-// Width of `text` in the element's font, in PDF points. Uses a 2D canvas; a
-// caller (tests) may pass its own measurer(line, element) instead.
-export const measureTextWidth = (text, element, measurer) => {
-  const lines = textLines(text);
-  const spacing = Number(element.letter_spacing) || 0;
-  const widthOf = (line) => {
-    if (!line) return 0;
-    let base;
-    if (measurer) base = measurer(line, element);
-    else if (typeof document === 'undefined') base = line.length * (Number(element.font_size) || 24) * 0.55;
-    else {
-      if (!measureContext) measureContext = document.createElement('canvas').getContext('2d');
-      measureContext.font = elementFontCss(element);
-      base = measureContext.measureText(line).width;
-    }
-    return base + spacing * Math.max(0, line.length - 1);
-  };
-  return Math.max(...lines.map(widthOf), 0);
+// Width of one fragment in the element's font (bold or not), in PDF points.
+// Uses a 2D canvas; a caller (tests) may pass its own measurer(fragment, element).
+const fragmentWidth = (fragment, element, bold, measurer) => {
+  if (!fragment) return 0;
+  const styled = bold ? { ...element, is_bold: true } : element;
+  if (measurer) return measurer(fragment, styled);
+  if (typeof document === 'undefined') return fragment.length * (Number(element.font_size) || 24) * 0.55;
+  if (!measureContext) measureContext = document.createElement('canvas').getContext('2d');
+  measureContext.font = elementFontCss(styled);
+  return measureContext.measureText(fragment).width;
 };
 
+// [{ text, bold }] for text with **bold** markers.
+export const runsOf = (text) => {
+  const out = [];
+  const re = /\*\*(.+?)\*\*/gs;
+  let pos = 0;
+  let m;
+  const s = String(text ?? '');
+  while ((m = re.exec(s))) {
+    if (m.index > pos) out.push({ text: s.slice(pos, m.index), bold: false });
+    out.push({ text: m[1], bold: true });
+    pos = m.index + m[0].length;
+  }
+  if (pos < s.length) out.push({ text: s.slice(pos), bold: false });
+  return out.length ? out : [{ text: '', bold: false }];
+};
+
+const lineWidth = (line, element, measurer) => {
+  const spacing = Number(element.letter_spacing) || 0;
+  let total = 0;
+  let n = 0;
+  line.forEach((run) => { total += fragmentWidth(run.text, element, run.bold, measurer); n += run.text.length; });
+  return total + spacing * Math.max(0, n - 1);
+};
+
+// Break `text` into lines of runs that fit `width` (words, then characters
+// for a word wider than the line); explicit newlines are kept. Mirrors
+// config/certificate_text.wrap_lines.
+export const wrapLines = (text, width, element, measurer) => {
+  const spacing = Number(element.letter_spacing) || 0;
+  const w = (frag, bold) => (frag ? fragmentWidth(frag, element, bold, measurer) + spacing * Math.max(0, frag.length - 1) : 0);
+  const lines = [];
+  String(text ?? '').split('\n').forEach((para) => {
+    const tokens = [];
+    runsOf(para).forEach((run) => (run.text.match(/\S+|\s+/g) || []).forEach((piece) => tokens.push({ text: piece, bold: run.bold })));
+    let current = [];
+    let currentW = 0;
+    tokens.forEach((tok) => {
+      const pw = w(tok.text, tok.bold);
+      if (/^\s+$/.test(tok.text)) { if (current.length) { current.push(tok); currentW += pw; } return; }
+      if (current.length && currentW + pw > width + 0.01) {
+        while (current.length && /^\s+$/.test(current[current.length - 1].text)) current.pop();
+        lines.push(current); current = []; currentW = 0;
+      }
+      if (pw > width + 0.01 && !current.length) {
+        let chunk = '';
+        for (const ch of tok.text) {
+          if (w(chunk + ch, tok.bold) > width && chunk) { lines.push([{ text: chunk, bold: tok.bold }]); chunk = ''; }
+          chunk += ch;
+        }
+        current = [{ text: chunk, bold: tok.bold }]; currentW = w(chunk, tok.bold);
+        return;
+      }
+      current.push(tok); currentW += pw;
+    });
+    while (current.length && /^\s+$/.test(current[current.length - 1].text)) current.pop();
+    lines.push(current);
+  });
+  return lines.map((line) => line.reduce((acc, run) => {
+    if (acc.length && acc[acc.length - 1].bold === run.bold) acc[acc.length - 1] = { text: acc[acc.length - 1].text + run.text, bold: run.bold };
+    else acc.push({ ...run });
+    return acc;
+  }, []));
+};
+
+// The lines a text object shows for `text`: wrapped at its width when it is
+// a paragraph (wrap), else split at explicit newlines only.
+export const layoutLines = (element, text, measurer) => {
+  const padding = (Number(element.padding_left) || 0) + (Number(element.padding_right) || 0);
+  if (element.wrap) return wrapLines(text, Math.max(1, (Number(element.width) || 0) - padding), element, measurer);
+  return textLines(text).map((line) => runsOf(line));
+};
+
+// Width of `text` in the element's font, in PDF points (widest line, bold runs honoured).
+export const measureTextWidth = (text, element, measurer) => Math.max(
+  ...textLines(text).map((line) => lineWidth(runsOf(line), element, measurer)), 0,
+);
+
+// How many lines the object shows (wrapped when it is a paragraph).
+export const lineCount = (element, text, measurer) => layoutLines(element, text ?? element.content, measurer).length;
+
 // Visible line box of a text object (what the person sees and grabs).
-export const textLineBoxHeight = (element) => {
+export const textLineBoxHeight = (element, text, measurer) => {
   const size = Number(element.font_size) || 24;
   const lineHeight = Number(element.line_height) || 1.2;
-  return size * lineHeight * textLines(element.content).length;
+  return size * lineHeight * lineCount(element, text, measurer);
 };
 
 // Stored box height: the line box, but never below the generator's floor.
-export const derivedTextHeight = (element) => {
+export const derivedTextHeight = (element, text, measurer) => {
   const size = Number(element.font_size) || 24;
-  const lines = textLines(element.content).length;
+  const lines = lineCount(element, text, measurer);
   const padding = (Number(element.padding_top) || 0) + (Number(element.padding_bottom) || 0);
-  const lineBox = textLineBoxHeight(element);
+  const lineBox = textLineBoxHeight(element, text, measurer);
   const floor = size * GENERATOR_MIN_HEIGHT_RATIO + (lines - 1) * size * (Number(element.line_height) || 1.2);
   return round2(Math.max(lineBox, floor) + padding);
 };
@@ -100,17 +172,19 @@ export const minimumTextWidth = (element, text, measurer) => {
 export const layoutTextObject = (element, { fitWidth, sampleText, measurer } = {}) => {
   if (!isTextObject(element)) return element;
   const anchorX = textAnchorX(element);
-  const needed = Math.max(
+  // A paragraph (wrap) keeps the width it was given: text breaks inside it
+  // and the object grows downward instead. A one-line object grows to fit.
+  const needed = element.wrap ? 24 : Math.max(
     minimumTextWidth(element, element.content, measurer),
     sampleText != null ? minimumTextWidth(element, sampleText, measurer) : 0,
   );
   const width = round2(Math.max(fitWidth ?? element.width ?? 0, needed));
+  const sized = { ...element, width };
   return {
-    ...element,
-    width,
-    height: derivedTextHeight(element),
+    ...sized,
+    height: derivedTextHeight(sized, undefined, measurer),
     x: round2(xFromAnchor(anchorX, width, element.text_align)),
-    vertical_align: 'top',
+    vertical_align: element.wrap ? (element.vertical_align || 'top') : 'top',
     clip_overflow: false,
   };
 };
@@ -149,6 +223,14 @@ export const fittedFontSize = (element, text, measurer) => {
   const inner = Math.max(0, (Number(element.width) || 0) - padding);
   let size = Number(element.font_size) || 24;
   if (!inner || !text) return size;
+  if (element.wrap) {
+    // A paragraph wraps instead of shrinking; it only shrinks past its
+    // "most lines" limit (0 = no limit).
+    const max = Number(element.max_lines) || 0;
+    if (!max) return size;
+    while (size > 7 && lineCount({ ...element, font_size: size }, text, measurer) > max) size -= 0.5;
+    return size;
+  }
   while (size > 7 && measureTextWidth(text, { ...element, font_size: size }, measurer) > inner) size -= 0.5;
   return size;
 };

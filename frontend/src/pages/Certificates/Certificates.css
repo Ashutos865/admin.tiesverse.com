@@ -2245,3 +2245,13 @@
   font: inherit;
   font-size: 12px;
 }
+
+.cert-text-row {
+  display: block;
+  white-space: pre;
+  min-height: 1em;
+}
+
+.cert-fit-badge.is-info {
+  background: #1d4ed8;
+}

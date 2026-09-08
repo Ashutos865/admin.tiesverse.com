@@ -348,9 +348,10 @@ def overlay_values(pdf_bytes, text_elements, values, design_w, design_h, draw_st
                         c.restoreState()
                         continue
 
-                    text = _TOKEN_RE.sub(lambda m: str(values.get(m.group(1).lower(), '') or ''),
-                                         e.get('content', '') or '').strip()
-                    if not text:
+                    from config import certificate_text as ct
+                    raw = e.get('content', '') or ''
+                    text = ct.expand(raw, values).strip()
+                    if not ct.strip_markup(text).strip():
                         c.restoreState()
                         continue
                     transform = (e.get('text_transform') or 'none').lower()
@@ -360,33 +361,60 @@ def overlay_values(pdf_bytes, text_elements, values, design_w, design_h, draw_st
                         text = text.lower()
                     elif transform == 'capitalize':
                         text = text.title()
-                    lines = text.split('\n')
 
                     pl = float(e.get('padding_left', 0) or 0) * sx
                     pr = float(e.get('padding_right', 0) or 0) * sx
                     pt = float(e.get('padding_top', 0) or 0) * sy
                     pb = float(e.get('padding_bottom', 0) or 0) * sy
-                    font = _font_for(e)
+                    font_regular = _font_for(e)
+                    font_bold = _font_for({**e, 'is_bold': True})
                     char_space = float(e.get('letter_spacing') or 0) * sx
                     inner_w = max(0.0, ew - pl - pr)
-                    fs = fitted_font_size(lines, font, max(6.0, float(e.get('font_size', 24)) * sy),
-                                          inner_w, char_space)
+                    size = max(6.0, float(e.get('font_size', 24)) * sy)
+                    wrap = bool(e.get('wrap'))
+                    max_lines = int(e.get('max_lines') or 0)
+
+                    def measure_at(fs):
+                        return lambda frag, bold: stringWidth(frag, font_bold if bold else font_regular, fs)
+
+                    def lines_at(fs):
+                        if wrap and inner_w:
+                            return ct.wrap_lines(text, inner_w, measure_at(fs), char_space)
+                        return [ct.runs(line) for line in text.split('\n')]
+
+                    # The fit rule. A paragraph wraps at its width and only
+                    # shrinks past its most-lines limit; a one-line object
+                    # shrinks until its widest line fits (0.5 pt steps, 7 pt floor).
+                    fs = size
+                    lines = lines_at(fs)
+                    if wrap:
+                        while max_lines and len(lines) > max_lines and fs > 7:
+                            fs -= 0.5
+                            lines = lines_at(fs)
+                    else:
+                        def widest(f):
+                            return max(ct.line_width(ln, measure_at(f), char_space) for ln in lines_at(f))
+                        while fs > 7 and inner_w and widest(fs) > inner_w:
+                            fs -= 0.5
+                        lines = lines_at(fs)
+
                     line_h = fs * float(e.get('line_height', 1.2) or 1.2)
                     block_h = line_h * len(lines)
                     valign = (e.get('vertical_align') or 'top').lower()
                     inner_h = max(0.0, eh - pt - pb)
                     if valign == 'middle':
-                        top_from_box = pt + max(0.0, (inner_h - block_h) / 2.0)
+                        top_from_box = pt + (inner_h - block_h) / 2.0
                     elif valign == 'bottom':
-                        top_from_box = pt + max(0.0, inner_h - block_h)
+                        top_from_box = pt + (inner_h - block_h)
                     else:
                         top_from_box = pt
+                    if not wrap:
+                        top_from_box = max(pt, top_from_box)
                     align = (e.get('text_align') or 'left').lower()
 
                     c.setFillColor(_rgb_from_hex(e.get('text_color')))
-                    c.setFont(font, fs)
                     for i, line in enumerate(lines):
-                        tw = stringWidth(line, font, fs) + char_space * max(0, len(line) - 1)
+                        tw = ct.line_width(line, measure_at(fs), char_space)
                         if align == 'center':
                             tx = ex + pl + max(0.0, (inner_w - tw) / 2.0)
                         elif align == 'right':
@@ -394,7 +422,13 @@ def overlay_values(pdf_bytes, text_elements, values, design_w, design_h, draw_st
                         else:
                             tx = ex + pl
                         baseline_from_top = ey + top_from_box + i * line_h + (line_h - fs) / 2.0 + fs * 0.80
-                        c.drawString(tx, ph - baseline_from_top, line, charSpace=char_space)
+                        x = tx
+                        for piece, bold in line:
+                            if not piece:
+                                continue
+                            c.setFont(font_bold if bold else font_regular, fs)
+                            c.drawString(x, ph - baseline_from_top, piece, charSpace=char_space)
+                            x += stringWidth(piece, font_bold if bold else font_regular, fs) + char_space * len(piece)
                     c.restoreState()
                 c.save()
                 buf.seek(0)

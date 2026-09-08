@@ -176,6 +176,17 @@ def _hex(color_int):
         return '#111827'
 
 
+def _same_colour(a, b, tolerance=24):
+    """#000000 and #111110 are the same ink to a reader (Canva rounds); a
+    real colour change (orange vs black) is far apart on every channel."""
+    try:
+        ra, ga, ba = int(a[1:3], 16), int(a[3:5], 16), int(a[5:7], 16)
+        rb, gb, bb = int(b[1:3], 16), int(b[3:5], 16), int(b[5:7], 16)
+        return max(abs(ra - rb), abs(ga - gb), abs(ba - bb)) <= tolerance
+    except Exception:  # noqa: BLE001
+        return a == b
+
+
 def _element(page_number, z, content, font_family, font_size, bold, italic, color, align, x, y, width, height):
     return {
         # The generator accepts only UUID element ids (a non-UUID id fails its
@@ -210,7 +221,13 @@ def _cluster_fragments(fragments):
         home = None
         for line in lines:
             big = max(line['size'], frag['size'])
-            if abs(frag['baseline'] - line['baseline']) > 0.5 * big:
+            # The smaller piece may sit ON the bigger one's baseline or be
+            # raised above it (a superscript); a piece sitting clearly BELOW
+            # is the next line, however close ("Of Participation" under a
+            # 66 pt "Certificate").
+            small_base, big_base = (frag['baseline'], line['baseline']) if frag['size'] <= line['size'] else (line['baseline'], frag['baseline'])
+            delta = small_base - big_base          # positive = lower on the page
+            if not (-0.6 * big <= delta <= 0.15 * big):
                 continue
             gap = max(frag['x0'] - line['x1'], line['x0'] - frag['x1'])
             if gap <= 1.2 * big:
@@ -232,6 +249,14 @@ def _line_from_chars(chars, page_index, page_w, page_h, block_index):
     """One line from its characters (x order): the words with real spaces,
     the tracking (letter spacing) the design used, and the dominant font."""
     chars = sorted(chars, key=lambda ch: ch['origin'][0])
+    # A shadow or outline effect is drawn as two or three copies of the same
+    # glyph a fraction of a point apart ("CCCOOOfff"): keep one of each.
+    deduped = []
+    for ch in chars:
+        dup = any(p['c'] == ch['c'] and abs(p['origin'][0] - ch['origin'][0]) <= 0.75 and abs(p['origin'][1] - ch['origin'][1]) <= 0.75 for p in deduped[-3:])
+        if not dup:
+            deduped.append(ch)
+    chars = deduped
     # The dominant span: the largest size carries the line (a superscript
     # "rd" must not decide the size of "3rd July 2026"); ties go to the
     # span with the most characters.
@@ -251,7 +276,15 @@ def _line_from_chars(chars, page_index, page_w, page_h, block_index):
         tracking = ordered[len(ordered) // 2]
         if tracking < 0.3:
             tracking = 0.0
-    pieces = []
+    # Bold per character: a line that mixes bold and regular ("**title**"
+    # featuring) keeps the bold runs as **markers**; a line that is bold
+    # throughout is simply a bold line.
+    def is_bold(ch):
+        return _font_parts(ch['span'])[1]
+    inked_chars = [ch for ch in chars if ch['c'].strip()]
+    all_bold = bool(inked_chars) and all(is_bold(ch) for ch in inked_chars)
+    mixed = bool(inked_chars) and not all_bold and any(is_bold(ch) for ch in inked_chars)
+    pieces, in_bold = [], False
     for i, ch in enumerate(chars):
         if i:
             prev = chars[i - 1]
@@ -263,8 +296,22 @@ def _line_from_chars(chars, page_index, page_w, page_h, block_index):
                 # A superscript hugs its number ("3rd": gap ≈ 0); a gap after
                 # it is the word break before the next word.
                 pieces.append(' ')
+        if mixed and ch['c'].strip():
+            b = is_bold(ch)
+            if b and not in_bold:
+                pieces.append('**'); in_bold = True
+            elif not b and in_bold:
+                # close before the space that precedes this regular char
+                trailing = ''
+                while pieces and pieces[-1] == ' ':
+                    trailing += pieces.pop()
+                pieces.append('**'); pieces.append(trailing); in_bold = False
         pieces.append(ch['c'])
-    text = re.sub(r'\s+', ' ', ''.join(pieces)).strip()
+    if in_bold:
+        while pieces and pieces[-1] == ' ':
+            pieces.pop()
+        pieces.append('**')
+    text = re.sub(r'[ \t]+', ' ', ''.join(pieces)).strip()
     # The box is the ink: a trailing space glyph Canva leaves at the end of a
     # line must not widen it (it shifted centred text 2 pt to the right).
     inked = [ch for ch in chars if ch['c'].strip()] or chars
@@ -273,10 +320,10 @@ def _line_from_chars(chars, page_index, page_w, page_h, block_index):
     y0 = min(ch['bbox'][1] for ch in inked)
     y1 = max(ch['bbox'][3] for ch in inked)
     lead_char = next(ch for ch in chars if ch['span'] is lead)
-    family, bold, italic = _font_parts(lead)
+    family, _lead_bold, italic = _font_parts(lead)
     return {
         'page': page_index + 1, 'block': block_index, 'text': text,
-        'font': family, 'bold': bold, 'italic': italic, 'size': size,
+        'font': family, 'bold': all_bold, 'italic': italic, 'size': size,
         'color': _hex(lead.get('color', 0)), 'baseline': float(lead_char['origin'][1]),
         'bbox': [x0, y0, x1, y1], 'letter_spacing': round(tracking, 2),
         'page_w': page_w, 'page_h': page_h, 'dir': lead.get('dir', (1, 0)),
@@ -418,10 +465,17 @@ def analyse(pdf_bytes, known_families=(), selection=None, substitutions=None):
             # right under the previous one (a title set over two lines often
             # lands in two blocks when the fonts differ).
             gap = line['bbox'][1] - prev_line['bbox'][3]
-            adjacent = prev_line['block'] == line['block'] or -2 <= gap <= max(prev_line['size'], line['size']) * 0.9
+            # Adjacent: the same block, the next line right under, or one
+            # blank line's worth of space (a paragraph break inside a body
+            # of text — kept as an empty line so the block reflows as one).
+            blank_ok = var == STATIC and gap <= max(prev_line['size'], line['size']) * 2.4
+            adjacent = prev_line['block'] == line['block'] or -2 <= gap <= max(prev_line['size'], line['size']) * 0.9 or blank_ok
             # Editable text (kept words) only merges lines set in one style —
             # a heading and the line under it in another size stay separate.
-            same_style = all(prev_line[k] == line[k] for k in ('font', 'size', 'bold', 'italic', 'align', 'color', 'letter_spacing'))
+            # Bold is not part of "style" here: a bold line inside a paragraph
+            # (a title) joins it as a **bold run**.
+            same_style = (all(prev_line[k] == line[k] for k in ('font', 'size', 'italic', 'align', 'letter_spacing'))
+                          and _same_colour(prev_line['color'], line['color']))
             if adjacent and (var != STATIC or same_style):
                 last['lines'].append(line)
                 continue
@@ -453,8 +507,26 @@ def analyse(pdf_bytes, known_families=(), selection=None, substitutions=None):
         if var == STATIC:
             # Keep the words. Several merged lines become one multi-line
             # object with the design's own line spacing (baseline to baseline).
-            content = '\n'.join(l['text'] for l in group['lines'])
+            # In a paragraph that mixes bold and regular lines, a bold line
+            # becomes a **bold run** (its markers, if any, are already inline).
+            group_bold = all(l['bold'] for l in group['lines'])
+            def line_text(l):
+                if l['bold'] and not group_bold and '**' not in l['text']:
+                    return f"**{l['text']}**"
+                return l['text']
+            # Blank lines between paragraphs are kept as empty lines: the gap
+            # between baselines, in units of the block's own line height.
+            ordered = group['lines']
+            gaps = [b['baseline'] - a['baseline'] for a, b in zip(ordered, ordered[1:])]
+            unit = min((g for g in gaps if g > 0), default=0) or (first['size'] * 1.2)
+            parts = [line_text(ordered[0])]
+            for prev, cur in zip(ordered, ordered[1:]):
+                blanks = max(0, int(round((cur['baseline'] - prev['baseline']) / unit)) - 1)
+                parts.extend([''] * blanks)
+                parts.append(line_text(cur))
+            content = '\n'.join(parts)
         else:
+            group_bold = first['bold']
             content = _content_for(var, first, selection)
         margin = 24.0
         if var == 'qr':
@@ -479,13 +551,28 @@ def analyse(pdf_bytes, known_families=(), selection=None, substitutions=None):
             el = _element(page_number, z, content, matched or 'Helvetica', size, first['bold'], first['italic'], first['color'], 'left',
                           x0, first['baseline'] - 0.9 * size, width, size * 2)
         if len(group['lines']) > 1:
-            # The design's own spacing: baseline to baseline over the size.
-            lh = (group['lines'][1]['baseline'] - first['baseline']) / max(size, 1.0)
+            # The design's own spacing: the smallest baseline-to-baseline gap
+            # over the size (a paragraph break is a blank line, not a bigger
+            # line height).
+            steps = [b['baseline'] - a['baseline'] for a, b in zip(group['lines'], group['lines'][1:])]
+            unit = min((g for g in steps if g > 0), default=size * 1.2)
+            lh = unit / max(size, 1.0)
             el['line_height'] = round(min(max(lh, 0.9), 3.0), 2)
-            el['height'] = round(max(size * 2, len(group['lines']) * size * el['line_height']), 2)
+            n_lines = content.count('\n') + 1
+            el['height'] = round(max(size * 2, n_lines * size * el['line_height']), 2)
             # The renderer puts the first baseline (line_h − size) / 2 + 0.8 × size
             # below the top, so the top moves with the spacing.
             el['y'] = round(first['baseline'] - ((el['line_height'] - 1) / 2 + 0.8) * size, 2)
+            # A block of lines is a paragraph: it wraps at the width the design
+            # wrapped at (its longest line), and grows downward when a value
+            # inside it takes more lines. Centred blocks keep their room.
+            el['wrap'] = True
+            el['max_lines'] = 0
+            el['is_bold'] = group_bold
+            el['font_weight'] = '700' if group_bold else '400'
+            if align != 'center':
+                el['width'] = round(measured + 6, 2)
+                el['x'] = round(x1 - el['width'] if align == 'right' else x0, 2)
         # The design's letter spacing (tracking), measured between the glyphs.
         if first.get('letter_spacing'):
             el['letter_spacing'] = first['letter_spacing']
