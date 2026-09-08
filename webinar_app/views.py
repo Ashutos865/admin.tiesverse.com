@@ -2817,6 +2817,7 @@ def webinar_broadcast(request):
     from accounts_app.models import EmailSendLog, EmailCampaign
     from config.email_templates import get_template, render_tokens, resolve_from
     from config.email_utils import send_email
+    from webinar_app import certificates as _wc
 
     data = request.data or {}
     event_key   = str(data.get('event_key') or '').strip()
@@ -2875,9 +2876,10 @@ def webinar_broadcast(request):
     cert_name_var = cert_id_var = None
     cert_all_vars = []
     cert_elements = []
+    cert_template_name = ''
     if include_certificate:
         try:
-            cert_name_var, cert_id_var, cert_all_vars, cert_elements = _cert_template_vars(cert_template_id)
+            cert_name_var, cert_id_var, cert_all_vars, cert_elements, cert_template_name = _cert_template_vars(cert_template_id)
         except Exception:  # noqa: BLE001
             return Response({'error': 'Could not read the certificate template — check it still exists.'}, status=422)
 
@@ -2895,6 +2897,11 @@ def webinar_broadcast(request):
         _webinar_ctx = webinar_context(event_key or event_title)
     except Exception:  # noqa: BLE001 — a lookup failure must not stop the send
         _webinar_ctx = {}
+    # The event's own facts — title, date, speakers, type — as columns on
+    # every recipient row, so a certificate field mapped to event_title /
+    # event_date / event_speakers / event_type prints the real event on both
+    # the inline and the queued path. Never typed by hand again.
+    _event_ctx = _wc.event_context(event_key, event_title)
 
     def _context_for(name, row=None):
         from config.email_templates import variable_defaults
@@ -2961,7 +2968,7 @@ def webinar_broadcast(request):
                         enabled=True, attachments=attachments, headers=headers)
         return ok, subject
 
-    def _cert_attachment(name, row=None, email=''):
+    def _cert_attachment(name, row=None, email='', is_test=False):
         """This recipient's certificate PDF.
 
         Returns (attachments, cert_id, error). The error matters: a failure used
@@ -2972,49 +2979,21 @@ def webinar_broadcast(request):
         if not include_certificate:
             return None, '', ''
         cert_id, reused = '', False
-        if include_id:
+        if include_id and is_test:
+            # A test send must not mint or reuse a real number for whoever
+            # typed their own address, and records nothing.
+            import secrets as _secrets
+            cert_id = 'TEST-' + ''.join(_secrets.choice('0123456789ABCDEF') for _ in range(6))
+        elif include_id:
             # One person, one number. A re-send re-issues under the number
             # they already hold for this template — minting fresh every time
             # gave one attendee three different ids in an afternoon, and the
             # verify store (unique per person+template) then refused to record
             # numbers two and three, so their QRs answered "not valid".
-            if email:
-                try:
-                    # The number follows the PERSON + EVENT, not the template
-                    # file: swapping the design (the old template was deleted
-                    # and replaced) must not hand everyone new numbers — a
-                    # re-send after the swap minted a second id that the store
-                    # then refused to record, leaving its QR unverifiable.
-                    from webinar_app import turso_client as _tc
-                    import json as _json, re as _re
-                    _fold = lambda t: _re.sub(r'[^a-z0-9]+', '', str(t or '').lower())
-                    want = _fold(event_title or event_key)
-                    # Oldest first: when history holds two records for one
-                    # event (a slug-keyed and a title-keyed ref slipped past
-                    # the unique constraint), the ORIGINAL number is the one
-                    # already printed on a certificate in someone's inbox.
-                    for r in _tc.execute(
-                            """SELECT certificate_id, source_ref, data_json FROM certificate_records
-                               WHERE LOWER(person_email) = :e AND source_type = 'webinar'
-                               ORDER BY created_at ASC""",
-                            {'e': email.strip().lower()}) or []:
-                        try:
-                            ev = (_json.loads(r.get('data_json') or '{}') or {}).get('event') or ''
-                        except Exception:  # noqa: BLE001
-                            ev = ''
-                        ref_event = str(r.get('source_ref') or '').split('|')[0]
-                        if want and (_fold(ev) == want or _fold(ref_event) == want):
-                            cert_id, reused = r['certificate_id'], True
-                            break
-                    if not cert_id:
-                        from accounts_app.certificate_guards import existing_certificate
-                        prior = existing_certificate(email, template_id=cert_template_id)
-                        if prior and prior.get('certificate_id'):
-                            cert_id, reused = prior['certificate_id'], True
-                except Exception:  # noqa: BLE001 — an unreachable store must not block
-                    pass
-            if not cert_id:
-                cert_id = _make_cert_id(event_title)
+            # The number follows the PERSON + EVENT — the same rule the queued
+            # worker applies (webinar_app.certificates), so either path
+            # re-issues the number they already hold and never mints a second.
+            cert_id, reused = _wc.certificate_number(email, event_title, event_key, cert_template_id)
         try:
             gen_data = _build_cert_data(cert_fields, row, name, cert_id, cert_name_var, cert_id_var, cert_all_vars)
             pdf = _generate_certificate_pdf(cert_template_id, gen_data)
@@ -3039,18 +3018,20 @@ def webinar_broadcast(request):
             # is the space those coordinates were authored in.
             if cert_id:
                 pdf = _stamp_verify_qr(pdf, cert_id, cert_elements) or pdf
-                if not reused:
-                    _record_webinar_certificate(
-                        cert_id, name, row,
-                        event_title=event_title, event_key=event_key,
-                        template_id=cert_template_id, template_name=event_title)
-                # The number lands on the registration row either way, so the
-                # Registrations tab shows who holds what.
-                try:
-                    from webinar_app.turso_client import store_registration_certificate
-                    store_registration_certificate(event_title, email, cert_id)
-                except Exception:  # noqa: BLE001
-                    pass
+                if is_test:
+                    pass   # a test leaves no record behind
+                elif not reused:
+                    _wc.record_certificate(cert_id, name, email, _event_ctx,
+                                           template_id=cert_template_id, template_name=cert_template_name,
+                                           position=str((row or {}).get('role') or ''))
+                else:
+                    # The number lands on the registration row either way, so
+                    # the Registrations tab shows who holds what.
+                    try:
+                        from webinar_app.turso_client import store_registration_certificate
+                        store_registration_certificate(event_title, email, cert_id)
+                    except Exception:  # noqa: BLE001
+                        pass
             # Now trim the page to the artwork, so the certificate IS the page
             # instead of a landscape design adrift on an A4 portrait sheet.
             pdf = _crop_to_artwork(pdf) or pdf
@@ -3065,7 +3046,7 @@ def webinar_broadcast(request):
 
     # ---- test send: one email, not logged as a campaign ----
     if test_email:
-        cert_att, _cid, cert_err = _cert_attachment('Preview Name', None, test_email)
+        cert_att, _cid, cert_err = _cert_attachment('Preview Name', dict(_event_ctx), test_email, is_test=True)
         if cert_err:
             # Better to fail the preview than to show a working email that will
             # arrive empty for every real recipient.
@@ -3093,7 +3074,7 @@ def webinar_broadcast(request):
             em = str(r.get('email') or '').strip().lower()
             if not em:
                 continue
-            send_list.append({'email': em, 'name': str(r.get('name') or '').strip(), 'row': r})
+            send_list.append({'email': em, 'name': str(r.get('name') or '').strip(), 'row': {**r, **_event_ctx}})
         list_source = 'list'
         # A typed or uploaded address that already belongs to this webinar's
         # registrations takes the registrant's own name — the sheet knows who
@@ -3126,7 +3107,7 @@ def webinar_broadcast(request):
             return Response({'error': f'Could not load the master sheet: {exc}'},
                             status=503)
         send_list = [
-            {'email': r['email'], 'name': r.get('name') or '', 'row': r}
+            {'email': r['email'], 'name': r.get('name') or '', 'row': {**r, **_event_ctx}}
             for r in registrants
         ]
         list_source = 'master_sheet'
@@ -3137,7 +3118,7 @@ def webinar_broadcast(request):
             return Response({'error': f'Could not load registrants: {exc}'}, status=503)
         send_list = [
             {'email': str(r.get('email') or '').strip().lower(),
-             'name': str(r.get('name') or '').strip(), 'row': r}   # keep full data for tokens + certs
+             'name': str(r.get('name') or '').strip(), 'row': {**r, **_event_ctx}}   # keep full data for tokens + certs
             for r in registrants
         ]
         list_source = 'registrants'
@@ -3165,7 +3146,7 @@ def webinar_broadcast(request):
         # the constant is written onto every row under a private name that the
         # mapping points at.
         _cert_cfg = (_worker_cert_config(cert_template_id, cert_fields, cert_all_vars,
-                                         cert_id_var, event_title)
+                                         cert_id_var, event_title, event_key, _event_ctx)
                      if include_certificate else None)
         for _col, _val in ((_cert_cfg or {}).get('constants') or {}).items():
             for _r in job_recipients:
@@ -3456,7 +3437,7 @@ def _deliver_meeting_link(event_id, event_title, email, free_only=False):
 
 def _cert_template_vars(template_id):
     """Fetch the certificate template's variables and pick the name + id fields.
-    Returns (name_var, id_var). Raises on failure."""
+    Returns (name_var, id_var, variables, elements, template_name). Raises on failure."""
     import json
     import urllib.request
     from django.conf import settings as _s
@@ -3473,7 +3454,7 @@ def _cert_template_vars(template_id):
     # the variables list has no content, so passing variables there silently
     # lost the anchor and dropped the QR in the page's corner.
     elements = data.get('text_elements') or []
-    return name_var, id_var, variables, elements
+    return name_var, id_var, variables, elements, str(data.get('name') or '')
 
 
 def _generate_certificate_pdf(template_id, data):
@@ -3535,7 +3516,7 @@ def _cert_api_detail(exc):
     return raw[:300]
 
 
-def _worker_cert_config(template_id, fields, template_vars, id_var, event_title):
+def _worker_cert_config(template_id, fields, template_vars, id_var, event_title, event_key='', event_ctx=None):
     """Translate this screen's certificate settings into the background
     worker's job config.
 
@@ -3582,6 +3563,11 @@ def _worker_cert_config(template_id, fields, template_vars, id_var, event_title)
         'doc_type': 'webinar_participation',
         'filename_pattern': 'certificate-{name}.pdf',
         'event_title': event_title,
+        # A WEBINAR certificate: the worker numbers and records it through
+        # webinar_app.certificates — the same rules as the inline path.
+        'webinar': True,
+        'event_key': event_key,
+        'event_context': dict(event_ctx or {}),
     }
 
 
@@ -3685,47 +3671,36 @@ def _stamp_verify_qr(pdf_bytes, cert_id, template_vars=None):
         return pdf_bytes
 
 
-def _record_webinar_certificate(cert_id, name, row=None, event_title='', event_key='',
-                                template_id='', template_name=''):
-    """Register the certificate so tiesverse.com/verify can confirm it.
-
-    Best-effort by design: the recipient's certificate is already generated and
-    about to be sent, so a verify table that is unreachable must not fail the
-    send. It is logged instead.
-    """
-    try:
-        from config.certificate_workflow import record_certificate
-        email = ''
-        for key in ('email', 'Email', 'email_address'):
-            if (row or {}).get(key):
-                email = str(row[key]).strip()
-                break
-        # source_ref must identify the RECIPIENT, not the event: the table has
-        # unique_together (source_type, source_ref, template_id), so passing the
-        # event key meant the first attendee was recorded and every one after
-        # them was silently rejected as a duplicate. Their certificate would
-        # then report "not valid" on the verify page. Scope it to the person
-        # within the event, which is what makes one row per certificate.
-        who = (email or name or cert_id).strip().lower()
-        # The ref's event half is FOLDED (letters+digits): the same event
-        # arrives as a slug from one caller and a full title from another,
-        # and unfolded refs let one person collect two records for one event.
-        import re as _re
-        _ev = _re.sub(r'[^a-z0-9]+', '', str(event_key or event_title or '').lower())[:120]
-        record_certificate(
-            cert_id,
-            name or 'Participant',
-            event_title,
-            source_type='webinar',
-            source_ref=f'{_ev}|{who}'[:255],
-            person_email=email,
-            template_id=template_id,
-            template_name=template_name,
-            position='Participant',
-            extra={'doc_type': 'Certificate of Participation', 'event': event_title},
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning('recording webinar certificate %s failed: %s', cert_id, exc)
+def _auto_cert_source(var_name):
+    """Which recipient/event column a certificate variable most likely wants —
+    mirrors autoCertSource in WebinarsWorkshops.jsx. 'title' is the EVENT
+    title (a job title is position/designation/role)."""
+    n = str(var_name or '').lower()
+    if 'speaker' in n or 'guest' in n:
+        return 'event_speakers'
+    if n in ('event_type', 'type', 'kind') or 'event_type' in n:
+        return 'event_type'
+    if any(w in n for w in ('event', 'webinar', 'workshop', 'topic', 'course', 'title')):
+        return 'event_title'
+    if 'email' in n:
+        return 'email'
+    if re.search(r'(^|[^a-z])id([^a-z]|$)|cert', n):
+        return 'id'
+    if 'name' in n:
+        return 'name'
+    if any(w in n for w in ('position', 'designation', 'role')):
+        return 'role'
+    if any(w in n for w in ('org', 'company', 'institut', 'college', 'university')):
+        return 'organization'
+    if 'city' in n:
+        return 'city'
+    if 'country' in n:
+        return 'country'
+    if 'date' in n:
+        return 'event_date'
+    if 'phone' in n or 'mobile' in n:
+        return 'phone'
+    return 'custom'
 
 
 def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var=None, template_vars=None):
@@ -3751,6 +3726,14 @@ def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var
         out = {(auto_name_var or 'name'): lookup['name']}
         if auto_id_var and cert_id:
             out[auto_id_var] = cert_id
+        # No mapping from the screen (an automated send): fill by variable
+        # name — the same guesses the send screen makes — from the row,
+        # which carries the event facts (event_title, event_date, ...).
+        for v in (template_vars or []):
+            vn = str(v.get('name') or '').strip()
+            src = _auto_cert_source(vn)
+            if vn and vn not in out and src not in ('id', 'custom', 'blank') and lookup.get(src):
+                out[vn] = str(lookup.get(src) or '')
     # No-conflict guarantee: make sure EVERY declared template variable is present
     # so the generator never prints a missing token as its humanized name. Anything
     # not otherwise set falls back to the variable's default_value (or blank).
@@ -3797,31 +3780,9 @@ def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var
 
 
 def _make_cert_id(event_title, attempts=25):
-    """A verification ID for one webinar certificate, guaranteed unused.
-
-    The bare uuid4 slice this used to return could in principle repeat, and a
-    repeat is not a cosmetic problem here: certificate_id is the key the public
-    verify page looks up, so two holders sharing one would each see the other's
-    record. campaign_jobs already solved this for HR certificates; the same
-    check backs this one, against the same table.
-    """
-    import uuid
-    # Trim to 6 characters, then strip any hyphen the cut landed on: a title
-    # slugged to "water-war-..." gave the prefix "WATER-" and IDs that read
-    # "TIES-WATER--B9AFEB" with a double hyphen.
-    prefix = (slugify(event_title)[:6].strip('-') or 'WEB').upper()
-    for _ in range(attempts):
-        cid = f"TIES-{prefix}-{uuid.uuid4().hex[:6].upper()}"
-        try:
-            from accounts_app.campaign_jobs import _cert_id_exists
-            if _cert_id_exists(cid):
-                continue
-        except Exception:  # noqa: BLE001 — an unreachable check must not block issuing
-            pass
-        return cid
-    # 25 collisions against a 16.7M space means the check itself is misbehaving;
-    # a longer id is safer than returning one known to be taken.
-    return f"TIES-{prefix}-{uuid.uuid4().hex[:10].upper()}"
+    """A verification ID for one webinar certificate — see webinar_app.certificates."""
+    from webinar_app.certificates import mint_certificate_id
+    return mint_certificate_id(event_title, attempts)
 
 
 @api_view(['GET'])
@@ -4288,3 +4249,26 @@ def webinar_registration_qr(request):
         name = slugify(obj.title or 'registration') or 'registration'
         res['Content-Disposition'] = f'attachment; filename="qr-{name}.png"'
     return res
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def webinar_certificates(request):
+    """GET ?event_key=&q=&limit=  ->  the certificate warehouse.
+
+    Every webinar certificate on record with the mails that carried it, per
+    event or searched by name / email / certificate id (with a per-person
+    count). Reads the tables that already exist — nothing new is stored.
+    """
+    from webinar_app import certificates as _wc
+    try:
+        limit = int(request.query_params.get('limit', 1000))
+    except (TypeError, ValueError):
+        limit = 1000
+    try:
+        return Response(_wc.warehouse(
+            event_key=str(request.query_params.get('event_key') or '').strip(),
+            q=str(request.query_params.get('q') or '').strip(), limit=limit))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception('certificate warehouse failed')
+        return Response({'error': f'Could not load certificates: {exc}'[:300]}, status=503)

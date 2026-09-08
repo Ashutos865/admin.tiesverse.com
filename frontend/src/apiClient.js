@@ -491,6 +491,11 @@ export const getWebinarMeetingGuests = (event_pk) =>
 export const webinarBroadcast = (payload) => adminFetch('/api/webinar/broadcast/', 'POST', payload);
 // Rendered by the same code as the real send, so the preview cannot drift.
 export const webinarEmailPreview = (payload) => adminFetch('/api/webinar/email-preview/', 'POST', payload);
+// The certificate warehouse: every webinar certificate with its mail log,
+// per event (event_key) or searched across events (q).
+export const getWebinarCertificates = ({ event_key = '', q = '', limit = 1000 } = {}) =>
+  adminFetch(`/api/webinar/certificates/?event_key=${encodeURIComponent(event_key)}&q=${encodeURIComponent(q)}&limit=${limit}`)
+    .catch((e) => ({ error: e?.message || 'Could not load certificates.', events: [], certificates: [], people: [], total: 0, summary: {} }));
 export const getWebinarSendHistory = (event_key, limit = 300) =>
   adminFetch(`/api/webinar/send-history/?event_key=${encodeURIComponent(event_key)}&limit=${limit}`)
     .catch(() => ({ summary: {}, recipients: [], log: [] }));

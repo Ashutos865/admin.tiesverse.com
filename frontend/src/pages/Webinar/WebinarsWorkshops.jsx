@@ -46,19 +46,28 @@ const REG_FIELDS = [
   ['country', 'Country'],
   ['event_title', 'Event title'],
   ['event_date', 'Event date'],
+  ['event_speakers', 'Guest speakers (from the Guest Speaker tab)'],
+  ['event_type', 'Event type (Webinar / Workshop)'],
 ];
 const REG_SAMPLE = {
   name: 'Aarav Sharma', email: 'aarav@example.com', phone: '+91 98765 43210',
   organization: 'IIT Bombay', role: 'Student', city: 'Mumbai', country: 'India',
 };
+// Certificate fields auto-filled from the EVENT itself (title, date, speakers,
+// type) — the server puts these on every recipient row, so nothing is typed.
+const EVENT_SOURCES = new Set(['event_title', 'event_date', 'event_speakers', 'event_type']);
 // Guess the best registrant field for a certificate variable name.
+// Mirrored by _auto_cert_source in webinar_app/views.py — keep the two in step.
 const autoCertSource = (varName) => {
   const n = (varName || '').toLowerCase();
-  if (n.includes('event') || n.includes('webinar') || n.includes('workshop') || n.includes('topic') || n.includes('course')) return 'event_title';
+  if (n.includes('speaker') || n.includes('guest')) return 'event_speakers';
+  if (n === 'event_type' || n === 'type' || n === 'kind' || n.includes('event_type')) return 'event_type';
+  // 'title' is the EVENT title; a job title is position / designation / role.
+  if (n.includes('event') || n.includes('webinar') || n.includes('workshop') || n.includes('topic') || n.includes('course') || n.includes('title')) return 'event_title';
   if (n.includes('email')) return 'email';
   if (/(^|[^a-z])id([^a-z]|$)|cert/.test(n)) return 'id';
   if (n.includes('name')) return 'name';
-  if (n.includes('position') || n.includes('designation') || n.includes('role') || n.includes('title')) return 'role';
+  if (n.includes('position') || n.includes('designation') || n.includes('role')) return 'role';
   if (n.includes('org') || n.includes('company') || n.includes('institut') || n.includes('college') || n.includes('university')) return 'organization';
   if (n.includes('city')) return 'city';
   if (n.includes('country')) return 'country';
@@ -1722,6 +1731,8 @@ function EmailsTab({ item, showToast }) {
       else if (s === 'blank' || !s) { /* omit */ }
       else if (s === 'event_title') sample[v.name] = item.title;
       else if (s === 'event_date') sample[v.name] = item.date || '20 Jul 2026';
+      else if (s === 'event_speakers') sample[v.name] = (item.guests || item.speakers || []).map((g) => g.name).filter(Boolean).join('; ') || item.host || 'Dr. A. Speaker';
+      else if (s === 'event_type') sample[v.name] = item.kind === 'workshop' ? 'Workshop' : 'Webinar';
       else sample[v.name] = REG_SAMPLE[s] != null ? REG_SAMPLE[s] : `[${s}]`;
     });
     try {
@@ -2271,6 +2282,9 @@ function EmailsTab({ item, showToast }) {
                     <div style={{ fontSize: 12.5, color: 'var(--soft, #6b6b80)', flex: '1 1 260px' }}>
                       <span style={{ color: '#16a34a', fontWeight: 700 }}>✓ Auto-matched</span>{' '}
                       <span style={{ color: 'var(--ink)' }}>{certVars.map((v) => `${v.name} → ${sourceLabel(certMap[v.name])}`).join('  ·  ')}</span>
+                      {certVars.some((v) => EVENT_SOURCES.has(certMap[v.name]?.source)) && (
+                        <span style={{ display: 'block', marginTop: 4 }}>Event fields (title, date, speakers, type) are filled from this {eType}'s own record — edit them under Details / Guest Speaker, not here. Each certificate gets its own number and verification QR automatically.</span>
+                      )}
                     </div>
                     <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px' }} onClick={() => setShowCertMap((s) => !s)}>
                       {showCertMap ? 'Hide fields' : 'Review / edit'}

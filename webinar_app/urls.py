@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import (
+    webinar_certificates,
     webinar_registration_qr,
     WebinarEventViewSet, CalendarEventViewSet,
     register_for_event, list_registrations,
@@ -81,6 +82,7 @@ urlpatterns = [
     path('broadcast/', webinar_broadcast, name='webinar-broadcast'),
     path('email-preview/', webinar_email_preview, name='webinar-email-preview'),
     path('send-history/', webinar_send_history, name='webinar-send-history'),
+    path('certificates/', webinar_certificates, name='webinar-certificates'),
 
     # Meeting (one Google Meet per event)
     path('generate-meeting/', generate_webinar_meeting, name='webinar-generate-meeting'),

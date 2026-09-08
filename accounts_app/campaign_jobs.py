@@ -1021,6 +1021,11 @@ def process_campaign(camp):
         # ticked in the member's certificate matrix under the chosen document.
         # Without it, campaign certificates are plain attachments (old behaviour).
         verify_qr = bool(cert and cert.get('verify_qr'))
+        # A webinar certificate is numbered and recorded through
+        # webinar_app.certificates — the rules the inline path uses — so a
+        # queued send no longer produces WEBINAR-###### ticket numbers filed
+        # as a generic 'Certificate' with the person's job role.
+        webinar_cert = cert if (cert and cert.get('webinar')) else None
         doc_key = str(cert.get('doc_type') or '') if cert else ''
         # A test send delivers the email but records nothing: no verify row, no
         # tick on the member's matrix, and an obviously fake TEST- id. It exists
@@ -1117,7 +1122,12 @@ def process_campaign(camp):
                     return {'email': to, 'name': name, 'subject': subject,
                             'status': 'skipped', 'error': guard['reason'],
                             'cert': '', 'mid': ''}
-                if verify_qr:
+                if verify_qr and webinar_cert and not is_test_send:
+                    from webinar_app import certificates as _wc
+                    cert_id, _reused = _wc.certificate_number(
+                        to, webinar_cert.get('event_title') or event_key, event_key, str(cert_tid or ''))
+                    guard['reuse_cert_id'] = cert_id if _reused else ''
+                elif verify_qr:
                     # An existing holder keeps their number, so the QR already in
                     # their inbox still resolves and no second record is written.
                     cert_id = (guard['reuse_cert_id']
@@ -1302,7 +1312,12 @@ def process_campaign(camp):
                 # certificate matrix: that is the point of a test. A reused
                 # number is already recorded, so writing again would either
                 # be refused by the unique constraint or duplicate the row.
-                if not is_test_send and not guard.get('reuse_cert_id'):
+                if not is_test_send and not guard.get('reuse_cert_id') and webinar_cert:
+                    from webinar_app import certificates as _wc
+                    _wc.record_certificate(cert_id, name, to, webinar_cert.get('event_context') or {},
+                                           template_id=str(cert_tid or ''), template_name=cert_tpl_name,
+                                           position=str(row.get('role') or ''))
+                elif not is_test_send and not guard.get('reuse_cert_id'):
                     _record_campaign_certificate(cert_id, name, to, doc_key, doc_label,
                                                  cert_tid, cert_tpl_name,
                                                  {**row, 'position': overlay.get('position') or row.get('position') or ''},

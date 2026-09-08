@@ -306,7 +306,8 @@ def verify_certificate(request):
     try:
         turso_client.setup_tables()
         rows = turso_client.execute(
-            """SELECT certificate_id, source_type, person_name, subject_title, created_at, data_json
+            """SELECT certificate_id, source_type, source_ref, person_name, subject_title,
+                      template_name, created_at, data_json
                FROM certificate_records WHERE UPPER(certificate_id)=:cid LIMIT 1""",
             {'cid': cert_id},
         )
@@ -328,6 +329,24 @@ def verify_certificate(request):
     type_label = doc_type or _VERIFY_TYPE_LABEL.get(source_type, 'Certificate')
     # The holder's profile picture — a public Cloudinary URL stored at record time.
     photo_url = data.get('avatar_url') or ''
+    # A webinar certificate says WHICH webinar: title, date, speakers and the
+    # event poster, resolved from the event record. Rows the worker filed as
+    # a generic 'Certificate' before the paths were unified get the same.
+    event = None
+    if source_type in ('webinar', 'campaign'):
+        try:
+            from webinar_app import certificates as _wc
+            title = _wc.record_event_title(r) or (str(r.get('template_name') or '') if source_type == 'campaign' else '')
+            ev = _wc.find_event('', title) if title else None
+            if ev is not None or (title and source_type == 'webinar'):
+                ctx = _wc.event_context('', ev.title if ev is not None else title)
+                event = {'title': ctx['event_title'] or title, 'date': ctx['event_date'] or data.get('event_date') or '',
+                         'type': ctx['event_type'], 'speakers': ctx['event_speaker_names'],
+                         'poster_url': ctx['event_cover_url']}
+                if type_label in ('', 'Certificate', 'Webinar / workshop certificate'):
+                    type_label = _wc.DOC_TYPE
+        except Exception:  # noqa: BLE001 — the certificate is still genuine without it
+            event = None
     return JsonResponse({
         'valid': True,
         'certificate_id': r.get('certificate_id') or cert_id,
@@ -337,6 +356,7 @@ def verify_certificate(request):
         'photo_url': photo_url,
         'issued_on': _verify_date(r.get('created_at')),
         'issuer': 'TIESVERSE',
+        'event': event,
     })
 
 
