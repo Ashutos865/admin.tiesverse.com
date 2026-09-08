@@ -31,6 +31,7 @@ from .serializers import (
 from . import cloudflare_proxy
 from . import access
 from . import offboarding as offboarding_lib
+from . import career_access
 import datetime
 from .providers import CloudflareD1Provider, R2Storage, ProviderError
 
@@ -97,7 +98,7 @@ def _onboarding_denied(request, pk):
     id). Org-wide roles see all; a lead sees their team; a member sees only their
     own. Returns a 404 Response when out of scope (so existence isn't leaked)."""
     scope, member = access.get_access_scope(request.user)
-    if scope == 'all':
+    if scope == 'all' or career_access.career_can(request.user, 'manage_onboarding'):
         return None
     if member and (member.id == int(pk) or (scope == 'team' and int(pk) in access.team_member_ids(member))):
         return None
@@ -398,7 +399,8 @@ def _provision_member_account(sub, created_by_user):
 class PositionViewSet(viewsets.ModelViewSet):
     queryset = Position.objects.all()
     serializer_class = PositionSerializer
-    permission_classes = [IsAuthenticated, StaffModelPermissions]
+    # Django model permission OR a Career Portal capability (career_access).
+    permission_classes = [IsAuthenticated, career_access.CareerPortalPermission]
 
 
 def _interview_mail_context(cand, *, interview_at='', duration_min=30,
@@ -622,7 +624,10 @@ def _attach_remarks(candidates, user, by_candidate=None):
 
 
 class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
-    permission_classes = [IsAuthenticated]
+    # Reads need view_enrollment or the 'view' capability; writes need
+    # change_enrollment or 'manage_applications'. Was IsAuthenticated only.
+    permission_classes = [IsAuthenticated, career_access.CareerPortalPermission]
+    career_model_name = 'enrollment'
 
     def list(self, request):
         # Two D1 round trips (candidates, remarks) in parallel: the remarks
@@ -848,7 +853,7 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
 class OfferLetterViewSet(viewsets.ModelViewSet):
     queryset = OfferLetter.objects.all()
     serializer_class = OfferLetterSerializer
-    permission_classes = [IsAuthenticated, StaffModelPermissions]
+    permission_classes = [IsAuthenticated, career_access.CareerPortalPermission]
 
     @action(detail=False, methods=['post'])
     def generate(self, request):
@@ -941,7 +946,9 @@ class InitiateOnboardingView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        denied = _perm_denied(request, 'add_onboardingsubmission')   # HR/Admin only
+        denied = _perm_denied(request, 'add_onboardingsubmission')   # HR/Admin, or the Career capability
+        if denied and career_access.career_can(request.user, 'manage_onboarding'):
+            denied = None
         if denied:
             return denied
         from django.conf import settings as dj_settings
@@ -1003,6 +1010,8 @@ class OnboardingListView(APIView):
         # Team directory scoping: leads see their team, members see themselves,
         # org-wide roles see everyone. `id` is the member itself here.
         scope, member = access.get_access_scope(request.user)
+        if scope != 'all' and career_access.career_can(request.user, 'manage_onboarding'):
+            scope = 'all'   # the Career Portal's Onboarding capability
 
         # The cache key carries the member id, not just the scope name: two
         # leads both have scope 'team' and see DIFFERENT rows (measured: four
@@ -1652,6 +1661,8 @@ class MeView(APIView):
             'can_manage_articles': can_manage_articles,
             'member': OnboardingSubmissionSerializer(member).data if member else None,
             'led_departments': sorted(access.led_department_names(member)) if member else [],
+            'career_access': sorted(career_access.member_capabilities(request.user)),
+            'career_can_grant': career_access.can_grant(request.user),
         })
 
 
@@ -3026,7 +3037,8 @@ class OnboardingPublicUploadView(APIView):
 # ── Other existing views ──────────────────────────────────────────────────────
 
 class CandidateListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, career_access.CareerPortalPermission]
+    career_model_name = 'enrollment'
 
     def get(self, request):
         try:
@@ -3038,7 +3050,8 @@ class CandidateListView(APIView):
 
 
 class CandidateDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, career_access.CareerPortalPermission]
+    career_model_name = 'enrollment'
 
     def put(self, request, pk):
         try:
@@ -3049,10 +3062,25 @@ class CandidateDetailView(APIView):
             return Response({'status': 'error', 'message': str(e)}, status=500)
 
 
+def _form_gates_denied(request, write=False):
+    """Form Gates: HR (Django onboarding perms) or a Career Portal capability."""
+    u = request.user
+    if getattr(u, 'is_superuser', False):
+        return None
+    if write:
+        ok = u.has_perm('career_app.change_onboardingsubmission') or career_access.career_can(u, 'manage_form_gates')
+    else:
+        ok = u.has_perm('career_app.view_onboardingsubmission') or career_access.career_can(u, 'view')
+    return None if ok else Response({'error': 'You do not have access to Form Gates.'}, status=403)
+
+
 class FormGateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        denied = _form_gates_denied(request)
+        if denied:
+            return denied
         try:
             provider = CloudflareD1Provider()
             return Response({
@@ -3109,6 +3137,9 @@ class FormGateView(APIView):
                 status = 200 if result.get('status') == 'success' else 400
                 return Response(result, status=status)
 
+            denied = _form_gates_denied(request, write=True)
+            if denied:
+                return denied
             result = provider.write_form_gates(request.data.get('gates', {}))
             return Response(result)
         except ProviderError as e:
@@ -4792,3 +4823,76 @@ class TenureActionView(APIView):
             return Response({'error': str(exc)}, status=400)
         sub.refresh_from_db()
         return Response(tenure.summary(sub))
+
+
+# ── Career Portal access (the Portal Access page) ─────────────────────────────
+
+class CareerMyAccessView(APIView):
+    """GET /api/career/my-access/ — the caller's own Career capabilities."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response({
+            'capabilities': sorted(career_access.member_capabilities(request.user)),
+            'can_grant': career_access.can_grant(request.user),
+            'all_capabilities': [{'key': k, 'label': label} for k, label in career_access.CAPABILITIES],
+        })
+
+
+class CareerAccessAdminView(APIView):
+    """GET: every verified member with their Career capabilities (granters
+    only). POST {member_id, capabilities:[...]}: set them (empty = revoke)."""
+    permission_classes = [IsAuthenticated]
+
+    def _denied(self, request):
+        if career_access.can_grant(request.user):
+            return None
+        return Response({'error': 'Only a superadmin or the Career lead can manage Career Portal access.'}, status=403)
+
+    def get(self, request):
+        from .models import CareerAccess
+        denied = self._denied(request)
+        if denied:
+            return denied
+        rows = {ca.member_id: (ca.capabilities or []) for ca in CareerAccess.objects.all()}
+        members = [{
+            'id': m.id,
+            'name': m.candidate_name or m.candidate_email or f'Member {m.id}',
+            'email': m.candidate_email or '',
+            'departments': m.assigned_departments or [],
+            'role': m.portal_role or '',
+            'in_portal_dept': career_access._in_portal_dept(m),
+            'implied': career_access._is_org_admin_member(m) or career_access._leads_portal(m),
+            'capabilities': rows.get(m.id, []),
+        } for m in OnboardingSubmission.objects.filter(status='verified').order_by('candidate_name')]
+        return Response({'members': members, 'granted_ids': sorted(rows),
+                         'all_capabilities': [{'key': k, 'label': label} for k, label in career_access.CAPABILITIES]})
+
+    def post(self, request):
+        from .models import CareerAccess
+        denied = self._denied(request)
+        if denied:
+            return denied
+        mid = request.data.get('member_id') or request.data.get('member')
+        caps = [c for c in (request.data.get('capabilities') or []) if c in career_access.CAP_KEYS]
+        member = OnboardingSubmission.objects.filter(pk=mid, status='verified').first()
+        if not member:
+            return Response({'error': 'Member not found.'}, status=404)
+        if caps:
+            row, _ = CareerAccess.objects.update_or_create(
+                member=member, defaults={'capabilities': caps, 'granted_by_user': request.user})
+            try:
+                DocumentAuditLog.objects.create(submission=member, doc_type=DocumentAuditLog.DOC_ACCOUNT_STATUS,
+                                                action=DocumentAuditLog.ACTION_CHANGED, performed_by_name=_actor_name(request.user),
+                                                note=f'Career Portal access: {", ".join(caps)}')
+            except Exception:  # noqa: BLE001
+                pass
+            return Response({'member_id': member.id, 'capabilities': row.capabilities})
+        CareerAccess.objects.filter(member=member).delete()
+        try:
+            DocumentAuditLog.objects.create(submission=member, doc_type=DocumentAuditLog.DOC_ACCOUNT_STATUS,
+                                            action=DocumentAuditLog.ACTION_CHANGED, performed_by_name=_actor_name(request.user),
+                                            note='Career Portal access removed')
+        except Exception:  # noqa: BLE001
+            pass
+        return Response({'member_id': member.id, 'capabilities': []})

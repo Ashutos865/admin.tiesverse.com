@@ -57,6 +57,7 @@ const DataApi = lazy(() => import('./pages/Tiesverse/DataApi.jsx'));
 
 // Career
 const CareerAdmin = lazy(() => import('./pages/Career/Admin.jsx'));
+const CareerPortalAccess = lazy(() => import('./pages/Career/PortalAccess.jsx'));
 const OnboardingManagement = lazy(() => import('./pages/Career/OnboardingManagement.jsx'));
 const HRDepartments = lazy(() => import('./pages/Career/HRDepartments.jsx'));
 const CertificatesMatrix = lazy(() => import('./pages/Career/CertificatesMatrix.jsx'));
@@ -236,6 +237,7 @@ function App() {
               <Route path="/career/candidates" element={<Navigate to="/career/applications" replace />} />
               <Route path="/career/form_gates" element={<CareerAdmin tab="form_gates" />} />
               <Route path="/career/onboarding" element={<OnboardingManagement />} />
+              <Route path="/career/access" element={<CareerPortalAccess />} />
               {/* Backward-compat redirects → HR Portal */}
               <Route path="/career/team" element={<Navigate to="/hr/team" replace />} />
               <Route path="/career/hr-departments" element={<Navigate to="/hr/departments" replace />} />

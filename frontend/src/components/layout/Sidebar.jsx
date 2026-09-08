@@ -142,14 +142,17 @@ export const portals = [
       'view_enrollment', 'add_enrollment', 'change_enrollment',
       'view_offerletter', 'add_offerletter', 'change_offerletter', 'delete_offerletter',
       'view_onboardingsubmission', 'add_onboardingsubmission', 'change_onboardingsubmission',
+      'career_portal',   // put in the token for a Career Portal access grant (career_app/career_access.py)
     ],
     links: [
       { name: 'Dashboard',           path: '/career/dashboard',    icon: LayoutDashboard,   perms: [] },
       { name: 'Position Tracker',    path: '/career/positions',    icon: BriefcaseBusiness, perms: ['view_position'] },
       { name: 'Application Tracker', path: '/career/applications', icon: FileText,          perms: ['view_enrollment'] },
       { name: 'Offer Letters',       path: '/career/offers',       icon: Mail,              perms: ['view_offerletter'] },
-      { name: 'Form Gates',          path: '/career/form_gates',   icon: CheckSquare,       perms: ['view_onboardingsubmission', 'change_onboardingsubmission'] },
-      { name: 'Onboarding',          path: '/career/onboarding',   icon: ClipboardCheck,    perms: ['view_onboardingsubmission'] },
+      { name: 'Form Gates',          path: '/career/form_gates',   icon: CheckSquare,       perms: ['view_onboardingsubmission', 'change_onboardingsubmission', 'career_form_gates'] },
+      { name: 'Onboarding',          path: '/career/onboarding',   icon: ClipboardCheck,    perms: ['view_onboardingsubmission', 'career_onboarding'] },
+      // Superusers (and the Career lead, by URL) grant the capabilities above.
+      { name: 'Portal Access',       path: '/career/access',       icon: ShieldCheck,       perms: [], superuserOnly: true },
     ],
   },
   {

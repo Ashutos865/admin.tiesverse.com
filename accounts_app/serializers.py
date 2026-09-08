@@ -220,6 +220,15 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                 logging.getLogger(__name__).exception(
                     'webinar capability → permission mapping failed for %s', user,
                 )
+            # The Career Portal has the same two systems; same bridge.
+            try:
+                from career_app.career_access import member_capabilities as _career_caps, TOKEN_PERMS as _career_perms
+                for cap in _career_caps(user):
+                    codenames.update(_career_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception(
+                    'career capability → permission mapping failed for %s', user,
+                )
 
             token['permissions'] = list(codenames)
 

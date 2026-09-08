@@ -517,6 +517,10 @@ export const manageMeetingGuest = (payload) =>
   adminFetch('/api/webinar/meeting-guests/manage/', 'POST', payload);
 
 // Webinar granular access control
+// Career Portal access (capabilities; see career_app/career_access.py)
+export const getCareerMyAccess = () => adminFetch('/api/career/my-access/').catch(() => ({ capabilities: [], can_grant: false, all_capabilities: [] }));
+export const getCareerAccessGrants = () => adminFetch('/api/career/access/').catch(() => ({ members: [], all_capabilities: [] }));
+export const setCareerAccess = (member_id, capabilities) => adminFetch('/api/career/access/', 'POST', { member_id, capabilities }).catch((e) => ({ error: e?.message || 'Failed.' }));
 export const getWebinarMyAccess = () =>
   adminFetch('/api/webinar/my-access/').catch(() => ({ capabilities: [], can_grant: false, all_capabilities: [] }));
 export const getWebinarAccessGrants = () =>

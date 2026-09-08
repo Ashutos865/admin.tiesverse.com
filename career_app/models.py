@@ -1196,6 +1196,28 @@ class PersonalNote(models.Model):
         return f"note#{self.id} by user {self.owner_user_id}"
 
 
+class CareerAccess(models.Model):
+    """Per-member access to the Career Portal (positions, applications, offer
+    letters, form gates, onboarding), granted on its Portal Access page by a
+    superadmin or the Career/Recruitment lead — the Career twin of
+    WebinarAccess. See career_app/career_access.py."""
+    member = models.OneToOneField(
+        OnboardingSubmission, on_delete=models.CASCADE, related_name='career_access',
+    )
+    capabilities = models.JSONField(default=list, blank=True)
+    granted_by_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,
+        related_name='career_access_grants',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'career_access'
+
+    def __str__(self):
+        return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"
+
+
 class WebinarAccess(models.Model):
     """Per-member granular access to the Webinar portal, granted by the Webinar
     lead (or admin). Webinar-department members get 'view' by default; explicit
