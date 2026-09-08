@@ -4272,3 +4272,56 @@ def webinar_certificates(request):
     except Exception as exc:  # noqa: BLE001
         logger.exception('certificate warehouse failed')
         return Response({'error': f'Could not load certificates: {exc}'[:300]}, status=503)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('send_emails')
+def webinar_auto_certificates(request):
+    """GET ?event_key=  /  POST {event_key, enabled, audience, delay_hours, reset}
+
+    The webinar's automatic-certificate setting and where it stands: when the
+    send is due, whether it went, what it is waiting for.
+    """
+    from webinar_app.management.commands.send_webinar_certificates import due_at
+    data = request.data if request.method == 'POST' else request.query_params
+    ev = _find_event_registration(str(data.get('event_key') or '').strip(), data.get('event_pk'))
+    if ev is None:
+        return Response({'error': 'Webinar not found.'}, status=404)
+    if request.method == 'POST':
+        if 'enabled' in data:
+            ev.auto_certificates = bool(data.get('enabled'))
+        if data.get('audience') in ('attended', 'confirmed'):
+            ev.auto_certificates_audience = data['audience']
+        if 'delay_hours' in data:
+            try:
+                ev.auto_certificates_delay_hours = max(0, min(168, int(data.get('delay_hours') or 0)))
+            except (TypeError, ValueError):
+                pass
+        if data.get('reset'):
+            # Arm it again (e.g. more people marked attended later): the queued
+            # send skips anyone who already received this certificate mail.
+            ev.auto_certificates_sent_at = None
+            ev.auto_certificates_note = ''
+        ev.save(update_fields=['auto_certificates', 'auto_certificates_audience', 'auto_certificates_delay_hours',
+                               'auto_certificates_sent_at', 'auto_certificates_note'])
+    attended = confirmed = 0
+    try:
+        attended = len(_load_event_registrants(ev.title, 'attended'))
+        confirmed = len(_load_event_registrants(ev.title, 'paid' if int(ev.price or 0) > 0 else 'all'))
+    except Exception:  # noqa: BLE001
+        pass
+    due = due_at(ev)
+    return Response({
+        'enabled': bool(ev.auto_certificates),
+        'audience': ev.auto_certificates_audience,
+        'delay_hours': ev.auto_certificates_delay_hours,
+        'sent_at': ev.auto_certificates_sent_at.isoformat() if ev.auto_certificates_sent_at else '',
+        'note': ev.auto_certificates_note or '',
+        'due_at': due.isoformat() if due else '',
+        'meeting_start': ev.meeting_start.isoformat() if ev.meeting_start else '',
+        'meeting_duration_min': ev.meeting_duration_min,
+        'template_id': ev.certificate_template_id or '',
+        'template_name': ev.certificate_template_name or '',
+        'attended': attended, 'confirmed': confirmed,
+    })

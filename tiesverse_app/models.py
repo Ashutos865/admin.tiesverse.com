@@ -208,6 +208,16 @@ class EventRegistration(models.Model):
     # Certificate distribution — assigned from Certificate Portal
     certificate_template_id   = models.CharField(max_length=255, blank=True)
     certificate_template_name = models.CharField(max_length=255, blank=True)
+    # Automatic certificates: <delay> hours after the meeting ends, the
+    # send_webinar_certificates job mails everyone in <audience> their
+    # certificate (number, QR, verify record) — nobody opens the Emails tab.
+    auto_certificates = models.BooleanField(default=False)
+    auto_certificates_audience = models.CharField(
+        max_length=12, default='attended',
+        choices=[('attended', 'Marked attended'), ('confirmed', 'Everyone confirmed')])
+    auto_certificates_delay_hours = models.PositiveSmallIntegerField(default=4)
+    auto_certificates_sent_at = models.DateTimeField(null=True, blank=True)
+    auto_certificates_note = models.CharField(max_length=300, blank=True)
 
     # Meeting (Google Meet via Calendar) — one link per event; only paid registrants receive it
     meeting_link = models.CharField(max_length=500, blank=True)

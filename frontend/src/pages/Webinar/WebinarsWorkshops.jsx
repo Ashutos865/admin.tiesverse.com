@@ -18,6 +18,7 @@ import {
   getEventGuests, createEventSpeaker, deleteEventSpeaker, webinarRegistrationQrUrl,
   getWebinarRegistrationsFull, markAttended, getMasterSheetAudience,
   webinarBroadcast, webinarEmailPreview, getWebinarSendHistory, getWebinarMyAccess,
+  getAutoCertificates, saveAutoCertificates,
   generateWebinarMeeting, getWebinarMeetingGuests,
   getEmailTemplates, getEmailTemplatesSlim, getSESSenders,
   uploadImage, uploadFile,
@@ -1672,6 +1673,23 @@ function EmailsTab({ item, showToast }) {
   const [certPreviewUrl, setCertPreviewUrl] = useState('');
   const [certPreviewBusy, setCertPreviewBusy] = useState(false);
   const [showCertMap, setShowCertMap] = useState(true);   // matching visible by default (parity with Mail Automation)
+  // Automatic certificates after the webinar ends — the setting lives on the
+  // webinar; the 15-minute job does the sending.
+  const [auto, setAuto] = useState(null);
+  const [autoBusy, setAutoBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    getAutoCertificates(item.title || eKey, item.id).then((d) => { if (alive && d && !d.error) setAuto(d); });
+    return () => { alive = false; };
+  }, [item.id, item.title, eKey]);
+  const patchAuto = async (patch) => {
+    setAutoBusy(true);
+    const d = await saveAutoCertificates({ event_key: item.title || eKey, event_pk: item.id, ...patch });
+    setAutoBusy(false);
+    if (d?.error) return showToast?.(d.error, 'error');
+    setAuto(d);
+    if ('enabled' in patch) showToast?.(patch.enabled ? 'Automatic certificates on.' : 'Automatic certificates off.', 'success');
+  };
 
   // Extra file attachments (PDFs / docs) — the same set is sent to every recipient.
   const [attachFiles, setAttachFiles] = useState([]);     // [{ url, filename, bytes }]
@@ -2364,6 +2382,43 @@ function EmailsTab({ item, showToast }) {
         <p className="ww-tab-hint" style={{ marginTop: 10 }}>
           Uses the “{currentTpl?.name || tplKey}” template · from {currentTpl?.from_name || 'Tiesverse'}. Edit content in the Email Designer.
         </p>
+      </div>
+
+      {/* automatic certificates */}
+      <div style={S.card}>
+        <p style={S.section}>🎓 Automatic certificates</p>
+        {!auto ? (
+          <p className="ww-tab-hint" style={{ margin: 0 }}>Loading…</p>
+        ) : (
+          <div style={{ display: 'grid', gap: 10 }}>
+            <label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 13.5, fontWeight: 700, color: 'var(--ink)', cursor: 'pointer' }}>
+              <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!!auto.enabled} disabled={autoBusy} onChange={(e) => patchAuto({ enabled: e.target.checked })} />
+              Send certificates by themselves after this {eType} ends
+            </label>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', paddingLeft: 28 }}>
+              <label style={S.label}>Send to
+                <select style={S.input} value={auto.audience} disabled={autoBusy} onChange={(e) => patchAuto({ audience: e.target.value })}>
+                  <option value="attended">People marked attended ({auto.attended})</option>
+                  <option value="confirmed">Everyone confirmed ({auto.confirmed})</option>
+                </select>
+              </label>
+              <label style={S.label}>Hours after it ends
+                <input type="number" min="0" max="168" style={{ ...S.input, width: 90 }} value={auto.delay_hours} disabled={autoBusy} onChange={(e) => setAuto({ ...auto, delay_hours: e.target.value })} onBlur={(e) => patchAuto({ delay_hours: Number(e.target.value) || 0 })} />
+              </label>
+            </div>
+            <p className="ww-tab-hint" style={{ margin: 0, paddingLeft: 28 }}>
+              {auto.template_name
+                ? <>Uses the “{auto.template_name}” certificate: name, title, date, speakers, number and QR are filled automatically, and every certificate is logged in the Certificates page. </>
+                : <span style={{ color: '#b45309' }}>Assign a certificate template to this {eType} first (Details tab). </span>}
+              {!auto.meeting_start && <span style={{ color: '#b45309' }}>No meeting time is set, so the {eType} has no end time — generate the meeting first. </span>}
+              {auto.sent_at
+                ? <><strong style={{ color: '#15803d' }}>{auto.note || `Sent ${fmt(auto.sent_at)}`}</strong>{' '}<button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '2px 8px', fontSize: 12 }} disabled={autoBusy} onClick={() => patchAuto({ reset: true })}>Send again to anyone new</button></>
+                : auto.enabled && auto.due_at
+                  ? <strong>{auto.note || `Scheduled for ${fmt(auto.due_at)}`}</strong>
+                  : auto.note ? <strong style={{ color: '#b45309' }}>{auto.note}</strong> : null}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* send history / counts */}
