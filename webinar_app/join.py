@@ -92,7 +92,7 @@ def event_info(ev):
     return {
         'slug': slug_key(ev.title),
         'title': ev.title or '',
-        'kind': 'Workshop' if getattr(ev, 'kind', '') == 'workshop' else 'Webinar',
+        'kind': 'Workshop' if getattr(ev, 'kind', '') == 'workshop' else 'Policy Dialogue',
         'description': _plain(ev.description),
         'date_label': format_event_date(ev.date) or str(ev.date or ''),
         'time_label': str(getattr(ev, 'time_tz', '') or ''),

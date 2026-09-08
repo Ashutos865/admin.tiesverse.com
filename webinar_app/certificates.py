@@ -145,7 +145,7 @@ def event_context(event_key='', event_title=''):
         'event_pk': '', 'event_key': slug_key(event_key or event_title),
         'event_title': str(event_title or event_key or '').strip(),
         'event_date': '', 'event_date_raw': '', 'event_time': '',
-        'event_type': 'Webinar', 'event_speakers': '', 'event_speaker_names': '',
+        'event_type': 'Policy Dialogue', 'event_speakers': '', 'event_speaker_names': '',
         'event_cover_url': '',
     }
     try:
@@ -169,7 +169,9 @@ def event_context(event_key='', event_title=''):
         'event_date': format_event_date(ev.date),
         'event_date_raw': str(ev.date or '').strip(),
         'event_time': str(getattr(ev, 'time_tz', '') or '').strip(),
-        'event_type': 'Workshop' if kind == 'workshop' else 'Webinar',
+        # What the certificate calls it: a webinar is a Policy Dialogue on the
+        # certificate ("For participating in the Policy Dialogue on ...").
+        'event_type': 'Workshop' if kind == 'workshop' else 'Policy Dialogue',
         'event_speakers': '; '.join(names),
         'event_speaker_names': (names[0] if len(names) == 1 else
                                 (', '.join(names[:-1]) + ' and ' + names[-1] if names else '')),

@@ -48,7 +48,7 @@ const REG_FIELDS = [
   ['event_title', 'Event title'],
   ['event_date', 'Event date'],
   ['event_speakers', 'Guest speakers (from the Guest Speaker tab)'],
-  ['event_type', 'Event type (Webinar / Workshop)'],
+  ['event_type', 'Event type (Policy Dialogue / Workshop)'],
 ];
 const REG_SAMPLE = {
   name: 'Aarav Sharma', email: 'aarav@example.com', phone: '+91 98765 43210',
@@ -1751,7 +1751,7 @@ function EmailsTab({ item, showToast }) {
       else if (s === 'event_title') sample[v.name] = item.title;
       else if (s === 'event_date') sample[v.name] = item.date || '20 Jul 2026';
       else if (s === 'event_speakers') sample[v.name] = (item.guests || item.speakers || []).map((g) => g.name).filter(Boolean).join('; ') || item.host || 'Dr. A. Speaker';
-      else if (s === 'event_type') sample[v.name] = item.kind === 'workshop' ? 'Workshop' : 'Webinar';
+      else if (s === 'event_type') sample[v.name] = item.kind === 'workshop' ? 'Workshop' : 'Policy Dialogue';
       else sample[v.name] = REG_SAMPLE[s] != null ? REG_SAMPLE[s] : `[${s}]`;
     });
     try {
