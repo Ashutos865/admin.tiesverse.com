@@ -101,7 +101,7 @@ _MONTHS = {m.lower(): i for i, m in enumerate(
 
 
 def format_event_date(raw):
-    """'27 AUG 2026' / '06 Sept 2026' / '2026-08-27' → '27 August 2026'.
+    """'27 AUG 2026' / '06 Sept 2026' / '2026-08-27' → '27 August, 2026' (two-digit day, comma after the month).
     Anything unparseable comes back untouched — better the admin's own words
     than a blank."""
     s = str(raw or '').strip()
@@ -113,13 +113,13 @@ def format_event_date(raw):
         month = next((n for name, n in _MONTHS.items() if name.startswith(mon[:3])), None)
         if month:
             try:
-                return datetime(year, month, day).strftime('%d %B %Y').lstrip('0')
+                return datetime(year, month, day).strftime('%d %B, %Y')
             except ValueError:
                 return s
     m = re.match(r'^\s*(\d{4})-(\d{2})-(\d{2})', s)
     if m:
         try:
-            return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime('%d %B %Y').lstrip('0')
+            return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime('%d %B, %Y')
         except ValueError:
             return s
     m = re.match(r'^\s*([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})', s)   # 'August 27, 2026'
@@ -128,7 +128,7 @@ def format_event_date(raw):
         month = next((n for name, n in _MONTHS.items() if name.startswith(mon[:3])), None)
         if month:
             try:
-                return datetime(year, month, day).strftime('%d %B %Y').lstrip('0')
+                return datetime(year, month, day).strftime('%d %B, %Y')
             except ValueError:
                 return s
     return s
