@@ -40,7 +40,7 @@ from .views import (
     TaskListView, TaskDetailView,
     AdvisoryTaskOversightView, AdvisoryDailyUpdatesView, WeeklyUpdateView,
     WeeklyUpdateCommentView,
-    PublicSignupView, VerifySignupOtpView, SignupListView, ApproveSignupView, RejectSignupView,
+    PublicSignupView, VerifySignupOtpView, SignupListView, ApproveSignupView, TenureListView, TenureActionView, RejectSignupView,
     ResendCredentialsView,
 )
 
@@ -165,6 +165,8 @@ urlpatterns = [
     path('signup/<str:link_hash>/verify/', VerifySignupOtpView.as_view(), name='verify-signup-otp'),
     path('signups/', SignupListView.as_view(), name='signup-list'),
     path('signups/<int:pk>/approve/', ApproveSignupView.as_view(), name='signup-approve'),
+    path('tenure/', TenureListView.as_view(), name='tenure-list'),
+    path('tenure/<int:pk>/', TenureActionView.as_view(), name='tenure-action'),
     path('signups/<int:pk>/reject/', RejectSignupView.as_view(), name='signup-reject'),
     path('signups/resend-credentials/', ResendCredentialsView.as_view(), name='signup-resend-credentials'),
 ]

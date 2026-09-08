@@ -186,6 +186,20 @@ class OnboardingSubmission(models.Model):
     # change / offboarding / rejoin). null until minted so existing rows are
     # valid pre-backfill (SQLite treats multiple NULLs as distinct under UNIQUE).
     crew_id = models.CharField(max_length=12, unique=True, null=True, blank=True, db_index=True)
+    # Probation and internship term — the clock that starts at approval
+    # (career_app.tenure). Statuses: probation on_probation/confirmed/released;
+    # internship active/ended_awaiting/ended/released. The *_at stamps make
+    # the nightly notices idempotent.
+    probation_days = models.PositiveSmallIntegerField(default=15)
+    probation_ends_on = models.DateField(null=True, blank=True)
+    probation_status = models.CharField(max_length=16, blank=True, default='')
+    probation_lead_notified_at = models.DateTimeField(null=True, blank=True)
+    probation_escalated_at = models.DateTimeField(null=True, blank=True)
+    internship_term_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    internship_ends_on = models.DateField(null=True, blank=True)
+    internship_status = models.CharField(max_length=16, blank=True, default='')
+    internship_lead_notified_at = models.DateTimeField(null=True, blank=True)
+    internship_escalated_at = models.DateTimeField(null=True, blank=True)
     identity_class = models.CharField(max_length=3, choices=IDENTITY_CLASS_CHOICES, blank=True)
     account_status = models.CharField(max_length=12, choices=ACCOUNT_STATUS_CHOICES, default='PENDING')
     legacy_id = models.CharField(max_length=100, blank=True)  # old id at migration; never replaces crew_id
@@ -318,6 +332,7 @@ class DocumentAuditLog(models.Model):
     DOC_CREW_ID = 'crew_id'
     DOC_IDENTITY_CLASS = 'identity_class'
     DOC_ACCOUNT_STATUS = 'account_status'
+    DOC_TENURE = 'tenure'
     DOC_CHOICES = [
         (DOC_OFFER_LETTER, 'Offer Letter'),
         (DOC_INTERNSHIP_CERT, 'Internship Certificate'),
@@ -326,6 +341,7 @@ class DocumentAuditLog(models.Model):
         (DOC_CREW_ID, 'Crew ID'),
         (DOC_IDENTITY_CLASS, 'Identity Class'),
         (DOC_ACCOUNT_STATUS, 'Account Status'),
+        (DOC_TENURE, 'Probation / Internship'),
     ]
     ACTION_ISSUED = 'issued'
     ACTION_REVOKED = 'revoked'

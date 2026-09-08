@@ -819,6 +819,9 @@ export const reactivateOffboardedMember = (id) => adminFetch(`/api/career/offboa
 /* HR-initiated removal: creates the request, approves it and revokes access in
    one server-side transaction, so a member can never end up half offboarded. */
 export const terminateMember = (data) => adminFetch('/api/career/offboarding/terminate', 'POST', data);
+// Probation & internship terms
+export const getTenure = () => adminFetch('/api/career/tenure/').catch((e) => ({ error: e?.message || 'Could not load.', members: [] }));
+export const tenureAction = (id, data) => adminFetch(`/api/career/tenure/${id}/`, 'POST', data).catch((e) => ({ error: e?.message || 'Failed.' }));
 
 // ASSET MANAGEMENT
 export const getAssets = (params = {}) => {

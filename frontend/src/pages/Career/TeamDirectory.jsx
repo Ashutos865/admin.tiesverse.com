@@ -336,6 +336,8 @@ function IdentityPanel({ member, onUpdated, onClose }) {
                     </button>
                 )}
                 {!member.crew_id && <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>No Crew ID yet</span>}
+                {member.probation_status === 'on_probation' && member.probation_ends_on && <span style={{ fontSize: 11.5, fontWeight: 700, color: '#b45309', background: 'rgba(217,119,6,.12)', padding: '2px 8px', borderRadius: 999 }}>On probation until {new Date(member.probation_ends_on).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
+                {(member.internship_status === 'active' || member.internship_status === 'ended_awaiting') && member.internship_ends_on && <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1d4ed8', background: 'rgba(29,78,216,.1)', padding: '2px 8px', borderRadius: 999 }}>Internship {member.internship_status === 'ended_awaiting' ? 'ended' : 'until'} {new Date(member.internship_ends_on).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
                 {isSuperuser && <div style={{ marginLeft: 'auto' }}><CrewIdEditor member={member} onUpdated={onUpdated} onClose={onClose} /></div>}
             </div>
 

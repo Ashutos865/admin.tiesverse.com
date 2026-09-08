@@ -66,6 +66,7 @@ const CrewIdentity = lazy(() => import('./pages/Career/CrewIdentity.jsx'));
 const AttendancePage = lazy(() => import('./pages/Career/AttendancePage.jsx'));
 const LeavePage = lazy(() => import('./pages/Career/LeavePage.jsx'));
 const OffboardingPage = lazy(() => import('./pages/Career/OffboardingPage.jsx'));
+const TenurePage = lazy(() => import('./pages/Career/TenurePage.jsx'));
 const AssetsPage = lazy(() => import('./pages/Career/AssetsPage.jsx'));
 const TasksPage = lazy(() => import('./pages/Career/TasksPage.jsx'));
 const ProjectsPage = lazy(() => import('./pages/Career/ProjectsPage.jsx'));
@@ -252,6 +253,7 @@ function App() {
               <Route path="/hr/attendance" element={<AttendancePage />} />
               <Route path="/hr/leave" element={<LeavePage />} />
               <Route path="/hr/offboarding" element={<OffboardingPage />} />
+              <Route path="/hr/tenure" element={<TenurePage />} />
               <Route path="/hr/assets" element={<AssetsPage />} />
               <Route path="/hr/tasks" element={<TasksPage />} />
               <Route path="/projects" element={<ProjectsPage />} />

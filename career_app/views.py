@@ -1140,6 +1140,10 @@ class OnboardingVerifyView(APIView):
 
         # Create the portal login on first verification.
         temp_password = _provision_member_account(sub, request.user) if creating_account else None
+        if creating_account:
+            from . import tenure as _tenure
+            _tenure.start_tenure(sub, probation_days=request.data.get('probation_days'),
+                                 internship_days=request.data.get('internship_days'), actor=_actor_name(request.user))
 
         # Editing the role must move the member's Django Group + superuser flag so
         # the access level truly changes (the "role won't update" fix). Runs after
@@ -1197,6 +1201,9 @@ class ManualAddMemberView(APIView):
         # Same as verify-onboarding: register departments + create a portal login.
         _ensure_hr_departments(sub.assigned_departments)
         temp_password = _provision_member_account(sub, request.user)
+        from . import tenure as _tenure
+        _tenure.start_tenure(sub, probation_days=request.data.get('probation_days'),
+                             internship_days=request.data.get('internship_days'), actor=_actor_name(request.user))
 
         source = OnboardingSubmission.objects.get(pk=sub.pk) if temp_password else sub
         resp_data = OnboardingSubmissionSerializer(source).data
@@ -3657,6 +3664,11 @@ class ApproveSignupView(APIView):
         )
         _ensure_hr_departments(departments)
         _provision_member_account(sub, request.user)
+        # Probation (15 days unless HR typed another number) and, for an
+        # intern, the term: the nightly job chases the lead from here on.
+        from . import tenure as _tenure
+        _tenure.start_tenure(sub, probation_days=request.data.get('probation_days'),
+                             internship_days=request.data.get('internship_days'), actor=_actor_name(request.user))
         # Carry the photo they uploaded at signup into their portal avatar.
         if signup.photo_url:
             try:
@@ -4706,3 +4718,77 @@ class PersonalNoteViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(owner_user=self.request.user)
+
+
+# ── Probation & internship terms ─────────────────────────────────────────────
+
+def _tenure_scope(request):
+    """(scope, allowed member ids or None). Leads see their own team; HR,
+    admins and superusers see everyone; everyone else sees nothing."""
+    scope, me = access.get_access_scope(request.user)
+    if scope == 'all':
+        return 'all', None
+    if scope == 'team' and me is not None:
+        return 'team', access.team_member_ids(me)
+    return 'none', set()
+
+
+class TenureListView(APIView):
+    """GET /api/career/tenure/ — everyone on probation or on an internship
+    term (plus the recently decided), scoped to what the caller may act on."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from . import tenure
+        scope, ids = _tenure_scope(request)
+        if scope == 'none':
+            return Response({'scope': scope, 'members': []})
+        qs = (OnboardingSubmission.objects
+              .exclude(probation_status='', internship_status='')
+              .order_by('probation_ends_on', 'internship_ends_on', 'candidate_name'))
+        if ids is not None:
+            qs = qs.filter(id__in=list(ids))
+        members = [tenure.summary(m) for m in qs]
+        return Response({'scope': scope, 'members': members,
+                         'founders': tenure.founder_emails() if scope == 'all' else []})
+
+
+class TenureActionView(APIView):
+    """POST /api/career/tenure/<pk>/ {action: confirm | release | extend,
+    days?, reason?} — a lead decides for their team; HR for anyone."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from . import tenure
+        scope, ids = _tenure_scope(request)
+        try:
+            sub = OnboardingSubmission.objects.get(pk=pk)
+        except OnboardingSubmission.DoesNotExist:
+            return Response({'error': 'Not found.'}, status=404)
+        if scope == 'none' or (ids is not None and sub.id not in ids):
+            return Response({'error': 'You can only decide for members of your own team.'}, status=403)
+        me = access.get_member_for_user(request.user)
+        if me is not None and me.id == sub.id:
+            return Response({'error': 'You cannot decide your own probation or term.'}, status=400)
+        action = str(request.data.get('action') or '').strip().lower()
+        actor = _actor_name(request.user)
+        try:
+            if action == 'confirm':
+                tenure.confirm_probation(sub, actor=actor)
+            elif action == 'extend':
+                tenure.extend_internship(sub, request.data.get('days'), actor=actor)
+            elif action == 'release':
+                if sub.status != OnboardingSubmission.STATUS_VERIFIED:
+                    return Response({'error': 'This member is not active.'}, status=400)
+                off = tenure.release(sub, actor=actor, reason=str(request.data.get('reason') or '').strip(),
+                                     actor_user=request.user)
+                try:
+                    _notify_offboarding(off, 'offboarding_revoked')
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                return Response({'error': 'action must be confirm, release or extend.'}, status=400)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=400)
+        sub.refresh_from_db()
+        return Response(tenure.summary(sub))

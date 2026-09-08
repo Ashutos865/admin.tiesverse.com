@@ -384,6 +384,8 @@ WEBSITE_URL = os.environ.get('WEBSITE_URL', 'https://tiesverse.com')
 FORMS_BASE_URL = os.environ.get('FORMS_BASE_URL', 'https://forms.tiesverse.com')
 # Base URL of THIS admin portal frontend — used to build password-reset links.
 ADMIN_PORTAL_URL = os.environ.get('ADMIN_PORTAL_URL', 'http://localhost:5173')
+# Who is asked when a lead does not decide on a probation / internship.
+FOUNDER_EMAILS = [e.strip() for e in os.environ.get('FOUNDER_EMAILS', 'ashutosp865@gmail.com,hello@tiesverse.com').split(',') if e.strip()]
 ONBOARDING_EMAIL_ENABLED = os.environ.get('ONBOARDING_EMAIL_ENABLED', 'False').lower() == 'true'
 
 # Additional per-purpose email switches. All default OFF (emails are stubbed to
