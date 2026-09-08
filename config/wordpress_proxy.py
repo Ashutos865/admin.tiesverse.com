@@ -10,11 +10,15 @@ multipart file uploads (media). Passes WordPress's pagination headers
 """
 
 import json
+import logging
+import re
 
 import requests
 from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+
+logger = logging.getLogger(__name__)
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from career_app.access import get_article_access
@@ -148,6 +152,26 @@ def wordpress_proxy(request, remote_path=''):
     except requests.RequestException as exc:  # noqa: BLE001
         return JsonResponse({'detail': f'WordPress is unreachable: {exc}'}, status=502)
 
+    if resp.status_code >= 400:
+        # Say what WordPress (or its host) actually refused, and log it: the
+        # screen showed a bare "Request failed (403)" for an upload the host's
+        # firewall had blocked, with nothing anywhere to diagnose it from.
+        upstream_ct = resp.headers.get('Content-Type', '')
+        snippet = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', resp.text or ''))[:400]
+        what = ''
+        if request.FILES:
+            f0 = next(iter(request.FILES.values()))
+            what = f' file={f0.name!r} {getattr(f0, "size", 0)} bytes {f0.content_type}'
+        logger.warning('wordpress upstream %s on %s %s%s ct=%s body=%s',
+                       resp.status_code, request.method, clean, what, upstream_ct[:40], snippet)
+        if 'json' not in upstream_ct.lower():
+            # Not WordPress's own JSON error: the host in front of it (LiteSpeed /
+            # firewall) refused the request. Turn that into a message the screen
+            # can show instead of a status code.
+            hint = ('the site host blocked this upload — try a smaller image, or save it as JPEG/PNG and try again'
+                    if request.FILES else 'the site host refused this request')
+            return JsonResponse({'code': 'upstream_refused', 'message': f'WordPress host returned {resp.status_code}: {hint}.',
+                                 'data': {'status': resp.status_code, 'upstream': snippet[:200]}}, status=resp.status_code)
     out = HttpResponse(
         resp.content, status=resp.status_code,
         content_type=resp.headers.get('Content-Type', 'application/json'),
