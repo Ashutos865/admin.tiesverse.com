@@ -336,8 +336,11 @@ def verify_certificate(request):
     if source_type in ('webinar', 'campaign'):
         try:
             from webinar_app import certificates as _wc
-            title = _wc.record_event_title(r) or (str(r.get('template_name') or '') if source_type == 'campaign' else '')
+            title = _wc.record_event_title(r)
             ev = _wc.find_event('', title) if title else None
+            if ev is None and not title and source_type == 'campaign':
+                ev = _wc.find_event_by_template_name(r.get('template_name'))
+                title = ev.title if ev is not None else ''
             if ev is not None or (title and source_type == 'webinar'):
                 ctx = _wc.event_context('', ev.title if ev is not None else title)
                 event = {'title': ctx['event_title'] or title, 'date': ctx['event_date'] or data.get('event_date') or '',

@@ -45,8 +45,8 @@ def same_event(a, b):
         return False
     if fa == fb:
         return True
-    short = min(fa, fb, key=len)
-    return len(short) >= 24 and (fa.startswith(short) or fb.startswith(short))
+    short, longer = (fa, fb) if len(fa) <= len(fb) else (fb, fa)
+    return len(short) >= 24 and longer.startswith(short)
 
 
 # ── the event ────────────────────────────────────────────────────────────────
@@ -77,6 +77,22 @@ def find_event(event_key='', event_title=''):
             if same_event(ev.title, key):
                 return ev
     return None
+
+
+def find_event_by_template_name(name):
+    """The event a certificate TEMPLATE was made for, from its name — worker
+    rows issued before the unification carry only that ('Water, War and Words
+    — Certificate'). The name minus the word 'certificate' must be the start
+    of exactly ONE event title; anything ambiguous returns None."""
+    stem = fold(re.sub(r'certificate|template|webinar|workshop', ' ', str(name or ''), flags=re.I))
+    if len(stem) < 12:
+        return None
+    ev = find_event('', name)
+    if ev is not None:
+        return ev
+    from tiesverse_app.models import EventRegistration
+    hits = [e for e in EventRegistration.objects.using('turso_db').all() if fold(e.title).startswith(stem)]
+    return hits[0] if len(hits) == 1 else None
 
 
 _MONTHS = {m.lower(): i for i, m in enumerate(
@@ -347,11 +363,14 @@ def warehouse(event_key='', q='', limit=1000):
     certificates = []
     for r in rows:
         title = record_event_title(r)
-        if not title and r.get('source_type') == 'campaign':
+        ev = event_for(title) if title else None
+        if ev is None and not title and r.get('source_type') == 'campaign':
             # A worker row from before the unification: the template it was
             # printed from is named after the event.
-            title = str(r.get('template_name') or '')
-        ev = event_for(title) if title else None
+            found = find_event_by_template_name(r.get('template_name'))
+            if found is not None:
+                title = found.title
+                ev = event_for(title)
         if ev is None and r.get('source_type') == 'campaign':
             continue   # an HR/campaign certificate, not a webinar one
         try:

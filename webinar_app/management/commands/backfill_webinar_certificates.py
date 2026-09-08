@@ -46,9 +46,10 @@ class Command(BaseCommand):
             except Exception:  # noqa: BLE001
                 data = {}
             title = wc.record_event_title(r)
-            if not title and r['source_type'] == 'campaign':
-                title = str(r.get('template_name') or '')
             ev = wc.find_event('', title) if title else None
+            if ev is None and not title and r['source_type'] == 'campaign':
+                ev = wc.find_event_by_template_name(r.get('template_name'))
+                title = ev.title if ev is not None else str(r.get('template_name') or '')
             if ev is None:
                 if r['source_type'] == 'campaign':
                     continue   # an HR / other campaign certificate
