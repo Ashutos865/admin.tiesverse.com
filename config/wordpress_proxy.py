@@ -75,6 +75,19 @@ def _enforce_draft_only(request, wp_rel):
     return True, None, body
 
 
+
+def _safe_filename(name):
+    """'Pakistan's Impending Political Doom (1).png' -> 'Pakistans-Impending-Political-Doom-1.png'."""
+    name = str(name or 'upload')
+    stem, dot, ext = name.rpartition('.')
+    if not dot:
+        stem, ext = name, ''
+    stem = re.sub(r"['\"`]+", '', stem)
+    stem = re.sub(r'[^A-Za-z0-9]+', '-', stem).strip('-') or 'upload'
+    ext = re.sub(r'[^A-Za-z0-9]+', '', ext)
+    return f'{stem[:120]}.{ext}' if ext else stem[:120]
+
+
 @csrf_exempt
 def wordpress_proxy(request, remote_path=''):
     # ── Auth ────────────────────────────────────────────────────────────────
@@ -121,7 +134,12 @@ def wordpress_proxy(request, remote_path=''):
         if request.FILES:
             # Media upload — re-send as multipart to WordPress.
             f = next(iter(request.FILES.values()))
-            kwargs['files'] = {'file': (f.name, f.read(), f.content_type or 'application/octet-stream')}
+            # The host's firewall in front of WordPress refuses uploads whose
+            # filename carries quotes or brackets ("Pakistan's Impending
+            # Political Doom (1).png" -> 403 "Access to this resource on the
+            # server is denied!"). Send a plain ASCII name; WordPress keeps
+            # the title readable from it.
+            kwargs['files'] = {'file': (_safe_filename(f.name), f.read(), f.content_type or 'application/octet-stream')}
             extra = {k: v for k, v in request.POST.items()}
             if extra:
                 kwargs['data'] = extra
