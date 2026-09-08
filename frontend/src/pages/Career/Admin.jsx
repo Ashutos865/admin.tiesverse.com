@@ -15,6 +15,14 @@ import GenerateCertModal from './GenerateCertModal';
 import InterviewerPicker from './InterviewerPicker';
 import jsPDF from 'jspdf';
 
+// A link typed without a scheme ("www.linkedin.com/in/x") is a RELATIVE href
+// and opened under the admin's own domain. Give it one; drop non-links ("NA").
+const toHref = (raw) => {
+  const v = String(raw || '').trim();
+  if (!v || !/[a-z0-9]\.[a-z]{2,}/i.test(v) || /\s/.test(v)) return '';
+  return /^https?:\/\//i.test(v) ? v : `https://${v.replace(/^\/+/, '')}`;
+};
+
 const viewToggleStyle = (active) => ({
     display: 'inline-flex', alignItems: 'center', gap: 5, padding: '6px 12px', border: 'none',
     borderRadius: 6, background: active ? 'var(--primary)' : 'transparent',
@@ -1504,7 +1512,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                         </dl>
                         <div className="application-links">
                             {item.resume_link && <button type="button" onClick={() => downloadFile(item.resume_link, `resume_${item.first_name || 'applicant'}.pdf`)}>Resume <Download size={13} /></button>}
-                            {item.linkedin && <a href={item.linkedin} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
+                            {toHref(item.linkedin) && <a href={toHref(item.linkedin)} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
                             {portfolioUrl && <a href={portfolioUrl} target="_blank" rel="noreferrer">Portfolio <ExternalLink size={12} /></a>}
                         </div>
                         <button type="button" className="application-details-button" onClick={() => openApplicationDetails(item)}>
@@ -2044,9 +2052,9 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                     <span>Links</span>
                                     <strong className="application-detail-links">
                                         {detailCandidate.resume_link && <button type="button" onClick={() => downloadFile(detailCandidate.resume_link, `resume_${detailCandidate.first_name || 'applicant'}.pdf`)}>Resume</button>}
-                                        {detailCandidate.linkedin && <a href={detailCandidate.linkedin} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
+                                        {toHref(detailCandidate.linkedin) && <a href={toHref(detailCandidate.linkedin)} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
                                         {detailPortfolio && <a href={detailPortfolio} target="_blank" rel="noreferrer">Portfolio <ExternalLink size={12} /></a>}
-                                        {!detailCandidate.resume_link && !detailCandidate.linkedin && !detailPortfolio && '—'}
+                                        {!detailCandidate.resume_link && !toHref(detailCandidate.linkedin) && !detailPortfolio && '—'}
                                     </strong>
                                 </div>
                             </div>
