@@ -55,9 +55,28 @@ export const newCertificateElement = (pageNumber, zIndex, name = `field_${zIndex
   clip_overflow: true,
 });
 
+// The generator stores only its own columns, so a paragraph's wrap/max_lines
+// are also kept in image_alt (unused for text) as "para:wrap;max=N" — mirrored
+// in config/certificate_text.py. Read either form; write both on save.
+const PARA_MARK_RE = /^\s*para:wrap(?:;max=(\d+))?\s*$/;
+
+export const paragraphOptions = (element) => {
+  if (element.wrap != null) return { wrap: !!element.wrap, max_lines: Number(element.max_lines) || 0 };
+  const match = PARA_MARK_RE.exec(String(element.image_alt || ''));
+  if (match) return { wrap: true, max_lines: Number(match[1]) || 0 };
+  return { wrap: false, max_lines: 0 };
+};
+
+export const stampParagraph = (element) => {
+  const { wrap, max_lines } = paragraphOptions(element);
+  const marked = PARA_MARK_RE.test(String(element.image_alt || ''));
+  return { ...element, wrap, max_lines, image_alt: wrap ? `para:wrap;max=${max_lines}` : (marked ? null : element.image_alt ?? null) };
+};
+
 export const normalizeCertificateElement = (element) => ({
   ...newCertificateElement(element.page_number || 1, element.z_index || 0),
   ...element,
+  ...paragraphOptions(element),
   id: String(element.id || crypto.randomUUID()),
 });
 
@@ -91,6 +110,10 @@ export const mergeCertificateVariables = (variables, elements) => {
 //   word(s)                plural when the nearest list variable before it has several
 //   **bold**               a bold run (markers are left for the renderer/editor)
 const TOKEN_RE = /\{\{\s*([a-z][a-z0-9_]*)\s*\}\}/gi;
+// "Dr. Uttam Sinha" never breaks after the honorific: the space after a
+// title becomes a no-break space in every variable value (mirrors Python).
+const HONORIFIC_RE = /\b(Dr|Prof|Mr|Mrs|Ms|Mx|Shri|Smt|Adv|Er|Hon|Lt|Col|Gen|Maj|Capt|Cdr|Amb|Justice|Sr|Jr)\.[ \t]+/g;
+export const glueHonorifics = (value) => String(value ?? '').replace(HONORIFIC_RE, '$1.\u00a0');
 export const splitCertificateList = (value) => String(value ?? '').split(/\s*[;|]\s*/).map((s) => s.trim()).filter(Boolean);
 export const joinCertificateList = (items) => {
   const list = items.filter(Boolean);
@@ -107,7 +130,7 @@ export const expandCertificateText = (content, valueOf) => {
       const n = names.length ? countOf(names[names.length - 1]) : 1;
       return word + (n > 1 ? 's' : '');
     });
-    return plural.replace(TOKEN_RE, (_, name) => joinCertificateList(splitCertificateList(valueOf(name))));
+    return plural.replace(TOKEN_RE, (_, name) => glueHonorifics(joinCertificateList(splitCertificateList(valueOf(name)))));
   };
   const withOptionals = String(content || '').replace(/\[\[([\s\S]*?)\]\]/g, (_, inner) => {
     const needed = [...inner.matchAll(TOKEN_RE)].map((x) => x[1]);

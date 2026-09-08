@@ -35,6 +35,16 @@ def split_list(value):
     return parts
 
 
+# "Dr. Uttam Sinha" must never break between the honorific and the name:
+# the space after a title becomes a no-break space in every variable value.
+HONORIFIC_RE = re.compile(r'\b(Dr|Prof|Mr|Mrs|Ms|Mx|Shri|Smt|Adv|Er|Hon|Lt|Col|Gen|Maj|Capt|Cdr|Amb|Justice|Sr|Jr)\.[ \t]+')
+NBSP = '\u00a0'
+
+
+def glue_honorifics(value):
+    return HONORIFIC_RE.sub(lambda m: m.group(1) + '.' + NBSP, str(value or ''))
+
+
 def join_list(items):
     items = [i for i in items if i]
     if not items:
@@ -61,7 +71,7 @@ def expand(content, values):
             n = count_of(names[-1]) if names else 1
             return m.group(1) + ('s' if n > 1 else '')
         out = PLURAL_RE.sub(plural, segment)
-        return TOKEN_RE.sub(lambda m: join_list(split_list(vals.get(m.group(1).lower(), ''))), out)
+        return TOKEN_RE.sub(lambda m: glue_honorifics(join_list(split_list(vals.get(m.group(1).lower(), '')))), out)
 
     def optional(m):
         inner = m.group(1)
@@ -102,14 +112,14 @@ def wrap_lines(text, width, measure, char_space=0.0):
     def w(fragment, bold):
         if not fragment:
             return 0.0
-        return measure(fragment, bold) + char_space * max(0, len(fragment) - 1)
+        return measure(fragment.replace(NBSP, ' '), bold) + char_space * max(0, len(fragment) - 1)
 
     lines = []
     for para in str(text or '').split('\n'):
         # tokens: words and the spaces between them, each carrying its boldness
         tokens = []
         for frag, bold in runs(para):
-            for piece in re.findall(r'\S+|\s+', frag):
+            for piece in re.findall(r'[^ \t]+|[ \t]+', frag):  # a no-break space stays inside its word
                 tokens.append((piece, bold))
         current, current_w = [], 0.0
         for piece, bold in tokens:
@@ -159,3 +169,36 @@ def line_width(line, measure, char_space=0.0):
         total += measure(piece, bold) if piece else 0.0
         n += len(piece)
     return total + char_space * max(0, n - 1)
+
+
+# The generator stores only its own columns, so an element's paragraph options
+# (wrap / max_lines) would be lost on save. They are therefore also written
+# into image_alt — unused for text — as "para:wrap;max=N", and read back from
+# either form. Both the studio and the renderer go through these two helpers.
+PARA_MARK_RE = re.compile(r'^\s*para:wrap(?:;max=(\d+))?\s*$')
+
+
+def paragraph_marker(wrap, max_lines=0):
+    return f'para:wrap;max={int(max_lines or 0)}' if wrap else None
+
+
+def paragraph_options(el):
+    """(wrap, max_lines) of an element, from its explicit keys or its marker."""
+    if el.get('wrap') is not None:
+        return bool(el.get('wrap')), int(el.get('max_lines') or 0)
+    m = PARA_MARK_RE.match(str(el.get('image_alt') or ''))
+    if m:
+        return True, int(m.group(1) or 0)
+    return False, 0
+
+
+def stamp_paragraph(el):
+    """Write the explicit keys and the marker so both survive a round trip."""
+    wrap, max_lines = paragraph_options(el)
+    el['wrap'] = wrap
+    el['max_lines'] = max_lines
+    if wrap:
+        el['image_alt'] = paragraph_marker(True, max_lines)
+    elif PARA_MARK_RE.match(str(el.get('image_alt') or '')):
+        el['image_alt'] = None
+    return el

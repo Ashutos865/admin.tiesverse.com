@@ -82,14 +82,14 @@ export const wrapLines = (text, width, element, measurer) => {
   const lines = [];
   String(text ?? '').split('\n').forEach((para) => {
     const tokens = [];
-    runsOf(para).forEach((run) => (run.text.match(/\S+|\s+/g) || []).forEach((piece) => tokens.push({ text: piece, bold: run.bold })));
+    runsOf(para).forEach((run) => (run.text.match(/[^ \t]+|[ \t]+/g) || []).forEach((piece) => tokens.push({ text: piece, bold: run.bold })));
     let current = [];
     let currentW = 0;
     tokens.forEach((tok) => {
       const pw = w(tok.text, tok.bold);
-      if (/^\s+$/.test(tok.text)) { if (current.length) { current.push(tok); currentW += pw; } return; }
+      if (/^[ \t]+$/.test(tok.text)) { if (current.length) { current.push(tok); currentW += pw; } return; }
       if (current.length && currentW + pw > width + 0.01) {
-        while (current.length && /^\s+$/.test(current[current.length - 1].text)) current.pop();
+        while (current.length && /^[ \t]+$/.test(current[current.length - 1].text)) current.pop();
         lines.push(current); current = []; currentW = 0;
       }
       if (pw > width + 0.01 && !current.length) {
@@ -103,7 +103,7 @@ export const wrapLines = (text, width, element, measurer) => {
       }
       current.push(tok); currentW += pw;
     });
-    while (current.length && /^\s+$/.test(current[current.length - 1].text)) current.pop();
+    while (current.length && /^[ \t]+$/.test(current[current.length - 1].text)) current.pop();
     lines.push(current);
   });
   return lines.map((line) => line.reduce((acc, run) => {

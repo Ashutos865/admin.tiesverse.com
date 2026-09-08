@@ -49,6 +49,7 @@ import {
   newCertificateElement,
   newCertificateVariable,
   normalizeCertificateElement,
+  stampParagraph,
   normalizeVariableName,
 } from './certificateUtils';
 import {
@@ -540,7 +541,7 @@ const CertificateEditor = () => {
     try {
       const saved = await saveCertificateLayout(template.id, {
         name: template.name,
-        text_elements: elements.map((element) => layoutTextObject(element)),
+        text_elements: elements.map((element) => stampParagraph(layoutTextObject(element))),
         variables: effectiveVariables,
       });
       const normalized = (saved.text_elements || []).map(normalizeCertificateElement).map((element) => adoptTextObject(element));

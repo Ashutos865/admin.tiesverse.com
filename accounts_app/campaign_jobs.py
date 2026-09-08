@@ -245,7 +245,7 @@ def fitted_font_size(text_lines, font, size, inner_w, char_space=0.0, floor=7.0)
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
     def widest(fs):
-        return max((stringWidth(line, font, fs) + char_space * max(0, len(line) - 1))
+        return max((stringWidth(line.replace('\u00a0', ' '), font, fs) + char_space * max(0, len(line) - 1))
                    for line in text_lines)
 
     fs = float(size)
@@ -371,11 +371,10 @@ def overlay_values(pdf_bytes, text_elements, values, design_w, design_h, draw_st
                     char_space = float(e.get('letter_spacing') or 0) * sx
                     inner_w = max(0.0, ew - pl - pr)
                     size = max(6.0, float(e.get('font_size', 24)) * sy)
-                    wrap = bool(e.get('wrap'))
-                    max_lines = int(e.get('max_lines') or 0)
+                    wrap, max_lines = ct.paragraph_options(e)
 
                     def measure_at(fs):
-                        return lambda frag, bold: stringWidth(frag, font_bold if bold else font_regular, fs)
+                        return lambda frag, bold: stringWidth(frag.replace('\u00a0', ' '), font_bold if bold else font_regular, fs)
 
                     def lines_at(fs):
                         if wrap and inner_w:
@@ -427,6 +426,7 @@ def overlay_values(pdf_bytes, text_elements, values, design_w, design_h, draw_st
                             if not piece:
                                 continue
                             c.setFont(font_bold if bold else font_regular, fs)
+                            piece = piece.replace('\u00a0', ' ')  # drawn as a plain space; the wrap already kept it together
                             c.drawString(x, ph - baseline_from_top, piece, charSpace=char_space)
                             x += stringWidth(piece, font_bold if bold else font_regular, fs) + char_space * len(piece)
                     c.restoreState()

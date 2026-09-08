@@ -19,6 +19,8 @@ from datetime import date
 
 import fitz  # PyMuPDF
 
+from config import certificate_text as ct
+
 # ── What counts as a placeholder ────────────────────────────────────────────
 # Each entry: (variable, regex on the normalised line text). Normalised means
 # lower-case, punctuation collapsed to spaces, single spaces, trimmed.
@@ -568,6 +570,7 @@ def analyse(pdf_bytes, known_families=(), selection=None, substitutions=None):
             # inside it takes more lines. Centred blocks keep their room.
             el['wrap'] = True
             el['max_lines'] = 0
+            el['image_alt'] = ct.paragraph_marker(True, 0)
             el['is_bold'] = group_bold
             el['font_weight'] = '700' if group_bold else '400'
             if align != 'center':
