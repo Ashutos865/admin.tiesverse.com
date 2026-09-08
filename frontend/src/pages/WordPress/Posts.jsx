@@ -405,6 +405,21 @@ function MediaPicker({ onClose, onPick }) {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadErr, setUploadErr] = useState('');
+  const [removingId, setRemovingId] = useState(null);
+  // Delete an image from the WordPress media library (content writers get the
+  // server's refusal as a message; leads and admins may delete).
+  const remove = async (m) => {
+    if (!window.confirm('Delete this image from the media library? Posts already using it will lose it.')) return;
+    setUploadErr('');
+    setRemovingId(m.id);
+    try {
+      await wpDelete(`/media/${m.id}?force=true`);
+      setMedia(list => list.filter(x => x.id !== m.id));
+    } catch (e) {
+      setUploadErr(e?.message || 'Could not delete this image.');
+    }
+    setRemovingId(null);
+  };
   useEffect(() => { wpGet(`/media${qs({ per_page: 40, media_type: 'image', _fields: 'id,source_url,alt_text,title' })}`).then(r => setMedia(r.data || [])).finally(() => setLoading(false)); }, []);
 
   // Upload a file from the user's computer, then select it as the featured image.
@@ -448,7 +463,17 @@ function MediaPicker({ onClose, onPick }) {
               <div style={{ color: 'var(--text-muted)', padding: 24, textAlign: 'center', fontSize: 13.5 }}>No images yet — use “Upload from computer” above to add one.</div>
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 }}>
-                {media.map(m => <button key={m.id} onClick={() => onPick(m)} style={{ padding: 0, border: '1px solid var(--outline-variant)', borderRadius: 8, overflow: 'hidden', cursor: 'pointer', aspectRatio: '1', background: 'var(--surface-container-low)' }}><img src={m.source_url} alt={m.alt_text} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /></button>)}
+                {media.map(m => (
+                  <div key={m.id} style={{ position: 'relative', opacity: removingId === m.id ? 0.5 : 1 }}>
+                    <button onClick={() => onPick(m)} title={m.title?.rendered || ''} style={{ padding: 0, width: '100%', border: '1px solid var(--outline-variant)', borderRadius: 8, overflow: 'hidden', cursor: 'pointer', aspectRatio: '1', background: 'var(--surface-container-low)' }}><img src={m.source_url} alt={m.alt_text} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} /></button>
+                    {/* Delete from the media library — the picker had no way to clear a
+                        wrong or duplicate upload, so mistakes piled up in the grid. */}
+                    <button type="button" title="Delete this image from the library" disabled={removingId === m.id} onClick={(e) => { e.stopPropagation(); remove(m); }}
+                      style={{ position: 'absolute', top: 6, right: 6, width: 26, height: 26, borderRadius: 7, border: 'none', background: 'rgba(0,0,0,.55)', color: '#fff', display: 'grid', placeItems: 'center', cursor: 'pointer' }}>
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
               </div>
             )
           )}
