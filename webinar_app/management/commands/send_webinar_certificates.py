@@ -52,7 +52,7 @@ def _system_user():
             or U.objects.filter(is_superuser=True, is_active=True).order_by('id').first())
 
 
-def run_broadcast(ev, audience, dry_run=False):
+def run_broadcast(ev, audience, dry_run=False, test_email='', test_name=''):
     """Call the Emails tab's own broadcast view for this webinar. Returns the
     response data. Queued on purpose: the worker checkpoints per recipient and
     skips anyone who already received this certificate mail for this event."""
@@ -70,6 +70,9 @@ def run_broadcast(ev, audience, dry_run=False):
         'attachments': list(getattr(ev, 'auto_certificates_attachments', None) or []),   # optional extra PDF(s)
         'queue': True,
     }
+    if test_email:
+        # One mail to one address, inline, TEST number, nothing recorded.
+        payload.update({'test_email': test_email, 'test_name': test_name or 'Test Name', 'queue': False})
     if dry_run:
         return {'dry_run': True, 'payload': payload}
     user = _system_user()

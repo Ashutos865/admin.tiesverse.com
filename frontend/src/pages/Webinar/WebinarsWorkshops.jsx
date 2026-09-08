@@ -1710,6 +1710,18 @@ function EmailsTab({ item, showToast }) {
     await patchAuto({ attachments: next });
   };
   const removeAutoPdf = (idx) => patchAuto({ attachments: (auto?.attachments || []).filter((_, i) => i !== idx) });
+  // A test of the automatic certificate mail: any name, any address.
+  const [autoTestName, setAutoTestName] = useState('');
+  const [autoTestEmail, setAutoTestEmail] = useState('');
+  const sendAutoTest = async () => {
+    if (!autoTestEmail.trim()) return showToast?.('Enter a test email address.', 'error');
+    setAutoBusy(true);
+    const d = await saveAutoCertificates({ event_key: item.title || eKey, event_pk: item.id, test_email: autoTestEmail.trim(), test_name: autoTestName.trim() || 'Test Name' });
+    setAutoBusy(false);
+    if (d?.error) return showToast?.(d.error, 'error');
+    setAuto(d);
+    showToast?.(d.test_sent ? `Test sent to ${d.test_to} with the name “${autoTestName.trim() || 'Test Name'}”.` : 'Test not sent — check SES.', d.test_sent ? 'success' : 'error');
+  };
 
   // Extra file attachments (PDFs / docs) — the same set is sent to every recipient.
   const [attachFiles, setAttachFiles] = useState([]);     // [{ url, filename, bytes }]
@@ -2106,6 +2118,15 @@ function EmailsTab({ item, showToast }) {
                     <span className="ww-tab-hint" style={{ margin: 0 }}>Uploaded files stay on record for this webinar. Keep the total under about 10 MB.</span>
                   </div>
                 )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <label style={S.label}>Test name
+                  <input style={{ ...S.input, width: 170 }} value={autoTestName} onChange={(e) => setAutoTestName(e.target.value)} placeholder="Name on the certificate" />
+                </label>
+                <label style={S.label}>Test email
+                  <input style={{ ...S.input, width: 220 }} value={autoTestEmail} onChange={(e) => setAutoTestEmail(e.target.value)} placeholder="you@tiesverse.com" />
+                </label>
+                <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy || !auto.template_id} onClick={sendAutoTest}>Send a test</button>
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
                 <button type="button" className="ww-btn ww-btn-primary" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy || !auto.template_id}

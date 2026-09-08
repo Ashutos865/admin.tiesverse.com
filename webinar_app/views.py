@@ -2843,6 +2843,7 @@ def webinar_broadcast(request):
     subject_override = str(data.get('subject') or '').strip()
     extra = data.get('extra_context') or {}
     test_email  = str(data.get('test_email') or '').strip().lower()
+    test_name   = str(data.get('test_name') or '').strip() or 'Preview Name'
 
     # An invitation goes to people who have not registered and, on a paid
     # webinar, have not paid — so it must never carry the joining link. Only
@@ -3053,7 +3054,7 @@ def webinar_broadcast(request):
 
     # ---- test send: one email, not logged as a campaign ----
     if test_email:
-        cert_att, _cid, cert_err = _cert_attachment('Preview Name', dict(_event_ctx), test_email, is_test=True)
+        cert_att, _cid, cert_err = _cert_attachment(test_name, {**_event_ctx, 'name': test_name}, test_email, is_test=True)
         if cert_err:
             # Better to fail the preview than to show a working email that will
             # arrive empty for every real recipient.
@@ -3064,7 +3065,7 @@ def webinar_broadcast(request):
             # could not be fulfilled and lets the message through.
             return Response({'error': cert_err}, status=422)
         att = (cert_att or []) + doc_attachments
-        ok, subject = _send_one(test_email, 'Preview', attachments=(att or None))
+        ok, subject = _send_one(test_email, test_name, attachments=(att or None))
         return Response({'test': True, 'sent': bool(ok), 'stubbed': not ok, 'to': test_email, 'subject': subject})
 
     if not event_key:
@@ -4321,6 +4322,17 @@ def webinar_auto_certificates(request):
         ev.save(update_fields=['auto_certificates', 'auto_certificates_audience', 'auto_certificates_delay_hours',
                                'auto_certificates_sent_at', 'auto_certificates_note',
                                'auto_certificates_attachments', 'reminders_paused'])
+        if data.get('test_email'):
+            # A test of the automatic mail: that person's name on the certificate,
+            # the extra PDF(s), a TEST number, nothing recorded.
+            from webinar_app.management.commands.send_webinar_certificates import run_broadcast
+            if not ev.certificate_template_id:
+                return Response({'error': 'Assign a certificate template first (Details tab).'}, status=400)
+            result = run_broadcast(ev, 'attended', test_email=str(data.get('test_email')).strip().lower(),
+                                   test_name=str(data.get('test_name') or '').strip() or 'Test Name')
+            if result.get('error'):
+                return Response({'error': result['error']}, status=422)
+            request._test_result = {'test_sent': bool(result.get('sent')), 'test_to': result.get('to', '')}
         if data.get('send_now'):
             # The admin's own decision to send the certificates right away,
             # due or not — the same queued send the job would run.
@@ -4379,6 +4391,7 @@ def webinar_auto_certificates(request):
         'attachments': list(ev.auto_certificates_attachments or []),
         'reminders_paused': bool(ev.reminders_paused),
         'reminders': reminders,
+        **(getattr(request, '_test_result', None) or {}),
     })
 
 
