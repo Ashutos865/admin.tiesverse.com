@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     webinar_certificates,
     webinar_auto_certificates,
+    join_info, join_check, join_click,
     webinar_registration_qr,
     WebinarEventViewSet, CalendarEventViewSet,
     register_for_event, list_registrations,
@@ -85,6 +86,10 @@ urlpatterns = [
     path('send-history/', webinar_send_history, name='webinar-send-history'),
     path('certificates/', webinar_certificates, name='webinar-certificates'),
     path('auto-certificates/', webinar_auto_certificates, name='webinar-auto-certificates'),
+    # The public Join Page: info, seat check, Join Now (records attendance).
+    path('join/<slug:slug>/', join_info, name='webinar-join-info'),
+    path('join/<slug:slug>/check/', join_check, name='webinar-join-check'),
+    path('join/<slug:slug>/join/', join_click, name='webinar-join-click'),
 
     # Meeting (one Google Meet per event)
     path('generate-meeting/', generate_webinar_meeting, name='webinar-generate-meeting'),

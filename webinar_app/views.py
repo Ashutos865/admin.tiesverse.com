@@ -2854,7 +2854,9 @@ def webinar_broadcast(request):
         if _ev is not None:
             if (link_allowed and not str(extra.get('join_link') or '').strip()
                     and _ev.meeting_link):
-                extra['join_link'] = _ev.meeting_link
+                # The Join Page, never the Meet address itself.
+                from webinar_app.join import join_page_url
+                extra['join_link'] = join_page_url(_ev)
             if not str(extra.get('date') or '').strip() and _ev.date:
                 extra['date'] = _ev.date
             if not str(extra.get('time') or '').strip() and _ev.time_tz:
@@ -4325,3 +4327,83 @@ def webinar_auto_certificates(request):
         'template_name': ev.certificate_template_name or '',
         'attended': attended, 'confirmed': confirmed,
     })
+
+
+# ── the Join Page (public): tiesverse.com/join/<slug> ─────────────────────────
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@throttle_classes([__import__('webinar_app.join', fromlist=['JoinThrottle']).JoinThrottle])
+def join_info(request, slug):
+    """What the page shows: title, when, description, whether the button can
+    appear yet. No Meet link here — ever."""
+    from webinar_app import join as J
+    ev = J.find_by_slug(slug)
+    if ev is None:
+        return Response({'error': 'No such webinar.'}, status=404)
+    return Response(J.event_info(ev))
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([__import__('webinar_app.join', fromlist=['JoinThrottle']).JoinThrottle])
+def join_check(request, slug):
+    """{email} → the person's confirmed seat on THIS webinar (name, attended,
+    certificate) or one plain refusal. Registrations of other webinars do not
+    count, nor pending / failed / refunded rows."""
+    from webinar_app import join as J
+    ev = J.find_by_slug(slug)
+    if ev is None:
+        return Response({'error': 'No such webinar.'}, status=404)
+    email = str((request.data or {}).get('email') or '').strip().lower()
+    if not email or '@' not in email:
+        return Response({'ok': False, 'error': 'Enter the email you registered with.'}, status=400)
+    try:
+        seat = J.seat_for(ev, email)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('join_check failed for %s: %s', slug, exc)
+        return Response({'ok': False, 'error': 'Could not check right now. Please try again in a moment.'}, status=503)
+    if seat is None:
+        return Response({'ok': False, 'error': 'We could not find a confirmed seat for this email for this webinar.',
+                         'register_url': ev.register_url or ''})
+    return Response({'ok': True, **seat, **{'event': J.event_info(ev)}})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([__import__('webinar_app.join', fromlist=['JoinThrottle']).JoinThrottle])
+def join_click(request, slug):
+    """Join Now: a confirmed seat, inside the window (5 minutes before the
+    start until an hour after the scheduled end), a meeting that exists →
+    mark attended and hand back the meeting address to open."""
+    from django.utils import timezone as _tz
+    from webinar_app import join as J
+    ev = J.find_by_slug(slug)
+    if ev is None:
+        return Response({'error': 'No such webinar.'}, status=404)
+    email = str((request.data or {}).get('email') or '').strip().lower()
+    try:
+        seat = J.seat_for(ev, email) if email else None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('join_click check failed for %s: %s', slug, exc)
+        return Response({'ok': False, 'error': 'Could not check right now. Please try again.'}, status=503)
+    if seat is None:
+        return Response({'ok': False, 'error': 'We could not find a confirmed seat for this email for this webinar.'}, status=403)
+    start, end, open_from, open_until = J.window_of(ev)
+    now = _tz.now()
+    if start is None:
+        return Response({'ok': False, 'error': 'This webinar has no start time yet.'}, status=409)
+    if now < open_from:
+        return Response({'ok': False, 'error': 'The session opens five minutes before the start.', 'open_from': open_from.isoformat()}, status=409)
+    if now > open_until:
+        return Response({'ok': False, 'error': 'This session has ended.'}, status=409)
+    link = (ev.meeting_link or '').strip()
+    if not link:
+        return Response({'ok': False, 'error': 'The meeting is not ready yet. Please try again in a minute.'}, status=409)
+    try:
+        joined_at = J.mark_joined(ev, email)
+    except Exception as exc:  # noqa: BLE001
+        logger.error('join_click could not record attendance for %s / %s: %s', slug, email, exc)
+        joined_at = ''
+    return Response({'ok': True, 'meeting_link': link, 'attended_at': seat.get('attended_at') or joined_at,
+                     'name': seat.get('name') or ''})

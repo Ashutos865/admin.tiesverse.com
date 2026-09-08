@@ -127,7 +127,7 @@ VARIABLES = [
     {'name': 'time', 'label': 'Time', 'default': ''},
     {'name': 'where', 'label': 'Where', 'default': 'Online, on Google Meet'},
     {'name': 'speakers', 'label': 'Speakers (HTML lines)', 'default': 'To be announced'},
-    {'name': 'join_link', 'label': 'Google Meet link', 'default': ''},
+    {'name': 'join_link', 'label': 'Join page link', 'default': ''},
 ]
 
 
@@ -242,13 +242,21 @@ def confirmed_attendees(ev):
 
 
 # ── sending ───────────────────────────────────────────────────────────────────
+def _join_page_url(ev):
+    from webinar_app.join import join_page_url
+    return join_page_url(ev)
+
+
 def render(ev, name, headline, intro):
     from config.email_templates import render_tokens, variable_defaults
     tpl = ensure_template()
     date_long, time_label, date_short = event_labels(ev)
     ctx = {**variable_defaults(tpl.variables), 'name': name or 'there', 'headline': headline, 'intro': intro,
            'topic': ev.title, 'date': date_long, 'date_short': date_short, 'time': time_label,
-           'where': 'Online, on Google Meet', 'speakers': speakers_html(ev), 'join_link': ev.meeting_link or ''}
+           'where': 'Online, on Google Meet', 'speakers': speakers_html(ev),
+           # The page, not the Meet: the person enters their email there and
+           # presses Join Now, which is what records their attendance.
+           'join_link': _join_page_url(ev)}
     return tpl, render_tokens(tpl.subject, ctx), render_tokens(tpl.body_html, ctx)
 
 

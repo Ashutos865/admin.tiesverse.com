@@ -82,6 +82,10 @@ def send_registration_confirmation(to_email, name, event_title, event_type, even
             from .joining_email import send as _send_joining
             from .views import _find_event_registration
             ev = _find_event_registration(event_key=event_title)
+            if ev is not None:
+                # Even the plain ticket below must not print the Meet address.
+                from .join import join_page_url
+                meeting_link = join_page_url(ev)
             if ev is not None and (ev.meeting_link or '').strip():
                 ok, _subject, err = _send_joining(
                     ev, to_email, name, 'Your seat is confirmed', None or

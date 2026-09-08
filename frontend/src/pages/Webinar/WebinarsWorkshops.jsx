@@ -816,6 +816,7 @@ function RegistrationsTab({ item }) {
                         <span className="ww-reg-name">{r.name || '—'}</span>
                         <span className="ww-reg-sub">{r.email}</span>
                         {r.phone && <span className="ww-reg-sub">{r.phone}</span>}
+                        {r.attended_at && <span className="ww-reg-sub" title="Pressed Join Now on the join page">joined {new Date(r.attended_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
                         {/* On the row itself, not only in the expanded panel:
                             the whole point of a tagged link is being able to
                             see at a glance which one brought someone. */}
@@ -2393,7 +2394,7 @@ function EmailsTab({ item, showToast }) {
           <div style={{ display: 'grid', gap: 10 }}>
             <label style={{ display: 'flex', gap: 9, alignItems: 'center', fontSize: 13.5, fontWeight: 700, color: 'var(--ink)', cursor: 'pointer' }}>
               <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!!auto.enabled} disabled={autoBusy} onChange={(e) => patchAuto({ enabled: e.target.checked })} />
-              Send certificates by themselves after this {eType} ends
+              Send certificates by themselves after this {eType} starts
             </label>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', paddingLeft: 28 }}>
               <label style={S.label}>Send to
@@ -2402,7 +2403,7 @@ function EmailsTab({ item, showToast }) {
                   <option value="confirmed">Everyone confirmed ({auto.confirmed})</option>
                 </select>
               </label>
-              <label style={S.label}>Hours after it ends
+              <label style={S.label}>Hours after it starts
                 <input type="number" min="0" max="168" style={{ ...S.input, width: 90 }} value={auto.delay_hours} disabled={autoBusy} onChange={(e) => setAuto({ ...auto, delay_hours: e.target.value })} onBlur={(e) => patchAuto({ delay_hours: Number(e.target.value) || 0 })} />
               </label>
             </div>
@@ -2410,7 +2411,7 @@ function EmailsTab({ item, showToast }) {
               {auto.template_name
                 ? <>Uses the “{auto.template_name}” certificate: name, title, date, speakers, number and QR are filled automatically, and every certificate is logged in the Certificates page. </>
                 : <span style={{ color: '#b45309' }}>Assign a certificate template to this {eType} first (Details tab). </span>}
-              {!auto.meeting_start && <span style={{ color: '#b45309' }}>No meeting time is set, so the {eType} has no end time — generate the meeting first. </span>}
+              {!auto.due_at && <span style={{ color: '#b45309' }}>No start time is known — generate the meeting, or set the date and time on the Details tab. </span>}
               {auto.sent_at
                 ? <><strong style={{ color: '#15803d' }}>{auto.note || `Sent ${fmt(auto.sent_at)}`}</strong>{' '}<button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '2px 8px', fontSize: 12 }} disabled={autoBusy} onClick={() => patchAuto({ reset: true })}>Send again to anyone new</button></>
                 : auto.enabled && auto.due_at

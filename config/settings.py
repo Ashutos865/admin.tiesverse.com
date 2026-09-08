@@ -146,6 +146,7 @@ REST_FRAMEWORK = {
         'password_reset': '5/min',
         'public_form': '20/min',
         'verify': '30/min',
+        'join': '30/min',
     },
 }
 

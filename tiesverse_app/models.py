@@ -211,7 +211,7 @@ class EventRegistration(models.Model):
     # Automatic certificates: <delay> hours after the meeting ends, the
     # send_webinar_certificates job mails everyone in <audience> their
     # certificate (number, QR, verify record) — nobody opens the Emails tab.
-    auto_certificates = models.BooleanField(default=False)
+    auto_certificates = models.BooleanField(default=True)
     auto_certificates_audience = models.CharField(
         max_length=12, default='attended',
         choices=[('attended', 'Marked attended'), ('confirmed', 'Everyone confirmed')])

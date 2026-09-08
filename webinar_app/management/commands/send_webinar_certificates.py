@@ -1,8 +1,8 @@
 """Send a webinar's certificates by themselves once it is over.
 
 Runs every 15 minutes from run_scheduler. For every webinar with automatic
-certificates switched on, a certificate template assigned and a meeting time
-set, the job waits until <meeting end + delay hours>, then hands the send to
+certificates switched on, a certificate template assigned and a start time
+known, the job waits until <start + delay hours> (4 by default), then hands the send to
 the same broadcast the Emails tab uses (queued, durable, one certificate per
 person with its number, QR and verify record) — nobody has to open the tab.
 
@@ -28,40 +28,21 @@ ADMIN_NOTICE_TO = 'hello@tiesverse.com'
 
 
 def start_of(ev):
-    """When the webinar starts: the Meet's time, or — for one held in person or
-    elsewhere with no Meet generated — the date and time typed on the webinar
-    ('27 AUG 2026' + '3:00 PM IST'), read as India time. None if neither parses."""
-    if ev.meeting_start:
-        return ev.meeting_start
-    import re
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    from webinar_app.certificates import format_event_date
-    date_s = format_event_date(getattr(ev, 'date', ''))
-    m = re.match(r'^(\d{1,2}) ([A-Za-z]+) (\d{4})$', date_s or '')
-    if not m:
-        return None
-    t = re.search(r'(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])?', str(getattr(ev, 'time_tz', '') or ''))
-    hour, minute = 9, 0
-    if t:
-        hour, minute = int(t.group(1)), int(t.group(2) or 0)
-        if t.group(3):
-            pm = t.group(3).lower() == 'pm'
-            hour = hour % 12 + (12 if pm else 0)
-    try:
-        return datetime.strptime(f'{m.group(1)} {m.group(2)} {m.group(3)} {hour}:{minute}', '%d %B %Y %H:%M').replace(
-            tzinfo=ZoneInfo('Asia/Kolkata'))
-    except ValueError:
-        return None
+    """When the webinar starts, as an aware IST datetime — the listing's typed
+    date + time first, then meeting_start read as an IST clock (the generator
+    stored the admin's IST digits under UTC). Same rule the joining emails and
+    reminders use, so "4 hours after the start" means the same everywhere."""
+    from webinar_app.joining_email import event_start
+    return event_start(ev)
 
 
 def due_at(ev):
-    """When this webinar's certificates go out, or None without a start time."""
+    """When this webinar's certificates go out: <delay> hours after the START
+    (4 by default — long past the end of any session), or None without a start time."""
     start = start_of(ev)
     if start is None:
         return None
-    return start + timedelta(minutes=int(ev.meeting_duration_min or 60),
-                             hours=int(ev.auto_certificates_delay_hours or 0))
+    return start + timedelta(hours=int(ev.auto_certificates_delay_hours or 0))
 
 
 def _system_user():
