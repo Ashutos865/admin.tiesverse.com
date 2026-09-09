@@ -217,7 +217,18 @@ def _send_credentials_email(email, name, username, password, portal_role):
     login_url = f"{getattr(dj_settings, 'ADMIN_PORTAL_URL', 'https://admin.tiesverse.com').rstrip('/')}/login"
     first = (name or 'there').split()[0] if name else 'there'
 
-    html = _credentials_email_html(first, role_label, username, password, login_url)
+    # The house design (config/ties_mail_shell.py), so this matches every other
+    # HR email. Falls back to the older bespoke layout if anything goes wrong —
+    # a member must never be left without their login.
+    try:
+        from config.ties_mail_shell import html_for
+        from config.email_templates import render_tokens
+        html = render_tokens(html_for('onboarding_credentials'), {
+            'name': first, 'username': username, 'password': password,
+            'role_label': role_label, 'login_url': login_url,
+        })
+    except Exception:  # noqa: BLE001
+        html = _credentials_email_html(first, role_label, username, password, login_url)
     text = (
         f"Hi {first},\n\n"
         f"Your Tiesverse portal account is ready.\n\n"

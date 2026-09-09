@@ -133,12 +133,16 @@ TEMPLATES = {
         note='If any document is attached to this email, please read it as well.'),
 
     'onboarding_credentials': dict(
-        kicker='YOUR ACCOUNT', title='Your Tiesverse portal login',
-        paragraphs=['Your documents are verified and your portal account is ready.',
-                    'Please sign in and change this password straight away.'],
-        rows=[('Login ID', '{{username}}'), ('Password', '{{password}}')],
-        button='Open the portal', button_url='{{login_url}}',
-        note='Keep these details private. If you did not expect this email, tell HR at once.'),
+        kicker='YOUR ACCOUNT', title='Your account is ready',
+        paragraphs=[
+            'Your documents have been verified and your Tiesverse portal account is now open.',
+            'Sign in with the details below. The password is temporary — please change it as soon '
+            'as you are in, from your profile menu.',
+        ],
+        rows=[('Login ID', '{{username}}'), ('Temporary password', '{{password}}'),
+              ('Role', '{{role_label}}')],
+        button='Sign in to the portal', button_url='{{login_url}}',
+        note='Keep these details to yourself. If you were not expecting this email, tell HR straight away.'),
 
     'offer_letter': dict(
         kicker='OFFER', title='Your offer from Tiesverse',
