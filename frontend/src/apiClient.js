@@ -597,6 +597,8 @@ export const deleteHRDepartment = (id) => adminFetch(`/api/career/hr-departments
 // ONBOARDING
 export const initiateOnboarding = (data) => adminFetch('/api/career/onboarding/initiate', 'POST', data);
 export const getOnboardingList = () => adminFetch('/api/career/onboarding').catch(() => []);
+// Everyone who can be picked as an interviewer (org-wide, names + emails only).
+export const getInterviewers = () => adminFetch('/api/career/interviewers/').catch(() => ({ interviewers: [] }));
 export const getOnboardingDetail = (id) => adminFetch(`/api/career/onboarding/${id}`);
 export const verifyOnboarding = (id, data) => adminFetch(`/api/career/onboarding/${id}/verify`, 'PATCH', data);
 export const getOnboardingDocUrl = (id, docType) => `${API_URL}/api/career/onboarding/${id}/doc/${docType}/`;

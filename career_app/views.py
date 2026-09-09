@@ -4896,3 +4896,28 @@ class CareerAccessAdminView(APIView):
         except Exception:  # noqa: BLE001
             pass
         return Response({'member_id': member.id, 'capabilities': []})
+
+
+class InterviewersView(APIView):
+    """GET /api/career/interviewers/ — everyone who can be picked as an
+    interviewer: every verified member with an email, org-wide.
+
+    The Application Tracker used to build this list from the team-scoped
+    member directory, so a lead saw only their own team and could not pick a
+    colleague from another department. Names and addresses only — no scope
+    rule applies to a name in a dropdown. Anyone allowed into the Career
+    Portal (a Django permission or a Career capability) may read it.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        u = request.user
+        if not (career_access.allowed(u, 'view_enrollment') or u.has_perm('career_app.view_onboardingsubmission')):
+            return Response({'error': 'You do not have access to the Career Portal.'}, status=403)
+        rank = {'admin': 0, 'hr': 1, 'team_lead': 2, 'advisory': 3}
+        rows = []
+        for m in OnboardingSubmission.objects.filter(status=OnboardingSubmission.STATUS_VERIFIED).exclude(candidate_email=''):
+            rows.append({'id': m.id, 'name': m.candidate_name or m.candidate_email, 'email': m.candidate_email,
+                         'role': m.portal_role or '', 'departments': list(m.assigned_departments or [])})
+        rows.sort(key=lambda r: (rank.get(r['role'], 9), (r['name'] or '').lower()))
+        return Response({'interviewers': rows})

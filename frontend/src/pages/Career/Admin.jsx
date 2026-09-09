@@ -6,7 +6,7 @@ import {
     getCandidates, updateCandidateStatus, scheduleInterview, rescheduleInterview,
     addCandidateRemark, updateCandidateRemark, deleteCandidateRemark,
     sendInterviewLink, getFormGates, updateFormGates,
-    getOnboardingList, downloadFile, sendOffer, initiateOnboarding
+    getOnboardingList, getInterviewers, downloadFile, sendOffer, initiateOnboarding
 } from '../../apiClient';
 import { Plus, Edit2, Trash2, X, Sparkles, Briefcase, FileText, Mail, ToggleRight, CheckCircle, ExternalLink, Search, Download, Eye, UserCheck, Award, Send, CalendarDays, List as ListIcon, MessageSquare } from 'lucide-react';
 import ScheduleCalendar from '../../components/ScheduleCalendar.jsx';
@@ -360,15 +360,19 @@ const CareerAdmin = ({ tab = 'positions' }) => {
     const [appView, setAppView] = useState('list');   // 'list' | 'calendar' (applications tab)
 
     useEffect(() => {
-        getOnboardingList().then((list) => {
-            const arr = Array.isArray(list) ? list : [];
-            // Any verified member with an email can be an interviewer — not just
-            // leads/admin/advisory. Leads/HR/admin sort to the top for convenience.
-            const verified = arr.filter((m) => m.status === 'verified' && m.candidate_email);
-            const rank = (r) => ({ admin: 0, hr: 1, team_lead: 2, advisory: 3 }[r] ?? 9);
-            verified.sort((a, b) => rank(a.portal_role) - rank(b.portal_role)
-                || (a.candidate_name || '').localeCompare(b.candidate_name || ''));
-            setHrList(verified.map((m) => ({ name: m.candidate_name, email: m.candidate_email, role: m.portal_role || '' })));
+        // Org-wide, so a lead can pick a colleague from any department (the
+        // member directory is team-scoped and hid everyone outside the team).
+        getInterviewers().then((res) => {
+            const rows = Array.isArray(res?.interviewers) ? res.interviewers : [];
+            if (rows.length) { setHrList(rows.map((m) => ({ name: m.name, email: m.email, role: m.role || '' }))); return; }
+            return getOnboardingList().then((list) => {
+                const arr = Array.isArray(list) ? list : [];
+                const verified = arr.filter((m) => m.status === 'verified' && m.candidate_email);
+                const rank = (r) => ({ admin: 0, hr: 1, team_lead: 2, advisory: 3 }[r] ?? 9);
+                verified.sort((a, b) => rank(a.portal_role) - rank(b.portal_role)
+                    || (a.candidate_name || '').localeCompare(b.candidate_name || ''));
+                setHrList(verified.map((m) => ({ name: m.candidate_name, email: m.candidate_email, role: m.portal_role || '' })));
+            });
         }).catch(() => {});
     }, []);
     const [gateDraft, setGateDraft] = useState({});
