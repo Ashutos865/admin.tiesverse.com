@@ -12,8 +12,8 @@ Updated 10 September 2026.
 | Part | What it is | Status |
 |---|---|---|
 | **Part 1** | The app: sign in, see the calendar, move items, comment | **Done and tested** |
-| **Part 2** | Notifications: told on your phone when something needs you | **Next** |
-| **Part 3** | The APK: signed, downloadable from your portal, plus the download page | Not started |
+| **Part 2** | Notifications: told on your phone when something needs you | **Server side done, off until switched on** |
+| **Part 3** | The APK: signed, downloadable from your portal, plus the download page | **Next** — needs the Android SDK |
 
 Nothing is on anybody's phone yet. Part 3 is what puts it there.
 
@@ -98,7 +98,7 @@ mobile/README.md                 how to run it and how to build the APK
 
 ---
 
-## Part 2 — notifications ⏳ NEXT
+## Part 2 — notifications ✅ SERVER SIDE DONE
 
 ### The point of it
 
@@ -125,7 +125,35 @@ them.** Your data stays on your own server exactly as it is now.
 4. It arrives in a second or two, even with the app closed.
 5. Tapping it opens that exact item.
 
-### What gets built
+### What is built and live now
+
+The server half is done and deployed, **switched off**, so it changes nothing
+until you decide otherwise:
+
+| Built | Where |
+|---|---|
+| The sending code | `content_app/push.py` — new file |
+| A place to remember phones | New `PushDevice` table — nothing existing altered |
+| The endpoint the app calls | `/api/content/push/device/` — register, set switches, sign out |
+| Three triggers in the calendar | Assigned · commented · published |
+| The daily "due tomorrow" job | Runs 09:15, sends nothing while off |
+
+**Proof nothing broke**, checked on the live server after deploying:
+
+- The board still returns all 18 items.
+- A real comment still saves and returns 201, with the notification code on
+  that exact path. (The test comment was removed afterwards.)
+- The new endpoint correctly reports `enabled: false` and lists the five
+  switches.
+- The daily job reports 0 to send.
+
+**Still to do for Part 2:** a Firebase account (free), the key in the server's
+settings, and the app's own side — asking Android for permission and showing
+the five switches. About a day, once you want it on.
+
+### What was built
+
+
 
 | Piece | What it does | Time |
 |---|---|---|
@@ -167,7 +195,7 @@ between an app people keep notifications on for and one they mute in week two.
 
 ---
 
-## Part 3 — the APK and the download page ⏳ NOT STARTED
+## Part 3 — the APK and the download page ⏳ NEXT
 
 ### What is left before it is on a phone
 
