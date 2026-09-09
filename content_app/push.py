@@ -14,6 +14,7 @@ somebody decides it should.
 """
 import json
 import logging
+import os
 import urllib.error
 import urllib.request
 
@@ -22,7 +23,32 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-FCM_URL = 'https://fcm.googleapis.com/fcm/send'
+# Firebase's current send endpoint. The legacy 'server key' API it replaced was
+# switched off in 2024, so a key alone is no longer enough: each request is
+# signed with a short-lived token minted from the service-account file.
+FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging'
+
+_creds = None
+
+
+def _access_token():
+    """A short-lived Google token, refreshed as needed. None when unconfigured."""
+    global _creds
+    path = (getattr(settings, 'FCM_KEY_FILE', '') or '').strip()
+    if not path or not os.path.isfile(path):
+        return None, ''
+    try:
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        if _creds is None:
+            _creds = service_account.Credentials.from_service_account_file(
+                path, scopes=[FCM_SCOPE])
+        if not _creds.valid:
+            _creds.refresh(Request())
+        return _creds.token, _creds.project_id
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('could not authenticate to Firebase: %s', exc)
+        return None, ''
 
 # The five things worth interrupting somebody for. Each is a switch a person
 # can turn off; the key is what the settings screen stores.
@@ -37,8 +63,8 @@ KIND_KEYS = [k for k, _ in KINDS]
 
 
 def enabled():
-    return bool(getattr(settings, 'PUSH_ENABLED', False)
-                and getattr(settings, 'FCM_SERVER_KEY', ''))
+    path = (getattr(settings, 'FCM_KEY_FILE', '') or '').strip()
+    return bool(getattr(settings, 'PUSH_ENABLED', False) and path and os.path.isfile(path))
 
 
 def _wants(device, kind):
@@ -66,37 +92,38 @@ def send_to_member(member, kind, title, body, item_id=None, exclude_user_id=None
         if not devices:
             return 0
 
-        key = getattr(settings, 'FCM_SERVER_KEY', '')
+        token_, project = _access_token()
+        if not token_:
+            return 0
+        url = f'https://fcm.googleapis.com/v1/projects/{project}/messages:send'
         sent = 0
         for d in devices:
             if exclude_user_id and d.user_id and d.user_id == exclude_user_id:
                 continue          # they did it; they know
             if not _wants(d, kind):
                 continue          # they asked not to hear about this
-            payload = {
-                'to': d.token,
+            payload = {'message': {
+                'token': d.token,
                 'notification': {'title': title, 'body': body},
-                # What the app uses to open the right item when tapped.
+                # What the app uses to open the right item when tapped. Every
+                # value must be a string here; the API rejects anything else.
                 'data': {'kind': kind, 'item_id': str(item_id or '')},
-                'android': {'priority': 'high'},
-            }
+                'android': {'priority': 'HIGH'},
+            }}
             try:
                 req = urllib.request.Request(
-                    FCM_URL, data=json.dumps(payload).encode(),
-                    headers={'Authorization': f'key={key}', 'Content-Type': 'application/json'})
+                    url, data=json.dumps(payload).encode(),
+                    headers={'Authorization': f'Bearer {token_}',
+                             'Content-Type': 'application/json'})
                 with urllib.request.urlopen(req, timeout=10) as resp:
-                    result = json.loads(resp.read().decode() or '{}')
-                if result.get('failure') and _is_gone(result):
-                    # Google says this phone no longer exists. Forget it, or the
-                    # list slowly fills with phones nobody owns any more.
-                    d.is_active = False
-                    d.save(update_fields=['is_active'])
-                    continue
+                    resp.read()
                 d.last_used_at = timezone.now()
                 d.save(update_fields=['last_used_at'])
                 sent += 1
             except urllib.error.HTTPError as exc:
                 if exc.code in (400, 404):
+                    # Google says this phone no longer exists. Forget it, or the
+                    # list slowly fills with phones nobody owns any more.
                     d.is_active = False
                     d.save(update_fields=['is_active'])
                 else:
@@ -107,15 +134,6 @@ def send_to_member(member, kind, title, body, item_id=None, exclude_user_id=None
     except Exception as exc:  # noqa: BLE001 — a notification must never break a save
         logger.warning('push send failed (%s): %s', kind, exc)
         return 0
-
-
-def _is_gone(result):
-    """Did Google tell us this phone is unregistered?"""
-    for r in (result.get('results') or []):
-        if r.get('error') in ('NotRegistered', 'InvalidRegistration', 'MismatchSenderId'):
-            return True
-    return False
-
 
 def notify_members(members, kind, title, body, item_id=None, exclude_user_id=None):
     """The same message to several people, each on their own phones, once."""

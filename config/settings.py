@@ -53,7 +53,9 @@ TURNSTILE_EXEMPT_ORIGINS = os.environ.get('TURNSTILE_EXEMPT_ORIGINS', '')
 # OFF unless switched on AND a key is present, so it cannot send anything by
 # accident. Nothing about the website changes either way.
 PUSH_ENABLED = os.environ.get('PUSH_ENABLED', '').lower() in ('1', 'true', 'yes', 'on')
-FCM_SERVER_KEY = os.environ.get('FCM_SERVER_KEY', '')
+# The Firebase service-account file, which signs each send. Kept outside the
+# repo and readable only by root — it is a credential, not configuration.
+FCM_KEY_FILE = os.environ.get('FCM_KEY_FILE', '')
 
 # The phone app, offered to signed-in crew from the panel. Empty means "not
 # published yet", which the page says plainly rather than erroring.
