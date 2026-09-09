@@ -171,6 +171,8 @@ export const portals = [
     icon: UserCheck,
     firstPath: '/hr/team',
     perms: [
+      // put in the token for an HR Portal access grant (career_app/hr_access.py)
+      'hr_portal',
       'view_onboardingsubmission',
       'view_hrdepartment', 'add_hrdepartment', 'change_hrdepartment', 'delete_hrdepartment',
       'view_attendancerecord', 'add_attendancerecord', 'change_attendancerecord',

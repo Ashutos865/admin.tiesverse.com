@@ -1444,3 +1444,28 @@ class FormResponse(models.Model):
 
     def __str__(self):
         return f"Response to {self.form_id} @ {self.submitted_at}"
+
+
+class HRAccess(models.Model):
+    """Per-member access to the HR Portal (team directory, onboarding,
+    attendance, leave, offboarding, certificates, assets), granted on its
+    Portal Access page by a superadmin or the HR lead — the HR twin of
+    CareerAccess. See career_app/hr_access.py.
+
+    Being in the HR department already implies read access; this row is what
+    grants anything beyond looking."""
+    member = models.OneToOneField(
+        OnboardingSubmission, on_delete=models.CASCADE, related_name='hr_access',
+    )
+    capabilities = models.JSONField(default=list, blank=True)
+    granted_by_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,
+        related_name='hr_access_grants',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'hr_access'
+
+    def __str__(self):
+        return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"

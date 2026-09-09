@@ -230,6 +230,18 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                     'career capability → permission mapping failed for %s', user,
                 )
 
+            # The HR Portal, same bridge again. Without this block the HR
+            # Portal was the one portal with no capability system: access came
+            # only from portal_role, so an HR *department* member saw nothing.
+            try:
+                from career_app.hr_access import member_capabilities as _hr_caps, TOKEN_PERMS as _hr_perms
+                for cap in _hr_caps(user):
+                    codenames.update(_hr_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception(
+                    'HR capability → permission mapping failed for %s', user,
+                )
+
             token['permissions'] = list(codenames)
 
         return token
