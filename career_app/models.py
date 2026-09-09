@@ -199,6 +199,10 @@ class OnboardingSubmission(models.Model):
     internship_ends_on = models.DateField(null=True, blank=True)
     internship_status = models.CharField(max_length=16, blank=True, default='')
     internship_lead_notified_at = models.DateTimeField(null=True, blank=True)
+    # The evening-before warning: 'tomorrow is their last day'. Separate
+    # from the 7-day notice so one cannot suppress the other, and so the
+    # automatic ending can refuse to run when this was never delivered.
+    internship_final_notice_at = models.DateTimeField(null=True, blank=True)
     internship_escalated_at = models.DateTimeField(null=True, blank=True)
     identity_class = models.CharField(max_length=3, choices=IDENTITY_CLASS_CHOICES, blank=True)
     account_status = models.CharField(max_length=12, choices=ACCOUNT_STATUS_CHOICES, default='PENDING')

@@ -177,6 +177,13 @@ function MemberRow({ member, onClick, isLast }) {
                             {meta.type}
                         </span>
                     )}
+                    {(member.internship_status === 'active' || member.internship_status === 'ended_awaiting') && (
+                        <TermBadge label="Internship" endsOn={member.internship_ends_on} status={member.internship_status} />
+                    )}
+                    {member.internship_status !== 'active' && member.internship_status !== 'ended_awaiting'
+                        && member.probation_status === 'on_probation' && (
+                        <TermBadge label="Probation" endsOn={member.probation_ends_on} status={member.probation_status} />
+                    )}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 1, overflow: 'hidden' }}>
                     <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -337,8 +344,8 @@ function IdentityPanel({ member, onUpdated, onClose }) {
                     </button>
                 )}
                 {!member.crew_id && <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>No Crew ID yet</span>}
-                {member.probation_status === 'on_probation' && member.probation_ends_on && <span style={{ fontSize: 11.5, fontWeight: 700, color: '#b45309', background: 'rgba(217,119,6,.12)', padding: '2px 8px', borderRadius: 999 }}>On probation until {new Date(member.probation_ends_on).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
-                {(member.internship_status === 'active' || member.internship_status === 'ended_awaiting') && member.internship_ends_on && <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1d4ed8', background: 'rgba(29,78,216,.1)', padding: '2px 8px', borderRadius: 999 }}>Internship {member.internship_status === 'ended_awaiting' ? 'ended' : 'until'} {new Date(member.internship_ends_on).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
+                {member.probation_status === 'on_probation' && <TermBadge label="Probation" endsOn={member.probation_ends_on} status={member.probation_status} />}
+                {(member.internship_status === 'active' || member.internship_status === 'ended_awaiting') && <TermBadge label="Internship" endsOn={member.internship_ends_on} status={member.internship_status} />}
                 {isSuperuser && <div style={{ marginLeft: 'auto' }}><CrewIdEditor member={member} onUpdated={onUpdated} onClose={onClose} /></div>}
             </div>
 
@@ -773,6 +780,42 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
 
 // Full per-day work history — date + hours + everything the member did that day,
 // with a download. Opened from the compact Working Hours list.
+/* How long is left on a term, as a person would say it. Amber in the last
+   week, red once it is due — the same language the Probation & Terms page
+   uses, so the two screens never disagree. */
+export function daysLeft(dateStr) {
+    if (!dateStr) return null;
+    // Compare calendar days in IST, where the term was set. Using the reader's
+    // local midnight made a term ending today read as "ended 1 day ago" for
+    // anyone west of India.
+    const IST_OFFSET_MIN = 330;
+    const parts = String(dateStr).slice(0, 10).split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+    const endUTC = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+    const nowIST = new Date(Date.now() + IST_OFFSET_MIN * 60000);
+    const todayUTC = Date.UTC(nowIST.getUTCFullYear(), nowIST.getUTCMonth(), nowIST.getUTCDate());
+    return Math.round((endUTC - todayUTC) / 86400000);
+}
+
+export function TermBadge({ label, endsOn, status }) {
+    const n = daysLeft(endsOn);
+    if (n === null) return null;
+    const overdue = n <= 0;
+    const soon = n > 0 && n <= 7;
+    const tone = overdue ? { fg: '#b3261e', bg: 'rgba(179,38,30,.12)' }
+        : soon ? { fg: '#b45309', bg: 'rgba(217,119,6,.14)' }
+        : { fg: '#1d4ed8', bg: 'rgba(29,78,216,.10)' };
+    const text = status === 'ended_awaiting' ? `${label} ended — awaiting a decision`
+        : overdue ? (n === 0 ? `${label} ends today` : `${label} ended ${Math.abs(n)} ${Math.abs(n) === 1 ? 'day' : 'days'} ago`)
+        : `${label} · ${n} ${n === 1 ? 'day' : 'days'} left`;
+    return (
+        <span title={`Ends ${new Date(endsOn + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`}
+            style={{ fontSize: 11.5, fontWeight: 700, color: tone.fg, background: tone.bg, padding: '2px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>
+            {text}
+        </span>
+    );
+}
+
 function WorkHistoryModal({ memberName, workDays, totalMinutes, fmtHM, onDownload, onClose }) {
     // Portalled to <body>: the profile panel's backdrop-filter would otherwise
     // make it the containing block, so this opened mid-scroll inside the panel.

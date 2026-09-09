@@ -44,7 +44,14 @@ INT_RELEASED = 'released'
 
 
 def _today():
-    return timezone.localdate()
+    """Today in India, not UTC.
+
+    TIME_ZONE is UTC on this server, so timezone.localdate() rolls over at
+    05:30 IST. Between midnight and 05:30 that made every term start and end a
+    day early — a probation set at 1am IST was dated to yesterday, and the
+    nightly job at 08:30 judged 'ends today' against the wrong day."""
+    from zoneinfo import ZoneInfo
+    return timezone.now().astimezone(ZoneInfo('Asia/Kolkata')).date()
 
 
 def founder_emails():
@@ -268,7 +275,8 @@ def run_daily(today=None, out=None, dry_run=False):
     say = out or (lambda *_: None)
     if dry_run:
         say('DRY RUN: nothing is sent or stamped')
-    counts = {'probation_lead': 0, 'probation_escalated': 0, 'internship_lead': 0, 'internship_escalated': 0}
+    counts = {'probation_lead': 0, 'probation_escalated': 0, 'internship_lead': 0,
+              'internship_final_notice': 0, 'internship_escalated': 0}
     founders = [(e, e) for e in founder_emails()]
     now = timezone.now()
 
@@ -321,6 +329,25 @@ def run_daily(today=None, out=None, dry_run=False):
                     sub.save(update_fields=['internship_lead_notified_at'])
                 counts['internship_lead'] += 1
                 say(f'  internship lead notice → {sub.candidate_name} ({n} mail)')
+
+            # The evening before the last day: one clear warning naming the
+            # three choices. Sent once (its own field), and it is what the
+            # automatic ending checks before cutting anybody's access.
+            if (sub.internship_ends_on - today).days <= 1 and sub.internship_final_notice_at is None:
+                n = _send(leads + [e for e in founders if e not in leads],
+                          f'Tomorrow is {sub.candidate_name}\u2019s last day',
+                          f'{sub.candidate_name}\u2019s internship ends on {sub.internship_ends_on:%d %B %Y}',
+                          ['This is the final reminder before their term ends.',
+                           'You can extend the internship, make them a member, or let it end. '
+                           'If nobody decides, their access ends on the last day and their '
+                           'internship certificate is issued automatically.'],
+                          _rows(sub) + [('Last day', sub.internship_ends_on.strftime('%d %b %Y'))],
+                          link, 'Extend, keep, or end', dry_run)
+                if not dry_run:
+                    sub.internship_final_notice_at = now
+                    sub.save(update_fields=['internship_final_notice_at'])
+                counts['internship_final_notice'] = counts.get('internship_final_notice', 0) + 1
+                say(f'  internship FINAL notice → {sub.candidate_name} ({n} mail)')
             continue
         # End date reached with no decision.
         if sub.internship_status == INT_ACTIVE:
