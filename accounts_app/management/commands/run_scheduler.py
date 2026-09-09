@@ -269,6 +269,10 @@ LANES = [
     # 'Due tomorrow' for content items. Sends nothing while notifications
     # are off, so this lane is harmless until they are switched on.
     Lane('content_due_reminders', 'content_due_reminders', daily_at='09:15'),
+    # And the other side of it: items that have already slipped. Speaks on day
+    # one, then at a week and a fortnight, so a long slip does not become a
+    # daily notification people learn to ignore.
+    Lane('content_overdue_reminders', 'content_overdue_reminders', daily_at='09:20'),
     Lane('crew_alerts', 'crew_alerts', daily_at='00:55'),
     Lane('iwt_outreach_sync', 'iwt_webinar_outreach', daily_at='01:05', args=('--sync',)),
     Lane('sqlite_maintenance', _sqlite_maintenance, daily_at='02:30', timeout=900),
