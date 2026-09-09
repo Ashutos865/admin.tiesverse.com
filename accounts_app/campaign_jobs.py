@@ -513,6 +513,50 @@ def build_cert_data(cert_vars, mapping, row):
     return data
 
 
+def preflight_certificate_values(template_id, values, id_var=None):
+    """Refuse a certificate that would print a blank.
+
+    Returns '' when it is safe to generate, else one plain sentence naming the
+    empty fields. Used by every ONE-AT-A-TIME certificate (member internship /
+    LOR / NOC / offer letter); bulk sends go through preflight_campaign.
+
+    Only variables the design actually places are checked: a template may
+    declare a variable it never prints. The certificate number and the QR are
+    skipped because the generator produces those itself. If the check cannot
+    run (generator unreachable) it does not block — generation would fail
+    anyway, with its own error.
+    """
+    try:
+        tpl = generator_get_template(template_id) or {}
+        cert_vars = tpl.get('variables') or []
+        placed = ' '.join(str(e.get('content') or '')
+                          for e in (tpl.get('text_elements') or [])).lower()
+        lc = {str(k).lower(): ('' if v is None else str(v))
+              for k, v in (values or {}).items()}
+        idl = str(id_var or '').lower()
+        blank = []
+        for v in cert_vars:
+            name = str(v.get('name') or '').strip()
+            low = name.lower()
+            if not name or v.get('generator_enabled') or low == idl:
+                continue                      # the number: minted by the generator
+            if 'qr' in low or re.search(r'(^|[^a-z])id([^a-z]|$)|cert', low):
+                continue                      # the QR anchor / id label
+            if ('{{' + low + '}}') not in placed:
+                continue                      # declared but never printed
+            if lc.get(low, '').strip() in ('', ZW):
+                blank.append(name)
+        if blank:
+            return ('This certificate would print blank '
+                    + ', '.join(blank)
+                    + '. Fill ' + ('it' if len(blank) == 1 else 'them')
+                    + ' in before issuing.')
+        return ''
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('certificate pre-flight could not run for %s: %s', template_id, exc)
+        return ''
+
+
 def generate_single_certificate(template_id, values, id_var=None):
     """Generate ONE certificate the same reliable way the campaign does: ask the
     generator for a blank PDF, then STAMP the real values on top (the external

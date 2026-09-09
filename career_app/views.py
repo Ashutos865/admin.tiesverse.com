@@ -1501,7 +1501,14 @@ class SendCertificateEmailView(APIView):
         #    values + capture the auto-generated certificate ID).
         cert_cfg = request.data.get('certificate') or None
         if cert_cfg and cert_cfg.get('template_id'):
-            from accounts_app.campaign_jobs import generate_single_certificate
+            from accounts_app.campaign_jobs import (generate_single_certificate,
+                                                    preflight_certificate_values)
+            # Nothing is generated or emailed if a printed field would be blank.
+            blank = preflight_certificate_values(
+                cert_cfg.get('template_id'), cert_cfg.get('values') or {},
+                id_var=cert_cfg.get('id_var') or None)
+            if blank:
+                return Response({'error': blank}, status=400)
             pdf_bytes, cert_id, gen_err = generate_single_certificate(
                 cert_cfg.get('template_id'),
                 cert_cfg.get('values') or {},
@@ -3207,7 +3214,13 @@ class SendOfferLetterView(APIView):
         # like the HR page. Candidates have no member id, so we key by email/name.
         cert_cfg = request.data.get('certificate') or None
         if cert_cfg and cert_cfg.get('template_id'):
-            from accounts_app.campaign_jobs import generate_single_certificate
+            from accounts_app.campaign_jobs import (generate_single_certificate,
+                                                    preflight_certificate_values)
+            blank = preflight_certificate_values(
+                cert_cfg.get('template_id'), cert_cfg.get('values') or {},
+                id_var=cert_cfg.get('id_var') or None)
+            if blank:
+                return Response({'status': 'error', 'message': blank}, status=400)
             pdf_bytes, cert_id, gen_err = generate_single_certificate(
                 cert_cfg.get('template_id'),
                 cert_cfg.get('values') or {},
