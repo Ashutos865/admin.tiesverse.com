@@ -1732,7 +1732,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     {tab === 'applications' && (
                         <div className="application-toolbar">
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', flex: 1 }}>
-                                <div style={{ position: 'relative', flex: '1 1 240px' }}>
+                                <div className="application-search-wrap">
                                     <Search size={16} className="application-search-icon" />
                                     <input className="application-filter-control application-search" type="text" placeholder="Search name, email, or role..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
                                 </div>

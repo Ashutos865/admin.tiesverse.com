@@ -48,6 +48,20 @@
   text-overflow: ellipsis;
 }
 
+.application-search-wrap {
+  position: relative;
+  flex: 1 1 240px;
+}
+
+/* Stacked toolbar (phones): the toolbar turns into a column, and a 240px
+   flex-basis then becomes the wrapper's HEIGHT, so the icon (centred in the
+   wrapper) floated 120px below the input. The wrapper must hug the input. */
+@media (max-width: 720px) {
+  .application-search-wrap {
+    flex-basis: auto;
+  }
+}
+
 .application-search-icon {
   position: absolute;
   top: 50%;
