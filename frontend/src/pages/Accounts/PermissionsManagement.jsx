@@ -376,7 +376,8 @@ const PermissionsManagement = () => {
               .pm-userlist { width: 100% !important; max-height: 44vh; }
               .pm-detail { overflow: visible !important; }
             }
-            .pm-search { width: 100%; padding: 0.55rem 0.75rem 0.55rem 2.1rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-main); font: inherit; font-size: 0.85rem; }
+            /* !important: index.css's global input rule (a long :not() chain) outranks this class and was resetting the padding. */
+            .pm-search { width: 100%; padding: 0.55rem 0.75rem 0.55rem 2.1rem !important; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-main); font: inherit; font-size: 0.85rem; }
             .pm-search:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.12); }
           `}</style>
 
