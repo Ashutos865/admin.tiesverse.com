@@ -369,7 +369,11 @@ def _provision_member_account(sub, created_by_user):
         except Exception as exc:  # noqa: BLE001 — never block provisioning on this
             print(f"[CREW ID] mint error for submission {sub.id}: {exc}")
 
-    group_name = GROUP_NAME_MAP.get(sub.portal_role or 'intern', 'Members')
+    # The same fallback _sync_member_group uses. These two disagreed ('intern'
+    # here, 'member' there), so somebody verified with no role landed in the
+    # Interns group while their record showed nothing — and a later edit moved
+    # them somewhere else entirely. One default, both places.
+    group_name = GROUP_NAME_MAP.get(sub.portal_role or 'member', 'Members')
     group, _ = Group.objects.get_or_create(name=group_name)
     user.groups.add(group)
     # Auto-grant the role's default permissions (attendance/leave/offboarding/team
