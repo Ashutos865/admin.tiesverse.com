@@ -263,6 +263,9 @@ LANES = [
     Lane('revoke_expired_offboarding', 'revoke_expired_offboarding', daily_at='00:50'),
     # Probation day-10 notices, internship end notices, founder escalations.
     Lane('tenure_alerts', 'tenure_alerts', daily_at='08:30'),
+    # After the reminders, so a term that ends today has already had its
+    # warning, and a decision made this morning still wins.
+    Lane('end_internships', 'end_internships', daily_at='09:00'),
     Lane('crew_alerts', 'crew_alerts', daily_at='00:55'),
     Lane('iwt_outreach_sync', 'iwt_webinar_outreach', daily_at='01:05', args=('--sync',)),
     Lane('sqlite_maintenance', _sqlite_maintenance, daily_at='02:30', timeout=900),

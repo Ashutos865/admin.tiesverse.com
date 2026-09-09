@@ -306,6 +306,16 @@ CAMPAIGN_CONCURRENCY = int(os.environ.get('CAMPAIGN_CONCURRENCY', '8'))
 # before attaching, so a heavy source never goes out as a multi-MB email.
 CERT_MAX_KB = int(os.environ.get('CERT_MAX_KB', '500'))
 
+# ── Internship terms ─────────────────────────────────────────────────────
+# When an internship term passes with no decision, end the engagement and
+# issue the completion certificate automatically. OFF by default: it closes
+# somebody's access without a human pressing anything, so it is switched on
+# deliberately. Nobody is ever ended unless the evening-before warning was
+# actually delivered (career_app/internship_end.py).
+INTERNSHIP_AUTO_END = os.environ.get('INTERNSHIP_AUTO_END', '').lower() in ('1', 'true', 'yes', 'on')
+# The certificate design used for that automatic issue.
+INTERNSHIP_CERT_TEMPLATE_ID = os.environ.get('INTERNSHIP_CERT_TEMPLATE_ID', '')
+
 # ---------------------------------------------------------
 # AWS SES (registration confirmation emails)
 # ---------------------------------------------------------
