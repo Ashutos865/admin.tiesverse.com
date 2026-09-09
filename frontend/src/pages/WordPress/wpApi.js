@@ -52,4 +52,13 @@ export const wpMenuGet  = (path) => req(path, { base: WP_ROOT });
 export const wpMenuPost = (path, body) => req(path, { method: 'POST', body, base: WP_ROOT });
 
 // Strip HTML tags for compact previews.
-export const stripHtml = (html = '') => html.replace(/<[^>]*>/g, '').replace(/&[a-z]+;/gi, ' ').trim();
+/* Tags out, entities decoded. WordPress renders titles with entities such as
+   &#8217; for an apostrophe; only named entities were handled before, so
+   numeric ones showed up literally in the list. */
+export const stripHtml = (html = '') => {
+  const text = String(html || '').replace(/<[^>]*>/g, '');
+  if (typeof document === 'undefined') return text.trim();
+  const box = document.createElement('textarea');
+  box.innerHTML = text;
+  return box.value.replace(/\s+/g, ' ').trim();
+};
