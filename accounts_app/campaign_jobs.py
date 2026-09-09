@@ -55,6 +55,15 @@ def _gs_run(pdf_bytes, opts):
                 pass
 
 
+def _dbl_braces(pattern):
+    """'certificate-{name}.pdf' → 'certificate-{{name}}.pdf'.
+
+    Filename patterns are stored with single braces, which render_tokens (a
+    {{token}} renderer) leaves untouched. Already-doubled braces are left
+    alone, so both spellings work."""
+    return re.sub(r'(?<!\{)\{(\w+)\}(?!\})', r'{{\1}}', str(pattern or ''))
+
+
 def compress_pdf(pdf_bytes, target_kb=600):
     """Shrink a PDF toward target_kb by progressively downsampling its images.
     Uses the least-aggressive tier that lands under the cap (best quality that
@@ -1264,7 +1273,13 @@ def process_campaign(camp):
                         pass
                 # Shrink the (image-heavy) PDF toward the size cap before attaching.
                 pdf = compress_pdf(pdf, target_kb=int(getattr(settings, 'CERT_MAX_KB', 600)))
-                fname = re.sub(r'[\\/:*?"<>|]+', '', render_tokens(fname_pat, merged)).strip() or 'certificate'
+                # Filename patterns are written with SINGLE braces
+                # ('certificate-{name}.pdf') but render_tokens only replaces
+                # double ones, so every certificate went out literally named
+                # "certificate-{name}.pdf" — which mail clients then mangle to
+                # "certificate-_name_.pdf". Accept both spellings.
+                fname = render_tokens(_dbl_braces(fname_pat), merged)
+                fname = re.sub(r'[\\/:*?"<>|{}]+', '', fname).strip() or 'certificate'
                 if not fname.lower().endswith('.pdf'):
                     fname += '.pdf'
                 cert_fname = fname
