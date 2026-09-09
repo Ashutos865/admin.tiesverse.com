@@ -3196,6 +3196,26 @@ def webinar_broadcast(request):
                 'message': (f'Everyone on this list ({skipped_already}) has already '
                             'received this email. Nothing was sent.'),
             })
+        # The SAME tokens the inline send gives a template — the template's
+        # declared defaults, the event's title/type, then anything typed on
+        # the send screen. The worker only ever saw `extra`, so a queued
+        # send rendered {{topic}} / declared variables as blanks while the
+        # inline test of the same template looked perfect.
+        job_defaults = {
+            **variable_defaults(getattr(tpl, 'variables', None)),
+            'topic': event_title, 'event_title': event_title, 'event_type': event_type,
+            **dict(extra or {}),
+        }
+        # Pre-flight on the worker's own context and mapping: a token or a
+        # printed certificate variable that would go out blank stops the
+        # send here, with the reason, before a single mail is queued.
+        problem = _preflight_queued_send(
+            subject_src=subject_override or tpl.subject, body_src=tpl.body_html,
+            webinar_ctx=_webinar_ctx, defaults=job_defaults, sample_row=job_recipients[0],
+            cert_cfg=_cert_cfg, cert_vars=cert_all_vars, cert_elements=cert_elements)
+        if problem:
+            logger.warning('Broadcast refused for %s: %s', event_title[:60], problem)
+            return Response({'error': problem}, status=400)
         campaign = EmailCampaign.objects.create(
             name=f'{event_title} — {tpl.name}'[:200],
             template_key=template_key, template_name=tpl.name,
@@ -3210,16 +3230,7 @@ def webinar_broadcast(request):
         )
         enqueue_campaign(campaign.id, {
             'recipients': job_recipients,
-            # The SAME tokens the inline send gives a template — the template's
-            # declared defaults, the event's title/type, then anything typed on
-            # the send screen. The worker only ever saw `extra`, so a queued
-            # send rendered {{topic}} / declared variables as blanks while the
-            # inline test of the same template looked perfect.
-            'defaults': {
-                **variable_defaults(getattr(tpl, 'variables', None)),
-                'topic': event_title, 'event_title': event_title, 'event_type': event_type,
-                **dict(extra or {}),
-            },
+            'defaults': job_defaults,
             'subject_src': subject_override or tpl.subject,
             'body_src': tpl.body_html,
             # This is the From header the worker sends with, not a label:
@@ -3598,6 +3609,57 @@ def _worker_cert_config(template_id, fields, template_vars, id_var, event_title,
         'event_key': event_key,
         'event_context': dict(event_ctx or {}),
     }
+
+
+# Tokens the worker fills per recipient AFTER queueing (ids, links) — never
+# blanks, so the pre-flight must not flag them as missing.
+_WORKER_FILLED_TOKENS = {
+    'name', 'email', 'certificate_id', 'cert_id', 'verify_url', 'portal_url',
+    'unsubscribe_url', 'join_link', 'recording_link',
+}
+
+
+def _preflight_queued_send(*, subject_src, body_src, webinar_ctx, defaults, sample_row,
+                           cert_cfg=None, cert_vars=None, cert_elements=None):
+    """What the worker WILL render for the first recipient, checked before
+    anything is queued. Returns '' when the send is safe, else a plain
+    sentence saying what would go out blank.
+
+    Two things the worker cannot recover from once it is running:
+      • a {{token}} in the subject/body that no source provides (the
+        summary mail went out with a blank title, speakers and date);
+      • a certificate variable that is printed on the design but maps to
+        nothing (28 certificates read "For participating in the  on “”").
+    Both happened after an inline test looked perfect, because the test and
+    the worker built their context separately. This check uses the worker's
+    own merge order and mapping, so a green here means a green in the mail.
+    """
+    from config.email_templates import find_tokens
+    merged = {**(webinar_ctx or {}), **(defaults or {}), **(sample_row or {})}
+    unknown = [t for t in find_tokens(subject_src, body_src)
+               if t not in merged and t not in _WORKER_FILLED_TOKENS]
+    if unknown:
+        return ('This mail would go out with blank ' + ', '.join('{{' + t + '}}' for t in unknown) +
+                ' — nothing provides ' + ('that token' if len(unknown) == 1 else 'those tokens') +
+                '. Declare a default on the template or type the value on the send screen.')
+    if cert_cfg and cert_vars:
+        from accounts_app.campaign_jobs import build_cert_data, ZW
+        row = {**(sample_row or {}), **((cert_cfg.get('constants') or {}))}
+        data = build_cert_data(cert_vars, cert_cfg.get('mapping') or {}, row)
+        placed = ' '.join(str(e.get('content') or '') for e in (cert_elements or [])).lower()
+        blank = []
+        for v in cert_vars:
+            vn = str(v.get('name') or '').strip()
+            low = vn.lower()
+            if not vn or 'qr' in low or _auto_cert_source(vn) == 'id':
+                continue     # minted / drawn by the worker itself
+            if ('{{' + low + '}}') in placed and str(data.get(low, '')).strip() in ('', ZW):
+                blank.append(vn)
+        if blank:
+            return ('The certificate would print blank ' + ', '.join('{{' + b + '}}' for b in blank) +
+                    ' for ' + str((sample_row or {}).get('name') or 'the first recipient') +
+                    '. Map ' + ('it' if len(blank) == 1 else 'them') + ' on the send screen (Certificate fields).')
+    return ''
 
 
 def _crop_to_artwork(pdf_bytes, margin=0.0):
