@@ -3142,7 +3142,7 @@ def webinar_broadcast(request):
     wants_queue = bool(data.get('queue')) or (not test_email and len(send_list) > QUEUE_ABOVE)
 
     if wants_queue and send_list:
-        from accounts_app.campaign_jobs import enqueue_campaign
+        from accounts_app.campaign_jobs import enqueue_campaign, CampaignRefused
         # Recipients travel on the job itself, in the shape the worker expects.
         job_recipients = [
             {**(item.get('row') or {}), 'email': item['email'], 'name': item['name']}
@@ -3228,7 +3228,8 @@ def webinar_broadcast(request):
             had_attachment=bool(include_certificate or doc_attachments),
             created_by=actor,
         )
-        enqueue_campaign(campaign.id, {
+        try:
+          enqueue_campaign(campaign.id, {
             'recipients': job_recipients,
             'defaults': job_defaults,
             'subject_src': subject_override or tpl.subject,
@@ -3260,7 +3261,9 @@ def webinar_broadcast(request):
             # The admin's uploaded files. A queued send used to lose them:
             # only the inline (≤25) path attached them.
             'attachments': data.get('attachments') or [],
-        })
+          })
+        except CampaignRefused as exc:
+            return Response({'error': str(exc)}, status=400)
         logger.info('Webinar broadcast queued: campaign %s, %d recipients',
                     campaign.id, len(job_recipients))
         return Response({

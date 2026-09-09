@@ -674,6 +674,19 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
         # The full job travels on the row itself so the durable worker can run it —
         # and resume it after a restart — without the browser. status='queued': the
         # always-on worker (manage.py run_campaign_worker) picks it up.
+        job_cfg = {
+            'recipients': recipients, 'defaults': defaults, 'subject_src': subject_src,
+            'body_src': body_src, 'source': source, 'email_field': email_field,
+            'actor': self._actor(), 'tpl_key': tpl.key, 'tpl_name': tpl.name, 'certificate': cert,
+            'attachments': extra_files,   # the same file(s) to everyone, next to the certificate
+        }
+        # Pre-flight on the worker's own rendering of the first recipient: a
+        # token nothing provides, or a certificate variable that would print
+        # blank, stops the send here with the reason — nothing is created.
+        from .campaign_jobs import preflight_campaign
+        refused = preflight_campaign(job_cfg)
+        if refused:
+            return response.Response({'error': refused}, status=400)
         campaign = EmailCampaign.objects.create(
             name=request.data.get('name', ''), template_key=tpl.key, template_name=tpl.name,
             subject=render_tokens(subject_src, {}), from_name=from_name,
@@ -682,12 +695,7 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             recipient_count=len(recipients), status='queued',
             had_attachment=bool(cert or extra_files), created_by=self._actor(),
             notify_email=notify_email,
-            job_config={
-                'recipients': recipients, 'defaults': defaults, 'subject_src': subject_src,
-                'body_src': body_src, 'source': source, 'email_field': email_field,
-                'actor': self._actor(), 'tpl_key': tpl.key, 'tpl_name': tpl.name, 'certificate': cert,
-                'attachments': extra_files,   # the same file(s) to everyone, next to the certificate
-            },
+            job_config=job_cfg,
         )
         return response.Response({'campaign_id': campaign.id, 'status': 'queued',
                                   'total': len(recipients)})

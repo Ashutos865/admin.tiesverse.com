@@ -20,8 +20,11 @@ content_json shape:
 from __future__ import annotations
 
 import re
+import logging
 
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 BRAND_PRIMARY = '#4338ca'
 BRAND_PRIMARY_DARK = '#3730a3'
@@ -645,6 +648,11 @@ def send_template_email(key, to, context=None, attachments=None, force=False):
     # Declared-variable defaults fill in for anything the caller didn't supply,
     # so a {{token}} never leaks; the caller's real values always win.
     merged = {**variable_defaults(tpl.variables), **context}
+    # A token with no value renders blank (never a raw {{token}}), but a blank
+    # in a real mail must not be silent: name it in the log with the template.
+    missing = [t for t in find_tokens(tpl.subject, tpl.body_html) if t not in merged]
+    if missing:
+        logger.warning('template %s to %s rendered with blank tokens: %s', key, to, ', '.join(missing))
     subject = render_tokens(tpl.subject, merged)
     body = render_tokens(tpl.body_html, merged)
     atts = attachments if tpl.allow_attachment else None

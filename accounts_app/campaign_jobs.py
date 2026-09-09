@@ -970,6 +970,15 @@ def process_campaign(camp):
         cfg = camp.job_config or {}
         recipients = cfg.get('recipients') or []
         defaults = cfg.get('defaults') or {}
+        # Last line of defence, for a campaign created by ANY route: the same
+        # pre-flight as queue time, before the first mail. A refusal parks the
+        # campaign in 'error' with the reason on the row.
+        refused = preflight_campaign(cfg)
+        if refused:
+            logger.error('campaign %s refused by the worker: %s', cid, refused)
+            EmailCampaign.objects.filter(id=cid).update(
+                status='error', job_config={**cfg, 'refused': refused})
+            return
         subject_src, body_src = cfg.get('subject_src') or '', cfg.get('body_src') or ''
         source, email_field = cfg.get('source') or '', cfg.get('email_field') or 'email'
         actor = cfg.get('actor') or ''
@@ -1483,11 +1492,96 @@ def _drop_recipients(cid, final_status):
 
 # ── Queue plumbing ──────────────────────────────────────────────────────────
 
+class CampaignRefused(ValueError):
+    """A queued send that would go out wrong. str(exc) is the reason, written
+    for the person who pressed Send."""
+
+
+# Tokens the worker fills per recipient while it runs (ids, links, the row's
+# own name/email) — never blanks, so the pre-flight must not flag them.
+_WORKER_TOKENS = {'name', 'email', 'certificate_id', 'cert_id', 'verify_url',
+                  'portal_url', 'unsubscribe_url'}
+
+
+def preflight_campaign(cfg):
+    """What the worker WILL render for the first recipient, checked before any
+    mail leaves. Returns '' when the job is safe, else one plain sentence
+    saying what would go out blank and how to fix it.
+
+    Two failures this exists for, both after an inline test looked perfect
+    (the test and the worker built their context separately):
+      • a {{token}} in the subject/body that no source provides — a summary
+        mail went out with a blank title, speakers and date;
+      • a certificate variable printed on the design that maps to nothing —
+        28 certificates read "For participating in the  on “”".
+    The check uses the worker's own merge order and mapping, so a green here
+    is a green in the mail. If the check itself cannot run (generator down),
+    it does not block: the send would fail at generation anyway.
+    """
+    try:
+        from config.email_templates import find_tokens
+        cfg = cfg or {}
+        recipients = cfg.get('recipients') or []
+        row = recipients[0] if recipients and isinstance(recipients[0], dict) else {}
+        merged = {}
+        if cfg.get('event_key'):
+            try:
+                from config.webinar_vars import webinar_context
+                merged.update(webinar_context(cfg.get('event_key')) or {})
+            except Exception:  # noqa: BLE001
+                pass
+        merged.update(cfg.get('defaults') or {})
+        merged.update(row)
+        unknown = [t for t in find_tokens(cfg.get('subject_src') or '', cfg.get('body_src') or '')
+                   if t not in merged and t not in _WORKER_TOKENS]
+        if unknown:
+            return ('Refused: this mail would go out with blank '
+                    + ', '.join('{{' + t + '}}' for t in unknown)
+                    + ' — nothing provides ' + ('that token' if len(unknown) == 1 else 'those tokens')
+                    + '. Declare a default on the template or type the value on the send screen.')
+        cert = cfg.get('certificate') or {}
+        tid = cert.get('template_id') if isinstance(cert, dict) else ''
+        if tid:
+            tpl = generator_get_template(tid) or {}
+            cert_vars = tpl.get('variables') or []
+            placed = ' '.join(str(e.get('content') or '') for e in (tpl.get('text_elements') or [])).lower()
+            constants = cert.get('constants') or {}
+            data = build_cert_data(cert_vars, cert.get('mapping') or {},
+                                   {**row, **(constants if isinstance(constants, dict) else {})})
+            blank = []
+            for v in cert_vars:
+                vn = str(v.get('name') or '').strip()
+                low = vn.lower()
+                if (not vn or v.get('generator_enabled') or 'qr' in low
+                        or re.search(r'(^|[^a-z])id([^a-z]|$)|cert', low)):
+                    continue      # minted or drawn by the worker itself
+                if ('{{' + low + '}}') in placed and str(data.get(low, '')).strip() in ('', ZW):
+                    blank.append(vn)
+            if blank:
+                return ('Refused: the certificate would print blank '
+                        + ', '.join('{{' + b + '}}' for b in blank)
+                        + ' for ' + str(row.get('name') or 'the first recipient')
+                        + '. Map ' + ('it' if len(blank) == 1 else 'them') + ' on the send screen (Certificate fields).')
+        return ''
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('campaign pre-flight could not run: %s', exc)
+        return ''
+
+
 def enqueue_campaign(campaign_id, cfg):
     """Persist the full job on the campaign row and mark it queued. The always-on
     worker process picks it up — nothing runs in the web request, so the send
-    survives the tab closing AND a server restart."""
+    survives the tab closing AND a server restart.
+
+    Refuses (CampaignRefused, campaign marked error with the reason) when the
+    first recipient would render blank — see preflight_campaign."""
     from .models import EmailCampaign
+    refused = preflight_campaign(cfg)
+    if refused:
+        logger.error('campaign %s refused at queue time: %s', campaign_id, refused)
+        EmailCampaign.objects.filter(id=campaign_id).update(
+            job_config={**(cfg or {}), 'refused': refused}, status='error')
+        raise CampaignRefused(refused)
     EmailCampaign.objects.filter(id=campaign_id).update(
         job_config=cfg, status='queued', cancel_requested=False)
 

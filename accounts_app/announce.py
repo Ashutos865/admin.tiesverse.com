@@ -521,7 +521,7 @@ def announce(request):
     # The body is the same for everybody, so it is rendered once and the
     # worker only fills in the name.
     from config.email_templates import resolve_from
-    from .campaign_jobs import enqueue_campaign
+    from .campaign_jobs import enqueue_campaign, CampaignRefused
     from .models import EmailCampaign
 
     campaign = EmailCampaign.objects.create(
@@ -533,7 +533,8 @@ def announce(request):
         recipient_count=len(todo), status='queued',
         created_by=(request.user.get_full_name() or request.user.get_username() or '')[:200],
     )
-    enqueue_campaign(campaign.id, {
+    try:
+        enqueue_campaign(campaign.id, {
         'recipients': [{'email': c.email, 'name': c.name or 'there'} for c in todo],
         'defaults': {},
         'subject_src': subject,
@@ -548,7 +549,9 @@ def announce(request):
         'certificate': None,
         'event_key': f'{kind}:{ref}',
         'event_type': 'newsletter',
-    })
+        })
+    except CampaignRefused as exc:
+        return Response({'error': str(exc)}, status=400)
 
     # Remember it, so the digest job can never announce the same thing again.
     NewsletterNotice.objects.update_or_create(
