@@ -933,15 +933,26 @@ class HRDepartmentViewSet(viewsets.ModelViewSet):
 
 # ── Onboarding — email helper ─────────────────────────────────────────────────
 
-def _send_onboarding_email(email, name, upload_link, role):
+def _send_onboarding_email(email, name, upload_link, role, attachments=None):
     """Send the document-upload onboarding invite via the managed
-    'onboarding_invite' template."""
+    'onboarding_invite' template.
+
+    `attachments` is an optional list of {url, filename, bytes} — the offer
+    letter, and anything else HR wants to hand over at the same time (a policy
+    PDF, a welcome pack). Optional on purpose: an invite with nothing attached
+    is still the normal case.
+    """
     from config.email_templates import send_template_email
-    send_template_email('onboarding_invite', email, {
+    files = None
+    if attachments:
+        from config.attachments import fetch_url_attachments
+        got = fetch_url_attachments(attachments)
+        files = got[0] if isinstance(got, tuple) else got
+    return bool(send_template_email('onboarding_invite', email, {
         'name': name or 'there',
         'role': role or 'the team',
         'upload_link': upload_link,
-    })
+    }, attachments=files or None, force=True))
 
 
 # ── Onboarding — admin views ──────────────────────────────────────────────────
@@ -980,6 +991,7 @@ class InitiateOnboardingView(APIView):
                     _send_onboarding_email(
                         existing.candidate_email, existing.candidate_name,
                         upload_link, existing.role_offered,
+                        attachments=request.data.get('attachments'),
                     )
                     emailed = True
                 except Exception as exc:  # noqa: BLE001
@@ -998,7 +1010,8 @@ class InitiateOnboardingView(APIView):
         website_url = getattr(dj_settings, 'WEBSITE_URL', 'https://tiesverse.com')
         upload_link = f"{website_url}/onboarding/{token}"
         try:
-            _send_onboarding_email(candidate_email, candidate_name, upload_link, role_offered)
+            _send_onboarding_email(candidate_email, candidate_name, upload_link, role_offered,
+                                   attachments=request.data.get('attachments'))
         except Exception as exc:
             print(f"[ONBOARDING] Email error: {exc}")
         return Response(

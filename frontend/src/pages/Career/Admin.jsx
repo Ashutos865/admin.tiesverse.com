@@ -6,7 +6,8 @@ import {
     getCandidates, updateCandidateStatus, scheduleInterview, rescheduleInterview,
     addCandidateRemark, updateCandidateRemark, deleteCandidateRemark,
     sendInterviewLink, getFormGates, updateFormGates,
-    getOnboardingList, getInterviewers, downloadFile, sendOffer, initiateOnboarding
+    getOnboardingList, getInterviewers, downloadFile, sendOffer, initiateOnboarding,
+    uploadFile
 } from '../../apiClient';
 import { Plus, Edit2, Trash2, X, Sparkles, Briefcase, FileText, Mail, ToggleRight, CheckCircle, ExternalLink, Search, Download, Eye, UserCheck, Award, Send, CalendarDays, List as ListIcon, MessageSquare } from 'lucide-react';
 import ScheduleCalendar from '../../components/ScheduleCalendar.jsx';
@@ -315,6 +316,11 @@ const CareerAdmin = ({ tab = 'positions' }) => {
 
     // Onboarding initiation
     const [initiatingOnboarding, setInitiatingOnboarding] = useState(null);
+    // Initiate Onboarding asks first: the invite may carry the offer letter and
+    // any other PDF, so the candidate gets one email instead of two.
+    const [onboardModal, setOnboardModal] = useState(null);   // null | candidate
+    const [onboardFiles, setOnboardFiles] = useState([]);     // [{url, filename, bytes}]
+    const [onboardUploading, setOnboardUploading] = useState(false);
     const [onboardingInitiated, setOnboardingInitiatedRaw] = useState(() => {
         try { return JSON.parse(localStorage.getItem('tv_onboarding_init') || '{}'); } catch { return {}; }
     });
@@ -466,7 +472,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         setSendingOffer(null);
     };
 
-    const handleInitiateOnboarding = async (candidate) => {
+    const handleInitiateOnboarding = async (candidate, attachments = []) => {
         const cKey = candidate.email;
         setInitiatingOnboarding(cKey);
         try {
@@ -475,6 +481,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                 candidate_name: `${candidate.first_name || ''} ${candidate.last_name || ''}`.trim(),
                 candidate_email: candidate.email,
                 role_offered: candidate.roles || '',
+                attachments,
             });
             if (result?.error) throw new Error(result.error);
             setOnboardingInitiated(prev => ({ ...prev, [cKey]: result.upload_link || true }));
@@ -1619,7 +1626,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                 <button
                                     type="button"
                                     disabled={initiatingOnboarding === item.email}
-                                    onClick={() => handleInitiateOnboarding(item)}
+                                    onClick={() => { setOnboardFiles([]); setOnboardModal(item); }}
                                     style={{ minHeight: 40, border: '1px solid color-mix(in srgb, var(--primary) 30%, transparent)', borderRadius: 9, background: 'color-mix(in srgb, var(--primary) 8%, transparent)', color: 'var(--primary)', cursor: initiatingOnboarding === item.email ? 'wait' : 'pointer', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: initiatingOnboarding === item.email ? 0.65 : 1, transition: 'all 150ms ease' }}
                                 >
                                     <UserCheck size={13} /> {initiatingOnboarding === item.email ? 'Sending…' : 'Initiate Onboarding'}
@@ -2154,6 +2161,81 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     />
                 );
             })()}
+
+            {/* ── Initiate Onboarding: send the upload link, optionally with the
+                   offer letter and any other PDF attached ─────────────────── */}
+            {onboardModal && (
+                <div onClick={() => !initiatingOnboarding && setOnboardModal(null)}
+                    style={{ position: 'fixed', inset: 0, zIndex: 10001, background: 'rgba(25,28,30,0.72)', backdropFilter: 'blur(10px)', display: 'grid', placeItems: 'center', padding: 16 }}>
+                    <div onClick={(e) => e.stopPropagation()}
+                        style={{ background: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant)', borderRadius: 14, width: '100%', maxWidth: 520, overflow: 'hidden' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
+                            <UserCheck size={16} style={{ color: 'var(--primary)' }} />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--text-main)' }}>Initiate onboarding</div>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {`${onboardModal.first_name || ''} ${onboardModal.last_name || ''}`.trim()} · {onboardModal.email}
+                                </div>
+                            </div>
+                            <button onClick={() => setOnboardModal(null)} disabled={!!initiatingOnboarding} aria-label="Close"
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 4 }}><X size={18} /></button>
+                        </div>
+
+                        <div style={{ padding: '16px 20px' }}>
+                            <p style={{ margin: '0 0 14px', fontSize: '0.8125rem', lineHeight: 1.55, color: 'var(--text-muted)' }}>
+                                They receive an email with a private link to upload their Aadhaar, college ID and photo.
+                                Once uploaded, they appear under Onboarding for you to verify.
+                            </p>
+
+                            <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: 6 }}>
+                                Attach the offer letter or any other PDF <span style={{ fontWeight: 500, color: 'var(--text-muted)' }}>(optional)</span>
+                            </div>
+                            <p style={{ margin: '0 0 10px', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                Anything you attach is sent with this same email, so they get one message instead of two.
+                            </p>
+
+                            {onboardFiles.map((f, i) => (
+                                <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.78rem', padding: '6px 0' }}>
+                                    <FileText size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.filename}</span>
+                                    <button type="button" onClick={() => setOnboardFiles(prev => prev.filter((_, j) => j !== i))}
+                                        style={{ background: 'none', border: 'none', color: '#b3261e', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 700 }}>Remove</button>
+                                </div>
+                            ))}
+
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, padding: '8px 12px', borderRadius: 8, border: '1px dashed var(--outline-variant)', cursor: onboardUploading ? 'wait' : 'pointer', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-main)' }}>
+                                <Plus size={13} />
+                                {onboardUploading ? 'Uploading…' : (onboardFiles.length ? 'Add another PDF' : 'Choose a PDF')}
+                                <input type="file" accept=".pdf" hidden disabled={onboardUploading}
+                                    onChange={async (e) => {
+                                        const files = Array.from(e.target.files || []);
+                                        if (e.target) e.target.value = '';
+                                        if (!files.length) return;
+                                        setOnboardUploading(true);
+                                        for (const f of files) {
+                                            const res = await uploadFile(f).catch(() => ({ error: 'Upload failed' }));
+                                            if (res?.url) setOnboardFiles(prev => [...prev, { url: res.url, filename: res.filename || f.name, bytes: res.bytes || f.size }]);
+                                            else showNotice(res?.error || `Could not upload ${f.name}`, 'error');
+                                        }
+                                        setOnboardUploading(false);
+                                    }} />
+                            </label>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 10, padding: '0 20px 18px' }}>
+                            <button onClick={() => setOnboardModal(null)} disabled={!!initiatingOnboarding}
+                                style={{ flex: 1, minHeight: 42, background: 'var(--surface-container)', border: '1px solid var(--outline-variant)', borderRadius: 9, color: 'var(--text-main)', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer' }}>Cancel</button>
+                            <button
+                                disabled={!!initiatingOnboarding || onboardUploading}
+                                onClick={async () => { const c = onboardModal; await handleInitiateOnboarding(c, onboardFiles); setOnboardModal(null); setOnboardFiles([]); }}
+                                style={{ flex: 2, minHeight: 42, background: 'var(--primary)', border: 'none', borderRadius: 9, color: 'var(--on-primary, #fff)', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                                <Send size={13} />
+                                {initiatingOnboarding ? 'Sending…' : onboardFiles.length ? `Send link + ${onboardFiles.length} PDF${onboardFiles.length > 1 ? 's' : ''}` : 'Send upload link'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* ── Mail Template Preview Modal ──────────────────────────────────── */}
             {previewModal.open && previewModal.type === 'mail' && previewModal.candidate && (() => {

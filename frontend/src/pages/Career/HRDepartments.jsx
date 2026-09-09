@@ -152,6 +152,8 @@ export default function HRDepartments() {
     const [departments, setDepartments] = useState([]);
     const [teamMembers, setTeamMembers] = useState([]);   // verified onboarding submissions
     const [loading, setLoading] = useState(true);
+    // "23 members" was a dead label; clicking it now shows who they are.
+    const [peopleOf, setPeopleOf] = useState(null);   // null | department object
     const [modal, setModal] = useState(null);
     const [form, setForm] = useState(EMPTY);
     const [saving, setSaving] = useState(false);
@@ -311,13 +313,20 @@ export default function HRDepartments() {
                                     )}
                                 </div>
 
-                                {/* Member count */}
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--outline-variant)' }}>
+                                {/* Member count — click to see who they are */}
+                                <button type="button"
+                                    onClick={() => memberCount && setPeopleOf(dept)}
+                                    disabled={!memberCount}
+                                    title={memberCount ? `See who is in ${dept.name}` : 'Nobody is in this department yet'}
+                                    style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 12, paddingTop: 10, width: '100%',
+                                        borderTop: '1px solid var(--outline-variant)', border: 'none', borderTopWidth: 1, borderTopStyle: 'solid',
+                                        background: 'none', padding: '10px 0 0', font: 'inherit',
+                                        cursor: memberCount ? 'pointer' : 'default', textAlign: 'left' }}>
                                     <Users size={12} style={{ color: 'var(--text-muted)' }} />
-                                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                                    <span style={{ fontSize: '0.75rem', color: memberCount ? 'var(--primary)' : 'var(--text-muted)', fontWeight: 600, textDecoration: memberCount ? 'underline' : 'none' }}>
                                         {memberCount} {memberCount === 1 ? 'member' : 'members'}
                                     </span>
-                                </div>
+                                </button>
                             </div>
                         );
                     })}
@@ -403,6 +412,58 @@ export default function HRDepartments() {
                     </div>
                 </div>
             )}
+
+            {/* Who is in this department */}
+            {peopleOf && (() => {
+                const people = teamMembers
+                    .filter(m => (m.assigned_departments || []).includes(peopleOf.name))
+                    .sort((a, b) => (a.candidate_name || '').localeCompare(b.candidate_name || ''));
+                const isLead = (m) => m.candidate_name === peopleOf.lead_name
+                    || m.candidate_name === peopleOf.co_lead_name;
+                return (
+                    <div onClick={() => setPeopleOf(null)}
+                        style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'grid', placeItems: 'center', zIndex: 1000, padding: 16 }}>
+                        <div onClick={(e) => e.stopPropagation()}
+                            style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', borderRadius: 14, width: 'min(520px, 100%)', maxHeight: '80vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
+                                <Users size={16} style={{ color: 'var(--primary)' }} />
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--text-main)' }}>{peopleOf.name}</div>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{people.length} {people.length === 1 ? 'person' : 'people'}</div>
+                                </div>
+                                <button onClick={() => setPeopleOf(null)} aria-label="Close"
+                                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 4 }}>
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <div style={{ overflowY: 'auto', padding: '6px 0' }}>
+                                {people.map(m => (
+                                    <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 20px' }}>
+                                        <div style={{ width: 32, height: 32, borderRadius: '50%', flexShrink: 0, background: 'var(--surface-container)', display: 'grid', placeItems: 'center', fontSize: '0.75rem', fontWeight: 800, color: 'var(--text-muted)', overflow: 'hidden' }}>
+                                            {m.photo_url
+                                                ? <img src={m.photo_url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                : (m.candidate_name || '?').trim().charAt(0).toUpperCase()}
+                                        </div>
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                            <div style={{ fontSize: '0.8125rem', fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                                {m.candidate_name || '—'}
+                                                {isLead(m) && <Crown size={11} style={{ color: 'var(--primary)' }} />}
+                                            </div>
+                                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.candidate_email}</div>
+                                        </div>
+                                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', background: 'var(--surface-container)', borderRadius: 999, padding: '3px 9px', flexShrink: 0 }}>
+                                            {memberRoleLabel(m)}
+                                        </span>
+                                    </div>
+                                ))}
+                                {people.length === 0 && (
+                                    <div style={{ padding: '24px 20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.8125rem' }}>Nobody is in this department yet.</div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }
