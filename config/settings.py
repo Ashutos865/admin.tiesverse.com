@@ -41,6 +41,12 @@ DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() == 'true'
 # Cloudflare Turnstile — when set, the login endpoint requires a valid token.
 # Empty = disabled (login unchanged), so it's safe to deploy before configuring.
 TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '')
+# Origins whose logins skip the Turnstile widget, comma-separated. Read by
+# config/turnstile.py, which has always documented this setting but never had
+# it defined here — so the list was stuck at its two built-in domains. Adding
+# it changes nothing by default (empty), and lets a client with no widget of
+# its own (the phone app) be allowed in deliberately.
+TURNSTILE_EXEMPT_ORIGINS = os.environ.get('TURNSTILE_EXEMPT_ORIGINS', '')
 # Google sign-in on forms.tiesverse.com (its own OAuth client, 29 Aug 2026)
 FORM_PORTAL_GOOGLE_CLIENT_ID = os.environ.get('FORM_PORTAL_GOOGLE_CLIENT_ID', '')
 
