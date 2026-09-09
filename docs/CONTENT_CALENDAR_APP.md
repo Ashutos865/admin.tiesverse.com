@@ -18,10 +18,35 @@ Updated 10 September 2026.
 **All three are finished.** The app can be downloaded today from the Content
 Calendar, top right, and notifications are live.
 
-**One thing you must do:** the Firebase key was sent through this chat, so
-treat it as exposed. Replace it — Firebase → Project settings → Service
-accounts → Generate new private key, then delete the old one from the list.
-Send me the new file and I will swap it over in a minute.
+### Version 1.1 — 10 September 2026
+
+Three changes on top of the first build:
+
+**It is called `.ties`, and wears the `.ties` icon.** The launcher icon is the
+same orange mark as the website's favicon, rendered at every size Android
+asks for. The name on the home screen is `.ties`, nothing more.
+
+**Signing in works.** Version 1.0 could be installed but not logged into: every
+attempt came back 403. The cause was the Cloudflare captcha on the login
+endpoint. Capacitor makes *native* HTTP calls rather than browser requests,
+and a native call carries no `Origin` header, so the existing exemption for
+our own pages could never match — while the app has no way to show a captcha
+in the first place. The app now identifies itself with a shared secret header
+that the server checks in constant time. The password is still the real
+factor, the login throttle still counts every attempt, and the admin panel's
+own login is untouched: it has the widget and must still pass it.
+
+**It tells you when there is a newer version.** On launch, the app asks the
+panel which version is published. If that is newer than the one installed, it
+offers to download it. It never blocks — the calendar works on either version
+— and it asks only once per version, so "Not now" is respected.
+
+### The Firebase key was rotated
+
+The original key was pasted into a chat window, so it was treated as exposed
+and replaced on 10 September 2026. The new key was verified to mint a token
+before the swap, and the old one should be deleted from Google Cloud if that
+has not already been done. Notifications never stopped during the change.
 
 ---
 
@@ -203,23 +228,39 @@ between an app people keep notifications on for and one they mute in week two.
 
 ## Part 3 — the APK and the download ✅ DONE
 
-### What is left before it is on a phone
+### How to install it
 
-**1. The Android SDK.** Not installed on this machine. Android Studio is a free
-download and takes about half an hour. Nothing can be packaged without it.
+Open the admin panel on the phone, go to the Content Calendar, and tap
+**Phone app** at the top right. The file downloads, and tapping it installs.
+Android will ask once whether to allow installing from the browser; that is
+normal for an app that does not come from the Play Store.
 
-**2. Wrap and build.** The commands are already written in `mobile/README.md`.
+Only people who can sign into the panel can download it.
 
-**3. The signing key.** Every APK is signed. **Keep this key safe and backed up
-somewhere off the server.** Lose it and you cannot publish an update to the same
-app — everybody has to uninstall and reinstall.
+### How to update a phone that already has it
 
-**4. A download page on the portal**, behind a login, so only crew can get it.
+**If the app is already installed, just open it.** It checks on launch and
+offers the new version itself. Tap **Update**, then open the downloaded file.
 
-**5. One server setting.** A packaged app identifies itself as
-`https://localhost`, which is already on both lists from Part 1.
+If you would rather not wait, download it again from the Content Calendar and
+open the file. Android recognises it as the same app and offers **Update**
+rather than a fresh install.
 
-**Time: half a day**, once the SDK is installed.
+Either way:
+
+- **Do not uninstall first.** There is no need, and uninstalling would sign
+  you out and drop the phone's notification registration.
+- **You stay signed in.** Your session, notification switches, and everything
+  else survive the update.
+- Installing over the top works because every build is signed with the same
+  key. That is why the key matters so much.
+
+### The signing key
+
+Every APK is signed with `mobile/tiesverse-release.keystore`. **Keep it backed
+up somewhere off this machine and off the server.** Lose it and no future
+version can install over the current one: everybody would have to uninstall
+and start again. It is deliberately not in git.
 
 ### Things to know before you hand it out
 
