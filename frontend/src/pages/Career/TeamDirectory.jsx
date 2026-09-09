@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { getOnboardingList, getHRDepartments, verifyOnboarding, addTeamMember, issueCertificate, sendCertificateEmail, getEmailTemplates, fetchDocBlobUrl, viewDoc, getWorkSessions, getMemberIdentityHistory, previewMemberCrewId, setMemberCrewId } from '../../apiClient';
 import GenerateCertModal from './GenerateCertModal';
 import { previewTemplate } from '../../lib/emailPreview';
@@ -773,7 +774,9 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
 // Full per-day work history — date + hours + everything the member did that day,
 // with a download. Opened from the compact Working Hours list.
 function WorkHistoryModal({ memberName, workDays, totalMinutes, fmtHM, onDownload, onClose }) {
-    return (
+    // Portalled to <body>: the profile panel's backdrop-filter would otherwise
+    // make it the containing block, so this opened mid-scroll inside the panel.
+    return createPortal((
         <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 10300, background: 'rgba(15,20,25,0.72)', backdropFilter: 'blur(10px)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '24px 16px', overflowY: 'auto' }}>
             <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 640, background: 'var(--surface-container-lowest, var(--surface))', borderRadius: 16, border: '1px solid var(--outline-variant)', boxShadow: '0 24px 60px -20px rgba(0,0,0,0.5)', overflow: 'hidden' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
@@ -817,7 +820,7 @@ function WorkHistoryModal({ memberName, workDays, totalMinutes, fmtHM, onDownloa
                 </div>
             </div>
         </div>
-    );
+    ), document.body);
 }
 
 function ProfileSection({ title, icon, children }) {

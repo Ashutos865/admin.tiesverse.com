@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { X, FileText, Loader2, CheckCircle, Wand2, Hash, Mail } from 'lucide-react';
 import { sendCertificateEmail, getEmailTemplates } from '../../apiClient';
 import { listCertificateTemplates, getCertificateTemplate } from '../Certificates/certificateApi';
@@ -194,7 +195,11 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
   const F = { width: '100%', padding: '9px 12px', borderRadius: 9, border: '1px solid var(--outline-variant)', background: 'var(--surface-container-low)', color: 'var(--text-main)', fontSize: 13.5, fontFamily: 'inherit', boxSizing: 'border-box' };
   const Lbl = ({ children }) => <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: 'var(--text-muted)', marginBottom: 5 }}>{children}</div>;
 
-  return (
+  // Rendered into <body>, not where it sits in the tree. The member profile
+  // panel uses backdrop-filter, which makes it the containing block for any
+  // 'fixed' child — so this dialog was being positioned inside that scrolled
+  // panel and opened wherever the reader happened to be, forcing a scroll up.
+  return createPortal((
     <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 10300, background: 'rgba(15,20,25,0.72)', backdropFilter: 'blur(10px)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '24px 16px', overflowY: 'auto' }}>
       <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 620, background: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant)', borderRadius: 16, boxShadow: '0 32px 80px rgba(0,0,0,0.28)', overflow: 'hidden' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px', borderBottom: '1px solid var(--outline-variant)' }}>
@@ -328,5 +333,5 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
         </div>
       </div>
     </div>
-  );
+  ), document.body);
 }
