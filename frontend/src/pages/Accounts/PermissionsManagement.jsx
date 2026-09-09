@@ -383,10 +383,12 @@ const PermissionsManagement = () => {
           {/* ── Left: User List ── */}
           <div style={styles.userListWrap} className="pm-userlist">
             <div style={styles.userListHeader}>Staff Users · {visibleUsers.length}{q ? ` of ${users.length}` : ''}</div>
-            <div style={{ position: 'relative', padding: '0.6rem 0.6rem 0' }}>
-              <Users size={14} style={{ position: 'absolute', left: '1.25rem', top: '50%', transform: 'translateY(-10%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
-              <input className="pm-search" type="search" placeholder="Search name or email…" value={query}
-                onChange={(e) => setQuery(e.target.value)} aria-label="Search staff users" />
+            <div style={{ padding: '0.6rem 0.6rem 0' }}>
+              <div style={{ position: 'relative' }}>
+                <Users size={14} style={{ position: 'absolute', left: '0.7rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                <input className="pm-search" type="search" placeholder="Search name or email…" value={query}
+                  onChange={(e) => setQuery(e.target.value)} aria-label="Search staff users" />
+              </div>
             </div>
             <div style={styles.userList}>
               {visibleUsers.length === 0 && (
