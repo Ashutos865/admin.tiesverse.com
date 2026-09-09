@@ -54,6 +54,11 @@ TURNSTILE_EXEMPT_ORIGINS = os.environ.get('TURNSTILE_EXEMPT_ORIGINS', '')
 # accident. Nothing about the website changes either way.
 PUSH_ENABLED = os.environ.get('PUSH_ENABLED', '').lower() in ('1', 'true', 'yes', 'on')
 FCM_SERVER_KEY = os.environ.get('FCM_SERVER_KEY', '')
+
+# The phone app, offered to signed-in crew from the panel. Empty means "not
+# published yet", which the page says plainly rather than erroring.
+APP_APK_PATH = os.environ.get('APP_APK_PATH', '')
+APP_APK_VERSION = os.environ.get('APP_APK_VERSION', '1.0')
 # Google sign-in on forms.tiesverse.com (its own OAuth client, 29 Aug 2026)
 FORM_PORTAL_GOOGLE_CLIENT_ID = os.environ.get('FORM_PORTAL_GOOGLE_CLIENT_ID', '')
 

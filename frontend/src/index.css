@@ -2035,3 +2035,9 @@ tr:hover td {
 .answers-samples{max-height:220px;overflow-y:auto;margin:6px 0 0;padding-left:18px;font-size:13px}
 .answers-samples li{margin:3px 0;color:var(--text-main)}
 .answers-empty{font-size:13px;color:var(--text-muted)}
+
+/* The Content Calendar's "Phone app" button: on a narrow screen the header is
+   already crowded, so the icon carries it alone. */
+@media (max-width: 640px) {
+  .cc-app-label { display: none; }
+}

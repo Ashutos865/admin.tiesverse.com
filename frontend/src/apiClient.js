@@ -989,6 +989,10 @@ export const monitorCsvUrl        = ()          => `${API_URL}/api/nimble/export
 // ─────────────────────────────────────────────────────────────────────────────
 // CONTENT CALENDAR (content_app) — the Content team's planning workspace.
 // ─────────────────────────────────────────────────────────────────────────────
+// The phone app, offered to signed-in crew (content_app/app_download.py).
+export const getAppInfo = () => adminFetch('/api/content/app/info/').catch((e) => ({ error: e?.message || 'Could not check.' }));
+export const downloadApp = () => downloadFile('/api/content/app/download/', 'tiesverse-content.apk');
+
 export const getContentBoard = (mine = false, archived = false) =>
     adminFetch('/api/content/board/?' + new URLSearchParams({ ...(mine ? { mine: '1' } : {}), ...(archived ? { archived: 'true' } : {}) }));
 export const listContentItems      = (params = '') => adminFetch(`/api/content/items${params ? `?${params}` : ''}`);

@@ -1,6 +1,7 @@
 from django.urls import path
 from rest_framework.routers import SimpleRouter
 
+from .app_download import app_download, app_info
 from .views import (
     ContentActivityView, ContentArchiveView, ContentBoardView, ContentCategoryViewSet,
     ContentItemViewSet, ContentPublishMediaView,
@@ -19,6 +20,9 @@ urlpatterns = [
     # The phone app registering itself for notifications. Nothing on the
     # website calls this.
     path('push/device/', PushDeviceView.as_view(), name='content-push-device'),
+    # The phone app itself, for the crew to install. Signed in only.
+    path('app/info/', app_info, name='content-app-info'),
+    path('app/download/', app_download, name='content-app-download'),
     path('whatsapp/', WhatsAppStatusView.as_view(), name='content-whatsapp'),
     path('items/<int:pk>/move/', ContentMoveView.as_view(), name='content-move'),
     path('items/<int:pk>/reschedule/', ContentRescheduleView.as_view(), name='content-reschedule'),
