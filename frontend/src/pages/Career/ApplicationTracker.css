@@ -40,7 +40,12 @@
 
 .application-search {
   width: 100%;
-  padding-left: 38px;
+  /* !important: the global input rule in index.css (a long :not() chain) has
+     higher specificity than this class and was resetting the padding, which
+     put the search icon on top of the placeholder text. max() keeps the
+     clearance under zoom or a scaled font. */
+  padding-left: max(38px, 2.6em) !important;
+  text-overflow: ellipsis;
 }
 
 .application-search-icon {

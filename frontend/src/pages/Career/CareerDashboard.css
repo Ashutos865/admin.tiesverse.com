@@ -216,7 +216,7 @@
   height: 40px;
   /* Left padding clears the icon; use max() so it never collapses under zoom
      or a scaled-up font (keeps the icon from overlapping the placeholder). */
-  padding: 0 13px 0 max(38px, 2.6em);
+  padding: 0 13px 0 max(38px, 2.6em) !important; /* beats the global :not() input rule in index.css */
   border: 1px solid var(--outline-variant);
   border-radius: 9px;
   background: var(--surface-container-lowest);
