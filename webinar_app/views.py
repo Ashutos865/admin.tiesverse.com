@@ -2820,7 +2820,7 @@ def webinar_broadcast(request):
     Records one EmailSendLog per recipient + one aggregate EmailCampaign.
     """
     from accounts_app.models import EmailSendLog, EmailCampaign
-    from config.email_templates import get_template, render_tokens, resolve_from
+    from config.email_templates import get_template, render_tokens, resolve_from, variable_defaults
     from config.email_utils import send_email
     from webinar_app import certificates as _wc
 
@@ -3210,7 +3210,16 @@ def webinar_broadcast(request):
         )
         enqueue_campaign(campaign.id, {
             'recipients': job_recipients,
-            'defaults': dict(extra or {}),
+            # The SAME tokens the inline send gives a template — the template's
+            # declared defaults, the event's title/type, then anything typed on
+            # the send screen. The worker only ever saw `extra`, so a queued
+            # send rendered {{topic}} / declared variables as blanks while the
+            # inline test of the same template looked perfect.
+            'defaults': {
+                **variable_defaults(getattr(tpl, 'variables', None)),
+                'topic': event_title, 'event_title': event_title, 'event_type': event_type,
+                **dict(extra or {}),
+            },
             'subject_src': subject_override or tpl.subject,
             'body_src': tpl.body_html,
             # This is the From header the worker sends with, not a label:
