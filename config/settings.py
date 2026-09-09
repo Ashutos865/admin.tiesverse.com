@@ -47,6 +47,10 @@ TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '')
 # it changes nothing by default (empty), and lets a client with no widget of
 # its own (the phone app) be allowed in deliberately.
 TURNSTILE_EXEMPT_ORIGINS = os.environ.get('TURNSTILE_EXEMPT_ORIGINS', '')
+# The Android app cannot show a Turnstile widget and sends no Origin header
+# (a native HTTP call is not a web page), so it identifies itself with this
+# shared secret. Empty means no app exemption at all — fail closed.
+APP_CLIENT_SECRET = os.environ.get('APP_CLIENT_SECRET', '')
 
 # ── Phone notifications (content_app/push.py) ────────────────────────────
 # Sending is free: Firebase Cloud Messaging charges nothing at any volume.

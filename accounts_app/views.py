@@ -238,11 +238,16 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     throttle_scope = 'login'
 
     def post(self, request, *args, **kwargs):
-        from config.turnstile import verify_turnstile, origin_exempt_from_turnstile
-        # The docs site (docs.tiesverse.com) logs in with the same accounts but has
-        # no Turnstile widget; exempt its origin. Password remains the real factor,
-        # and the admin panel still enforces Turnstile.
-        if not origin_exempt_from_turnstile(request):
+        from config.turnstile import (verify_turnstile, origin_exempt_from_turnstile,
+                                      app_exempt_from_turnstile)
+        # Two clients cannot show a Turnstile widget, and both are ours:
+        #   • the docs site, a browser page on a known origin;
+        #   • the Android app, which makes native calls carrying no Origin at
+        #     all, so it proves itself with a shared secret header instead.
+        # In both cases the password stays the real factor and the login
+        # throttle still applies. The admin panel itself is unchanged: it has
+        # the widget, and it must still pass it.
+        if not (origin_exempt_from_turnstile(request) or app_exempt_from_turnstile(request)):
             if not verify_turnstile(request, request.data.get('cf_turnstile_token') or ''):
                 return response.Response(
                     {'detail': 'Human verification failed. Please try again.'}, status=403)
