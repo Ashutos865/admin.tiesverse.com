@@ -1683,6 +1683,17 @@ function EmailsTab({ item, showToast }) {
     getAutoCertificates(item.title || eKey, item.id).then((d) => { if (alive && d && !d.error) setAuto(d); });
     return () => { alive = false; };
   }, [item.id, item.title, eKey]);
+  // While a certificate send is queued, keep the counts moving: the worker
+  // checkpoints every recipient, so a refresh every few seconds shows real
+  // progress instead of "Sent" with nothing behind it.
+  const deliveryActive = !!auto?.delivery?.campaign?.active;
+  useEffect(() => {
+    if (!deliveryActive) return undefined;
+    const t = setInterval(() => {
+      getAutoCertificates(item.title || eKey, item.id).then((d) => { if (d && !d.error) setAuto(d); });
+    }, 6000);
+    return () => clearInterval(t);
+  }, [deliveryActive, item.id, item.title, eKey]);
   const patchAuto = async (patch) => {
     setAutoBusy(true);
     const d = await saveAutoCertificates({ event_key: item.title || eKey, event_pk: item.id, ...patch });
@@ -2074,7 +2085,7 @@ function EmailsTab({ item, showToast }) {
                 )} />
             ))}
             <AutoRow icon="🎓" title="Certificates" when={auto.due_at ? `${fmt(auto.due_at)} · ${auto.delay_hours} h after the start` : 'Needs a start time on the Details tab'}
-              status={auto.sent_at ? <Pill tone="ok">{auto.note || `Sent ${fmt(auto.sent_at)}`}</Pill> : !auto.enabled ? <Pill tone="warn">Off</Pill> : auto.note ? <Pill tone="warn">{auto.note}</Pill> : <Pill tone="info">Scheduled</Pill>}
+              status={deliveryPill(auto, fmt)}
               controls={(
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
                   <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!!auto.enabled} disabled={autoBusy} onChange={(e) => patchAuto({ enabled: e.target.checked })} />
@@ -2137,6 +2148,7 @@ function EmailsTab({ item, showToast }) {
                   <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy} onClick={() => patchAuto({ reset: true })}>Send again to anyone new</button>
                 )}
               </div>
+              <DeliveryReport delivery={auto.delivery} fmt={fmt} title={item.title || eKey} />
             </AutoRow>
           </div>
         )}
@@ -2564,6 +2576,95 @@ const AutoRow = ({ icon, title, when, status, controls, children }) => (
     {children && <div style={{ marginTop: 10, paddingLeft: 26 }}>{children}</div>}
   </div>
 );
+
+/* The Certificates row's status pill, from the live delivery numbers rather
+   than the note written when the send was queued: "Sent 28 of 29 · 1 skipped",
+   "Sending 12 / 29…" while the worker runs, or the scheduling state. */
+function deliveryPill(auto, fmt) {
+  const d = auto.delivery || {};
+  const c = d.campaign;
+  if (c && c.active) return <Pill tone="info">Sending {c.processed_count || 0} / {c.recipient_count || 0}…</Pill>;
+  if (d.total > 0) {
+    const bad = (d.bounced || 0) + (d.failed || 0);
+    const bits = [`Sent ${d.sent} of ${d.total}`];
+    if (d.skipped) bits.push(`${d.skipped} skipped`);
+    if (bad) bits.push(`${bad} failed`);
+    return <Pill tone={bad ? 'warn' : 'ok'}>{bits.join(' · ')}</Pill>;
+  }
+  if (auto.sent_at) return <Pill tone="warn">{auto.note || `Marked sent ${fmt(auto.sent_at)} — nothing in the mail log`}</Pill>;
+  if (!auto.enabled) return <Pill tone="warn">Off</Pill>;
+  if (auto.note) return <Pill tone="warn">{auto.note}</Pill>;
+  return <Pill tone="info">Scheduled</Pill>;
+}
+
+/* Who got the certificate mail, who did not, and why — one row per person
+   (their latest attempt), with a CSV for anyone who wants to analyse it. */
+const DeliveryReport = React.memo(function DeliveryReport({ delivery, fmt, title }) {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState('all');
+  if (!delivery || !delivery.total) return null;
+  const c = delivery.campaign;
+  const tones = { sent: '#15803d', skipped: '#b45309', bounced: '#b91c1c', failed: '#b91c1c' };
+  const labels = { sent: 'Sent', skipped: 'Skipped', bounced: 'Bounced', failed: 'Failed' };
+  const rows = (delivery.rows || []).filter((r) => filter === 'all' || r.status === filter);
+  const stat = (key, n, color) => (
+    <button type="button" onClick={() => { setFilter(filter === key ? 'all' : key); setOpen(true); }}
+      style={{ flex: '1 1 90px', textAlign: 'left', cursor: 'pointer', background: filter === key ? 'rgba(99,102,241,.08)' : '#f8f8fb', border: `1px solid ${filter === key ? '#6366f1' : '#ececf3'}`, borderRadius: 9, padding: '8px 10px' }}>
+      <div style={{ fontSize: 18, fontWeight: 800, lineHeight: 1, color }}>{n}</div>
+      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: '#8a8aa0', marginTop: 4 }}>{labels[key]}</div>
+    </button>
+  );
+  const downloadCsv = () => {
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [['Name', 'Email', 'Status', 'Certificate number', 'Sent at', 'Reason'].map(esc).join(',')];
+    (delivery.rows || []).forEach((r) => lines.push([r.name, r.email, labels[r.status] || r.status, r.certificate_id, r.sent_at ? fmt(r.sent_at) : '', r.reason].map(esc).join(',')));
+    const blob = new Blob([`﻿${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `certificates-${String(title || 'webinar').replace(/[^a-z0-9]+/gi, '-').slice(0, 60)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  return (
+    <div style={{ marginTop: 12, borderTop: '1px dashed #e4e4ee', paddingTop: 10 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+        <strong style={{ fontSize: 12.5 }}>Delivery</strong>
+        <span style={{ fontSize: 12, color: '#6b6b80', flex: '1 1 200px' }}>
+          {delivery.total} {delivery.total === 1 ? 'person' : 'people'}
+          {delivery.last_sent_at ? ` · last mail ${fmt(delivery.last_sent_at)}` : ''}
+          {c && c.active ? ` · sending now, ${c.processed_count || 0} of ${c.recipient_count || 0} done` : ''}
+        </span>
+        <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setOpen((o) => !o)}>{open ? 'Hide list' : 'Show list'}</button>
+        <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={downloadCsv}>Download CSV</button>
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {stat('sent', delivery.sent || 0, tones.sent)}
+        {stat('skipped', delivery.skipped || 0, tones.skipped)}
+        {stat('bounced', delivery.bounced || 0, tones.bounced)}
+        {stat('failed', delivery.failed || 0, tones.failed)}
+      </div>
+      {open && (
+        <div className="ww-reg-wrap" style={{ marginTop: 10 }}>
+          <table className="ww-reg-table">
+            <thead><tr><th>Recipient</th><th>Status</th><th>Certificate number</th><th>Sent</th><th>Reason</th></tr></thead>
+            <tbody>
+              {rows.length === 0 && <tr><td colSpan={5} style={{ color: '#8a8aa0', fontSize: 12.5 }}>Nobody in this group.</td></tr>}
+              {rows.map((r) => (
+                <tr key={r.email}>
+                  <td><strong>{r.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{r.email}</span></td>
+                  <td><span style={{ fontWeight: 700, fontSize: 12.5, color: tones[r.status] || '#3a3a4d' }}>{labels[r.status] || r.status}</span></td>
+                  <td style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 600 }}>{r.certificate_id || '—'}</td>
+                  <td style={{ fontSize: 12.5 }}>{r.sent_at ? fmt(r.sent_at) : '—'}</td>
+                  <td style={{ fontSize: 12, color: '#6a6a80', maxWidth: 320 }}>{r.reason || ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+});
 
 const HistoryRecipients = React.memo(function HistoryRecipients({ recipients, fmt }) {
   return (

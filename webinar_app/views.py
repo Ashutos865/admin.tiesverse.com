@@ -4285,6 +4285,86 @@ def webinar_certificates(request):
         return Response({'error': f'Could not load certificates: {exc}'[:300]}, status=503)
 
 
+CERT_MAIL_KEY = 'custom_webinar_certificate'
+IST = __import__('zoneinfo').ZoneInfo('Asia/Kolkata')
+
+
+def _event_log_keys(ev):
+    """Every form under which this webinar's certificate mails were logged.
+    The log holds the title (the Emails tab and the worker, which cuts it at
+    120), a slug (older inline sends), and straight-vs-curly apostrophe
+    variants of the same title — so the match is by folded text, the same
+    rule the certificate module uses to tell events apart."""
+    from accounts_app.models import EmailSendLog
+    from webinar_app.certificates import same_event
+    seen = EmailSendLog.objects.filter(template_key=CERT_MAIL_KEY).values_list('event_key', flat=True).distinct()
+    return [k for k in set(seen) if k and same_event(k, ev.title)]
+
+
+def _certificate_delivery(ev, with_rows=True):
+    """Where this webinar's certificate mails stand, from the mail log: one
+    row per person (their latest attempt), counted as sent / skipped / bounced
+    / failed, plus the latest queued campaign's progress while it runs. Test
+    sends (TEST- numbers) are not counted."""
+    from accounts_app.models import EmailSendLog, EmailCampaign
+    from webinar_app.certificates import same_event
+    keys = _event_log_keys(ev)
+    qs = (EmailSendLog.objects.filter(template_key=CERT_MAIL_KEY, event_key__in=keys)
+          .exclude(certificate_id__startswith='TEST-')
+          .order_by('-sent_at', '-id')
+          .values('recipient_email', 'recipient_name', 'status', 'certificate_id', 'sent_at', 'error'))
+    latest = {}
+    for r in qs[:5000]:
+        em = (r['recipient_email'] or '').strip().lower()
+        if em and em not in latest:
+            latest[em] = r
+
+    def bucket(st):
+        st = (st or '').lower()
+        if st in ('sent', 'delivered'):
+            return 'sent'
+        if st in ('bounced', 'complained'):
+            return 'bounced'
+        if st == 'skipped':
+            return 'skipped'
+        return 'failed'
+
+    counts = {'sent': 0, 'bounced': 0, 'failed': 0, 'skipped': 0}
+    rows = []
+    for em, r in latest.items():
+        b = bucket(r['status'])
+        counts[b] += 1
+        rows.append({'email': em, 'name': r['recipient_name'] or '', 'status': b,
+                     'certificate_id': r['certificate_id'] or '',
+                     'sent_at': r['sent_at'].isoformat() if r['sent_at'] else '',
+                     'reason': (r['error'] or '')[:200]})
+    order = {'failed': 0, 'bounced': 1, 'skipped': 2, 'sent': 3}
+    rows.sort(key=lambda x: (order[x['status']], x['name'].lower(), x['email']))
+
+    # The latest certificate campaign for THIS webinar — matched by folded
+    # title too, so a send queued seconds ago (nothing logged yet) still shows
+    # its progress. An event with no campaign gets None, never someone else's.
+    camp = None
+    for c in EmailCampaign.objects.filter(job_config__tpl_key=CERT_MAIL_KEY).order_by('-id')[:300]:
+        if same_event((c.job_config or {}).get('event_key'), ev.title):
+            camp = c
+            break
+    campaign = None
+    if camp is not None:
+        campaign = {
+            'id': camp.id, 'status': camp.status,
+            'active': camp.status in ('queued', 'running'),
+            'recipient_count': camp.recipient_count, 'processed_count': camp.processed_count,
+            'sent_count': camp.sent_count, 'failed_count': camp.failed_count, 'skipped_count': camp.skipped_count,
+            'created_at': camp.created_at.isoformat() if camp.created_at else '',
+            'updated_at': camp.updated_at.isoformat() if camp.updated_at else '',
+        }
+    last = max((r['sent_at'] for r in latest.values() if r['sent_at']), default=None)
+    return {'total': len(latest), **counts,
+            'last_sent_at': last.isoformat() if last else '',
+            'campaign': campaign, 'rows': rows if with_rows else []}
+
+
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
 @require_webinar_cap('send_emails')
@@ -4345,7 +4425,7 @@ def webinar_auto_certificates(request):
             if result.get('error'):
                 return Response({'error': result['error']}, status=502)
             total = result.get('total', 0)
-            note = (f'Sent now on {_tz.localtime(_tz.now()):%d %b %Y %H:%M} to {total} '
+            note = (f'Sent now on {_tz.now().astimezone(IST):%d %b %Y %H:%M} to {total} '
                     f'{"attendee" if aud == "attended" else "registrant"}{"" if total == 1 else "s"}')
             if result.get('already_sent'):
                 note += f' ({result["already_sent"]} already had it)'
@@ -4391,6 +4471,7 @@ def webinar_auto_certificates(request):
         'attachments': list(ev.auto_certificates_attachments or []),
         'reminders_paused': bool(ev.reminders_paused),
         'reminders': reminders,
+        'delivery': _certificate_delivery(ev),
         **(getattr(request, '_test_result', None) or {}),
     })
 

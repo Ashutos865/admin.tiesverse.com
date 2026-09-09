@@ -137,7 +137,8 @@ class Command(BaseCommand):
                 self.stdout.write(f'{label}: FAILED {result["error"]}')
                 continue
             total = result.get('total', len(people))
-            note = (f'Sent automatically on {timezone.localtime(now):%d %b %Y %H:%M} to {total} '
+            from webinar_app.views import IST
+            note = (f'Sent automatically on {now.astimezone(IST):%d %b %Y %H:%M} to {total} '
                     f'{"attendee" if audience == "attended" else "registrant"}{"" if total == 1 else "s"}')
             if result.get('already_sent'):
                 note += f' ({result["already_sent"]} already had it)'
