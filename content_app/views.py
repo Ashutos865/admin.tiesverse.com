@@ -10,6 +10,8 @@ Access follows career_app.access.get_content_calendar_access:
   member -> create, and edit items they are assigned to
   none   -> 403
 """
+import re
+
 from django.conf import settings
 from django.db.models import Prefetch, Q
 from rest_framework import permissions, status, viewsets
@@ -60,7 +62,36 @@ class ContentPermission(permissions.BasePermission):
                 or obj.graphics_assignees.filter(pk=member.pk).exists())
 
 
-PICKER_DEPARTMENTS = {'content', 'graphic', 'social media'}
+def _norm_dept(name):
+    """'Social Media' / 'social-media' / 'Graphics' → 'socialmedia' / 'graphics'."""
+    return re.sub(r'[^a-z]', '', str(name or '').lower())
+
+
+def picker_departments():
+    """The departments the assignee pickers offer — from settings
+    (CONTENT_PICKER_DEPARTMENTS, comma-separated), not a literal in code, so
+    a renamed department is a one-line config change. Matching ignores
+    case, spaces and punctuation, and a plural still matches ('Graphics'
+    for 'graphic')."""
+    raw = getattr(settings, 'CONTENT_PICKER_DEPARTMENTS', None) or 'Content,Graphic,Graphics,Social Media'
+    if isinstance(raw, str):
+        raw = raw.split(',')
+    return {_norm_dept(x) for x in raw if _norm_dept(x)}
+
+
+def in_picker_departments(departments):
+    wanted = picker_departments()
+    for d in (departments or []):
+        n = _norm_dept(d)
+        if not n:
+            continue
+        if n in wanted or n.rstrip('s') in wanted or any(w.rstrip('s') == n.rstrip('s') for w in wanted):
+            return True
+    return False
+
+
+# Kept for anything that imported the old literal; the live rule is above.
+PICKER_DEPARTMENTS = picker_departments()
 
 
 def _members_qs():
@@ -75,9 +106,7 @@ def _members_qs():
             .filter(status='verified')
             .only('id', 'candidate_name', 'candidate_email', 'crew_id', 'assigned_departments')
             .order_by('candidate_name'))
-    return [r for r in rows
-            if any(str(d).strip().lower() in PICKER_DEPARTMENTS
-                   for d in (r.assigned_departments or []))]
+    return [r for r in rows if in_picker_departments(r.assigned_departments)]
 
 
 def avatar_map(member_ids):
@@ -263,7 +292,7 @@ class ContentRescheduleView(APIView):
 
 
 class ContentActivityView(APIView):
-    """GET — the history timeline for one item."""
+    """GET — the history timeline for one item. POST {text} — a comment on it."""
     permission_classes = [IsAuthenticated, ContentPermission]
 
     def get(self, request, pk):
@@ -272,6 +301,31 @@ class ContentActivityView(APIView):
             return Response({'error': 'Not found.'}, status=404)
         rows = item.activity.all()[:100]
         return Response({'activity': ContentActivitySerializer(rows, many=True).data})
+
+    def post(self, request, pk):
+        """A comment: the 'commented' verb the model always had and nothing
+        wrote. Anyone on the calendar may comment on an item they can see;
+        an assignee-tier user only on items they are on."""
+        item = ContentItem.objects.filter(pk=pk).first()
+        if not item:
+            return Response({'error': 'Not found.'}, status=404)
+        tier, member = _tier(request.user)
+        if tier == 'assignee':
+            on_it = member is not None and (
+                item.content_assignees.filter(pk=member.pk).exists()
+                or item.editor_assignees.filter(pk=member.pk).exists()
+                or item.graphics_assignees.filter(pk=member.pk).exists())
+            if not on_it:
+                return Response({'error': 'You can only comment on items you are assigned to.'}, status=403)
+        elif tier not in ('full', 'member'):
+            return Response({'error': 'You do not have access to the Content Calendar.'}, status=403)
+        text = str((request.data or {}).get('text') or '').strip()
+        if not text:
+            return Response({'error': 'Write something first.'}, status=400)
+        row = services.log(item, 'commented', text[:2000], actor=request.user)
+        if row is None:
+            return Response({'error': 'The comment could not be saved.'}, status=500)
+        return Response({'activity': ContentActivitySerializer(row).data}, status=201)
 
 
 class WhatsAppStatusView(APIView):
