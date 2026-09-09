@@ -47,6 +47,13 @@ TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '')
 # it changes nothing by default (empty), and lets a client with no widget of
 # its own (the phone app) be allowed in deliberately.
 TURNSTILE_EXEMPT_ORIGINS = os.environ.get('TURNSTILE_EXEMPT_ORIGINS', '')
+
+# ── Phone notifications (content_app/push.py) ────────────────────────────
+# Sending is free: Firebase Cloud Messaging charges nothing at any volume.
+# OFF unless switched on AND a key is present, so it cannot send anything by
+# accident. Nothing about the website changes either way.
+PUSH_ENABLED = os.environ.get('PUSH_ENABLED', '').lower() in ('1', 'true', 'yes', 'on')
+FCM_SERVER_KEY = os.environ.get('FCM_SERVER_KEY', '')
 # Google sign-in on forms.tiesverse.com (its own OAuth client, 29 Aug 2026)
 FORM_PORTAL_GOOGLE_CLIENT_ID = os.environ.get('FORM_PORTAL_GOOGLE_CLIENT_ID', '')
 

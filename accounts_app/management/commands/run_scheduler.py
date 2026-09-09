@@ -266,6 +266,9 @@ LANES = [
     # After the reminders, so a term that ends today has already had its
     # warning, and a decision made this morning still wins.
     Lane('end_internships', 'end_internships', daily_at='09:00'),
+    # 'Due tomorrow' for content items. Sends nothing while notifications
+    # are off, so this lane is harmless until they are switched on.
+    Lane('content_due_reminders', 'content_due_reminders', daily_at='09:15'),
     Lane('crew_alerts', 'crew_alerts', daily_at='00:55'),
     Lane('iwt_outreach_sync', 'iwt_webinar_outreach', daily_at='01:05', args=('--sync',)),
     Lane('sqlite_maintenance', _sqlite_maintenance, daily_at='02:30', timeout=900),

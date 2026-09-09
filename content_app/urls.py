@@ -5,6 +5,7 @@ from .views import (
     ContentActivityView, ContentArchiveView, ContentBoardView, ContentCategoryViewSet,
     ContentItemViewSet, ContentPublishMediaView,
     ContentMoveView, ContentRescheduleView,
+    PushDeviceView,
     WhatsAppStatusView,
 )
 
@@ -15,6 +16,9 @@ router.register(r'categories', ContentCategoryViewSet, basename='content-categor
 
 urlpatterns = [
     path('board/', ContentBoardView.as_view(), name='content-board'),
+    # The phone app registering itself for notifications. Nothing on the
+    # website calls this.
+    path('push/device/', PushDeviceView.as_view(), name='content-push-device'),
     path('whatsapp/', WhatsAppStatusView.as_view(), name='content-whatsapp'),
     path('items/<int:pk>/move/', ContentMoveView.as_view(), name='content-move'),
     path('items/<int:pk>/reschedule/', ContentRescheduleView.as_view(), name='content-reschedule'),

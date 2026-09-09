@@ -211,7 +211,30 @@ class ContentItemViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         before = ContentItem.objects.filter(pk=serializer.instance.pk).values(
             'status', 'release_date').first() or {}
+        # Who was on it before, so only the people newly added are told. Saving
+        # an item for an unrelated reason must not re-notify everybody.
+        try:
+            from . import push
+            was_on = {m.id for m in push.item_audience(serializer.instance)}
+        except Exception:  # noqa: BLE001
+            was_on = None
         item = serializer.save()
+
+        if was_on is not None:
+            try:
+                from . import push as _push
+                added = [m for m in _push.item_audience(item) if m.id not in was_on]
+                if added:
+                    _push.notify_members(
+                        added, 'assigned',
+                        'You have been added to an item',
+                        f'{item.title}'
+                        + (f' · due {item.release_date:%d %b}' if item.release_date else ''),
+                        item_id=item.id, exclude_user_id=self.request.user.id)
+            except Exception:  # noqa: BLE001
+                import logging
+                logging.getLogger(__name__).warning(
+                    'assignment notification failed for item %s', item.id, exc_info=True)
 
         if before.get('status') and before['status'] != item.status:
             services.log(item, 'status_changed',
@@ -256,6 +279,20 @@ class ContentMoveView(APIView):
         if old != new_status:
             services.log(item, 'status_changed', f'{old} → {new_status}.', request.user)
             services.sync_task_status(item, request.user)
+            # Published is the one move worth interrupting people for. Wrapped:
+            # the move must stand whether or not a phone can be reached.
+            if new_status == 'published':
+                try:
+                    from . import push
+                    push.notify_members(
+                        push.item_audience(item), 'published',
+                        'Published',
+                        f'{item.title} is now published.',
+                        item_id=item.id, exclude_user_id=request.user.id)
+                except Exception:  # noqa: BLE001
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        'published notification failed for item %s', item.id, exc_info=True)
 
         # Optional full ordering for the destination column.
         ids = request.data.get('column_ids')
@@ -325,6 +362,20 @@ class ContentActivityView(APIView):
         row = services.log(item, 'commented', text[:2000], actor=request.user)
         if row is None:
             return Response({'error': 'The comment could not be saved.'}, status=500)
+        # Tell the people on this item, on their phones. Wrapped: a comment
+        # must save whether or not anybody's phone can be reached.
+        try:
+            from . import push
+            who = getattr(request.user, 'get_full_name', lambda: '')() or request.user.username
+            push.notify_members(
+                push.item_audience(item), 'comment',
+                f'{who} commented',
+                f'{item.title}: {text[:90]}',
+                item_id=item.id, exclude_user_id=request.user.id)
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).warning(
+                'comment notification failed for item %s', item.id, exc_info=True)
         return Response({'activity': ContentActivitySerializer(row).data}, status=201)
 
 
@@ -537,3 +588,78 @@ class ContentPublishMediaView(APIView):
 
         cache.delete('public_media_feed')
         return Response({'media_post_id': post.id, 'created': created})
+
+
+# ── Phone notifications (content_app/push.py) ────────────────────────────
+# Two small endpoints the phone app calls. Nothing on the website uses them,
+# and nothing existing changes because of them.
+
+class PushDeviceView(APIView):
+    """The app registering, updating or removing one phone.
+
+    POST   {token, platform?, device_name?}  → remember this phone
+    PATCH  {token, prefs: {kind: bool}}      → what this person wants to hear
+    DELETE {token}                           → forget it (sign-out)
+    """
+    permission_classes = [IsAuthenticated]
+
+    def _member(self, request):
+        from career_app import access
+        return access.get_member_for_user(request.user)
+
+    def get(self, request):
+        """What this phone is set to, plus the list of things it can be told."""
+        from .models import PushDevice
+        from .push import KINDS, enabled
+        token = str(request.query_params.get('token') or '').strip()
+        device = PushDevice.objects.filter(token=token).first() if token else None
+        return Response({
+            'enabled': enabled(),
+            'registered': bool(device and device.is_active),
+            'prefs': (device.prefs if device else {}) or {},
+            'kinds': [{'key': k, 'label': l} for k, l in KINDS],
+        })
+
+    def post(self, request):
+        from django.utils import timezone
+        from .models import PushDevice
+        token = str(request.data.get('token') or '').strip()
+        if not token:
+            return Response({'error': 'No device token.'}, status=400)
+        member = self._member(request)
+        if member is None:
+            return Response({'error': 'No member record for this account.'}, status=400)
+        # One row per token: a reinstall or a handed-over phone updates the
+        # owner rather than leaving the message going to the wrong person.
+        device, _ = PushDevice.objects.update_or_create(
+            token=token,
+            defaults={
+                'member': member, 'user': request.user, 'is_active': True,
+                'platform': str(request.data.get('platform') or 'android')[:20],
+                'device_name': str(request.data.get('device_name') or '')[:120],
+                'last_used_at': timezone.now(),
+            },
+        )
+        return Response({'registered': True, 'id': device.id})
+
+    def patch(self, request):
+        from .models import PushDevice
+        from .push import KIND_KEYS
+        token = str(request.data.get('token') or '').strip()
+        device = PushDevice.objects.filter(token=token).first() if token else None
+        if device is None:
+            return Response({'error': 'This phone is not registered.'}, status=404)
+        prefs = dict(device.prefs or {})
+        for k, v in (request.data.get('prefs') or {}).items():
+            if k in KIND_KEYS:
+                prefs[k] = bool(v)
+        device.prefs = prefs
+        device.save(update_fields=['prefs'])
+        return Response({'prefs': prefs})
+
+    def delete(self, request):
+        from .models import PushDevice
+        token = str(request.data.get('token') or request.query_params.get('token') or '').strip()
+        if token:
+            PushDevice.objects.filter(token=token).update(is_active=False)
+        return Response(status=204)

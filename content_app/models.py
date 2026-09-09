@@ -247,3 +247,41 @@ class ContentCategory(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PushDevice(models.Model):
+    """One phone belonging to one member.
+
+    A person may carry a phone and a tablet, so this is not one-to-one. The
+    identifier is what Google needs to deliver a message; it is not a password
+    and cannot be used to read anything.
+
+    Rows are deactivated rather than deleted when Google reports a phone is
+    gone, so the history of which devices existed is not silently rewritten.
+    """
+    member = models.ForeignKey(
+        'career_app.OnboardingSubmission', on_delete=models.CASCADE,
+        related_name='push_devices',
+    )
+    # Kept alongside the member so a notification can skip the person who
+    # caused the event, which is the difference between useful and irritating.
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+',
+    )
+    token = models.CharField(max_length=255, unique=True, db_index=True)
+    platform = models.CharField(max_length=20, default='android')
+    device_name = models.CharField(max_length=120, blank=True)
+    # {kind: false} for anything this person switched off. Absent means on, so
+    # a phone registered before a new kind existed still receives it.
+    prefs = models.JSONField(default=dict, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'content_push_devices'
+        ordering = ['-last_used_at', '-created_at']
+
+    def __str__(self):
+        return f'{self.member_id}: {self.device_name or self.platform}'

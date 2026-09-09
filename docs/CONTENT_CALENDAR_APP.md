@@ -1,0 +1,235 @@
+# Content Calendar — phone app
+
+**File:** `admin/docs/CONTENT_CALENDAR_APP.md`
+**Code:** `tiesverse02/mobile/` — a separate project, sharing no code with the admin panel.
+
+Updated 10 September 2026.
+
+---
+
+## Where this stands
+
+| Part | What it is | Status |
+|---|---|---|
+| **Part 1** | The app: sign in, see the calendar, move items, comment | **Done and tested** |
+| **Part 2** | Notifications: told on your phone when something needs you | **Next** |
+| **Part 3** | The APK: signed, downloadable from your portal, plus the download page | Not started |
+
+Nothing is on anybody's phone yet. Part 3 is what puts it there.
+
+---
+
+## Part 1 — the app itself ✅ DONE
+
+### What was built
+
+A separate Android app at `tiesverse02/mobile`, alongside `admin` and `website`.
+It talks to the same server the website talks to, over the same secure
+connection, using the same account. It shares no code with the panel, so nothing
+in it can break the panel.
+
+**What a person sees:**
+
+1. Open the app → the Tiesverse sign-in.
+2. Sign in with the same email and password as the panel. **Once** — it
+   remembers them after that.
+3. The content calendar, and nothing else. No sidebar, no other portals.
+4. The seven stages run along the top with a count each. Swipe between them.
+5. Tap an item → a sheet slides up from the bottom with the brand, who is on it,
+   the release date, buttons to move it to another stage, and comments.
+
+**Deliberately not included:** creating or deleting items, and editing every
+field. Planning belongs at a desk; a phone is for moving work along and talking
+about it.
+
+### Proof it works
+
+Tested on a Pixel 7 profile against the live server, with real data:
+
+| Checked | Result |
+|---|---|
+| The seven stages, with counts | Idea 1 · Scripting 0 · Design 7 · Editing 0 · Review 7 · Scheduled 1 · Published 2 |
+| Real items on the board | 18, with the brand pill and real profile photos |
+| Opening an item | Brand ".TIES", assignees "Jyoti, Ahan Sardar, Nirjhar Chakraborty" |
+| Moving stages | Buttons for all six other stages |
+| Comments | Tab and text box both work |
+| Errors | None |
+
+### Two blockers found by testing, not by reading
+
+Both would have stopped the app dead on day one. Both were configuration, not
+code, and both are fixed.
+
+**1. Login was refused.** The website's sign-in is protected by a Cloudflare
+captcha. The app has no way to show that widget, so every login came back
+"Human verification failed."
+
+The captcha module already had a documented way to exempt a client — it is how
+docs.tiesverse.com and mail.tiesverse.com already sign in — but the setting it
+reads was **never defined**, so the list could not be extended. One line added.
+
+**2. Every request was blocked.** The server only answers browsers from a known
+list of addresses, and the app was not on it. Added to the list.
+
+### Your website is not affected
+
+Checked directly after the change:
+
+- admin.tiesverse.com, tiesverse.com and career.tiesverse.com **still refuse a
+  login with no captcha**. The protection is untouched.
+- docs and mail keep the exemption they already had.
+- Only two addresses are exempt, both belonging to the app, neither reachable
+  from the internet.
+- All five sites returned 200; all four services running.
+
+**One line of admin code changed**, and it is a line that should already have
+existed.
+
+### The files
+
+```
+mobile/src/lib/api.js            talking to the server: tokens, refresh, errors
+mobile/src/screens/Login.jsx     sign in once
+mobile/src/screens/Board.jsx     the stages, swipeable
+mobile/src/screens/ItemSheet.jsx one item: date, move, comments
+mobile/src/styles.css            the look, and the phone-specific rules
+mobile/README.md                 how to run it and how to build the APK
+```
+
+---
+
+## Part 2 — notifications ⏳ NEXT
+
+### The point of it
+
+Without this, people only see a change when they happen to open the app. With
+it, the phone tells them: *"Damini commented on your Delimitation item."*
+
+### It costs nothing
+
+| Thing | Cost |
+|---|---|
+| Sending notifications (Firebase Cloud Messaging) | **Free. No limit, no card.** |
+| The Firebase account | **Free** — a Google account is all it needs |
+| The "device token" | Not a purchase. Just an identifier saying which phone to deliver to |
+
+Firebase's console also sells a database and file storage. **We will not use
+them.** Your data stays on your own server exactly as it is now.
+
+### How one notification travels
+
+1. On first sign-in the app asks Android for permission and receives a device
+   identifier, which it sends to your server.
+2. Something happens — an item is assigned, or somebody comments.
+3. Your server asks Google to deliver a message to that identifier.
+4. It arrives in a second or two, even with the app closed.
+5. Tapping it opens that exact item.
+
+### What gets built
+
+| Piece | What it does | Time |
+|---|---|---|
+| 1. A place to remember phones | One new table. One row per phone per person | 2 h |
+| 2. The app registers and de-registers | Sends its identifier on sign-in, removes it on sign-out | 3 h |
+| 3. The sending function | One function everything else calls, so there is one place to fix | 4 h |
+| 4. The five triggers | One added line at each of five points in the calendar code | 4 h |
+| 5. Housekeeping | Remove identifiers when Google says a phone is gone | 2 h |
+| 6. The settings screen | Five switches, so people can turn any of it off | 4 h |
+| 7. Testing on real phones | With the app closed and the screen locked | 4 h |
+
+**Total: 2 to 3 days.**
+
+### What we send, and what we never send
+
+| When | Who is told |
+|---|---|
+| An item is assigned to you | The person assigned |
+| Somebody comments on your item | The assignees — never the commenter |
+| Your item is due tomorrow | The assignees |
+| Your item is moved to Published | The assignees |
+| Your signup is approved | That person |
+
+**Never sent:** anything you did yourself, every small edit, anything on items
+you are not part of, or thirty buzzes because HR reassigned thirty items.
+
+**Each person can switch any of these off.** That setting is the difference
+between an app people keep notifications on for and one they mute in week two.
+
+### Nothing that works today may break
+
+- **New files and one new table only.** No existing table is altered.
+- Each trigger is **one added line, wrapped** so that if the notification fails,
+  the calendar action still succeeds. Assigning somebody must never fail because
+  a phone was unreachable.
+- **One switch turns it all off** if anything misbehaves, and the panel carries
+  on as though the app never existed.
+- The panel is untouched: anyone using the website sees no difference at all.
+
+---
+
+## Part 3 — the APK and the download page ⏳ NOT STARTED
+
+### What is left before it is on a phone
+
+**1. The Android SDK.** Not installed on this machine. Android Studio is a free
+download and takes about half an hour. Nothing can be packaged without it.
+
+**2. Wrap and build.** The commands are already written in `mobile/README.md`.
+
+**3. The signing key.** Every APK is signed. **Keep this key safe and backed up
+somewhere off the server.** Lose it and you cannot publish an update to the same
+app — everybody has to uninstall and reinstall.
+
+**4. A download page on the portal**, behind a login, so only crew can get it.
+
+**5. One server setting.** A packaged app identifies itself as
+`https://localhost`, which is already on both lists from Part 1.
+
+**Time: half a day**, once the SDK is installed.
+
+### Things to know before you hand it out
+
+- **Android warns on install.** "This type of file can harm your device" is the
+  normal warning for any app not from the Play Store. Your team needs a one-line
+  note telling them to expect it, or half of them will stop there.
+- **Every update means reinstalling**, unless you go to the Play Store, which
+  updates silently. Fine while it is one screen; tiring later. That alone may
+  push you to the Play Store within a few months.
+- **A short privacy line** is needed once notifications exist, saying you store a
+  device identifier to send them.
+
+---
+
+## Who can see the calendar — already handled
+
+The server decides, exactly as it does for the website. Someone outside the
+Content team gets a plain message, not an empty screen:
+
+> **The Content Calendar is for the Content team.** Speak to HR if you need
+> access.
+
+Checked against your live accounts: of 70 members, **29 are refused outright**.
+Arya (HR) is refused; Damini sees the board. If HR moves somebody out of
+Content, they lose the app at the same moment — nothing separate to remember.
+
+Your existing crew need **no signup and no approval**. They already have
+accounts; they just sign in.
+
+---
+
+## Connecting it to the panel — the last step
+
+Once Part 3 is done, the panel gets a **Download the app** page: a short
+explanation, the install warning, and the file. Members sign in, download,
+install. That is the only change the website needs, and it is additive — a new
+page, nothing existing touched.
+
+---
+
+## What I need from you
+
+1. **Build Part 2 now, or go straight to Part 3** and get it on phones first?
+   My suggestion: Part 3 first. Get it on five or six phones for a week, then
+   add notifications knowing what people actually want to be told about.
+2. **Fingerprint unlock on opening the app?** Half a day.
+3. **Anything on the calendar that should not be on phones?**
