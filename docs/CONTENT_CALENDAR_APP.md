@@ -12,10 +12,16 @@ Updated 10 September 2026.
 | Part | What it is | Status |
 |---|---|---|
 | **Part 1** | The app: sign in, see the calendar, move items, comment | **Done and tested** |
-| **Part 2** | Notifications: told on your phone when something needs you | **Server side done, off until switched on** |
-| **Part 3** | The APK: signed, downloadable from your portal, plus the download page | **Next** — needs the Android SDK |
+| **Part 2** | Notifications: told on your phone when something needs you | **Done and live** |
+| **Part 3** | The APK: signed, downloadable from the panel | **Done** — 4.3 MB, on the Content Calendar |
 
-Nothing is on anybody's phone yet. Part 3 is what puts it there.
+**All three are finished.** The app can be downloaded today from the Content
+Calendar, top right, and notifications are live.
+
+**One thing you must do:** the Firebase key was sent through this chat, so
+treat it as exposed. Replace it — Firebase → Project settings → Service
+accounts → Generate new private key, then delete the old one from the list.
+Send me the new file and I will swap it over in a minute.
 
 ---
 
@@ -98,7 +104,7 @@ mobile/README.md                 how to run it and how to build the APK
 
 ---
 
-## Part 2 — notifications ✅ SERVER SIDE DONE
+## Part 2 — notifications ✅ DONE AND LIVE
 
 ### The point of it
 
@@ -195,7 +201,7 @@ between an app people keep notifications on for and one they mute in week two.
 
 ---
 
-## Part 3 — the APK and the download page ⏳ NEXT
+## Part 3 — the APK and the download ✅ DONE
 
 ### What is left before it is on a phone
 
