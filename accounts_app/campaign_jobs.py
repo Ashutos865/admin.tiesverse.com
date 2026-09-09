@@ -1186,6 +1186,19 @@ def process_campaign(camp):
                             rv = src.split(':', 1)[1]
                         else:
                             rv = row.get(src) if src else ''
+                            if webinar_cert and (rv is None or not str(rv).strip()):
+                                # Second line of defence for a WEBINAR certificate:
+                                # an unmapped or empty variable is filled from the
+                                # event's own facts, by the same name-guess the
+                                # inline path uses. A certificate must never print
+                                # "For participating in the  on “”" again.
+                                ectx = webinar_cert.get('event_context') or {}
+                                guess = src
+                                if not guess:
+                                    from webinar_app.views import _auto_cert_source
+                                    guess = _auto_cert_source(v.get('name'))
+                                if guess not in ('id', 'custom', 'blank'):
+                                    rv = ectx.get(guess) or row.get(guess) or rv
                     overlay[vname] = '' if rv is None else str(rv)
                 stamp_els = [e for e in cert_els
                              if '{{qr}}' not in (e.get('content', '') or '').lower()]

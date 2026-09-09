@@ -3569,8 +3569,17 @@ def _worker_cert_config(template_id, fields, template_vars, id_var, event_title,
                 mapping[var] = col
             continue
         if src in ('blank', None, ''):
-            if not fields and var.lower().startswith('name'):
-                mapping[var] = 'name'
+            if not fields:
+                # No mapping from the screen (an automated send, e.g. the
+                # certificate automation): fill by variable name from the
+                # recipient row, which carries the event facts — the SAME
+                # guesses the inline path makes in _build_cert_data. Only the
+                # name variable was mapped before, so every queued automatic
+                # certificate printed a blank title, type and date while the
+                # inline test of the same template came out complete.
+                guess = _auto_cert_source(var)
+                if guess not in ('id', 'custom', 'blank'):
+                    mapping[var] = guess
             continue
         mapping[var] = src
     return {
