@@ -631,7 +631,7 @@ class PushDeviceView(APIView):
             return Response({'error': 'No member record for this account.'}, status=400)
         # One row per token: a reinstall or a handed-over phone updates the
         # owner rather than leaving the message going to the wrong person.
-        device, _ = PushDevice.objects.update_or_create(
+        device, created = PushDevice.objects.update_or_create(
             token=token,
             defaults={
                 'member': member, 'user': request.user, 'is_active': True,
@@ -640,7 +640,32 @@ class PushDeviceView(APIView):
                 'last_used_at': timezone.now(),
             },
         )
-        return Response({'registered': True, 'id': device.id})
+        # Prove it end to end, once, on the phone that just registered.
+        #
+        # Registering only means the server has an address. Whether a message
+        # actually arrives depends on Firebase and on the handset, and until
+        # something is delivered nobody knows. So the first time a phone is
+        # seen we send it one notification. If it appears, the whole chain
+        # works; if it does not, we know registration succeeded and delivery
+        # is what failed — two very different problems.
+        #
+        # Only on a genuinely new registration, never on a re-register, so
+        # nobody is greeted every time they reopen the app.
+        delivered = None
+        if created:
+            try:
+                from . import push
+                sent = push.send_to_member(
+                    member, 'assigned', 'Notifications are on',
+                    'This phone is set up. You will be told when work needs you.',
+                )
+                delivered = bool(sent)
+            except Exception as exc:  # noqa: BLE001 — never fail a registration
+                import logging
+                logging.getLogger(__name__).warning('welcome notification failed: %s', exc)
+                delivered = False
+
+        return Response({'registered': True, 'id': device.id, 'welcome_sent': delivered})
 
     def patch(self, request):
         from .models import PushDevice
