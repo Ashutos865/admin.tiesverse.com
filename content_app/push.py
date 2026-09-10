@@ -111,11 +111,14 @@ def send_to_member(member, kind, title, body, item_id=None, exclude_user_id=None
                 # The channel is named here as well as in the app's manifest.
                 # From Android 8 a notification with no existing channel is
                 # discarded in silence — Firebase reports success and nothing
-                # appears — so it is worth stating twice. 'ties_content' is
-                # created by the app at startup (MainActivity).
+                # appears — so it is worth stating twice. The channel is
+                # created by the app at startup (MainActivity), and its name
+                # carries a version because Android fixes a channel's sound
+                # when it is first made: changing the tone means a new channel.
+                # This must match default_notification_channel_id in strings.xml.
                 'android': {
                     'priority': 'HIGH',
-                    'notification': {'channel_id': 'ties_content'},
+                    'notification': {'channel_id': 'ties_content_v2'},
                 },
             }}
             try:
