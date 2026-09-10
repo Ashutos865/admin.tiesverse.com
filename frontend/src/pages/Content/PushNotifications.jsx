@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bell, Send, Users, Clock, AlertTriangle, Check, Music, Upload } from 'lucide-react';
+import { Bell, Send, Users, Clock, AlertTriangle, Check } from 'lucide-react';
 import {
   getPushRecipients, getPushBroadcasts, sendPushBroadcast,
-  getNotificationTones, uploadNotificationTone, fetchNotificationTone,
 } from '../../apiClient';
 
 /* Sending a notification to people's phones, by hand.
@@ -30,10 +29,6 @@ export default function PushNotifications() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const [denied, setDenied] = useState(false);
-  const [tones, setTones] = useState([]);
-  const [toneBusy, setToneBusy] = useState(false);
-  const [toneMsg, setToneMsg] = useState(null);
-  const [tonePlaying, setTonePlaying] = useState(false);
 
   const load = async () => {
     const r = await getPushRecipients();
@@ -42,8 +37,6 @@ export default function PushNotifications() {
     setTotals({ withApp: r.total_with_app || 0, members: r.total_members || 0 });
     const h = await getPushBroadcasts();
     if (!h?.error) setHistory(h.sent || []);
-    const t = await getNotificationTones();
-    if (!t?.error) setTones(t.tones || []);
   };
 
   useEffect(() => { load(); }, []);
@@ -84,41 +77,6 @@ export default function PushNotifications() {
     setTitle(''); setBody(''); setChosen(new Set());
     load();
   };
-
-  /* Uploading the sound people will hear.
-   *
-   * Android fixes a notification channel's sound when the channel is created
-   * and ignores changes after, so the app cannot swap it in place: it makes a
-   * channel for the new version and deletes the old. That happens on each
-   * phone the next time its owner opens the app. */
-  const upload = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setToneBusy(true);
-    setToneMsg(null);
-    const r = await uploadNotificationTone(file);
-    setToneBusy(false);
-    if (r?.error) { setToneMsg({ type: 'error', text: r.error }); return; }
-    setToneMsg({
-      type: 'ok',
-      text: `Uploaded. Phones will use it the next time each person opens the app.`,
-    });
-    load();
-  };
-
-  // Hear it here first, before it reaches anybody's phone.
-  const playTone = async () => {
-    setTonePlaying(true);
-    const url = await fetchNotificationTone();
-    if (!url) { setToneMsg({ type: 'error', text: 'Could not load the sound.' }); setTonePlaying(false); return; }
-    const audio = new Audio(url);
-    audio.onended = () => { setTonePlaying(false); URL.revokeObjectURL(url); };
-    audio.onerror = () => { setTonePlaying(false); setToneMsg({ type: 'error', text: 'That file would not play.' }); };
-    audio.play().catch(() => { setTonePlaying(false); });
-  };
-
-  const currentTone = tones.find((t) => t.current);
 
   const card = {
     background: 'var(--surface)', border: '1px solid var(--border)',
@@ -313,58 +271,6 @@ export default function PushNotifications() {
             ))}
           </div>
         </div>
-      </div>
-
-      {/* ── the sound people hear ────────────────────────────────────── */}
-      <div style={{ ...card, marginTop: 18 }}>
-        <label style={label}>
-          <Music size={12} style={{ verticalAlign: -1, marginRight: 5 }} />
-          Notification sound
-        </label>
-        <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '0 0 12px' }}>
-          {currentTone
-            ? `Version ${currentTone.version}, ${Math.round(currentTone.size_bytes / 1024)} KB, uploaded by ${currentTone.by}.`
-            : 'No sound uploaded — phones use the one built into the app.'}
-        </p>
-
-        {toneMsg && (
-          <div style={{
-            padding: '9px 13px', borderRadius: 8, marginBottom: 12, fontSize: 13, fontWeight: 600,
-            background: toneMsg.type === 'error' ? 'rgba(185,28,28,.1)' : 'rgba(6,122,80,.1)',
-            color: toneMsg.type === 'error' ? '#b91c1c' : '#067a50',
-          }}>{toneMsg.text}</div>
-        )}
-
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <label style={{
-            display: 'inline-flex', alignItems: 'center', gap: 7, cursor: toneBusy ? 'wait' : 'pointer',
-            padding: '9px 16px', borderRadius: 8, fontSize: 13.5, fontWeight: 700,
-            border: 'none', background: 'var(--primary)', color: '#fff',
-          }}>
-            <Upload size={14} />
-            {toneBusy ? 'Uploading…' : 'Upload a sound'}
-            <input type="file" accept="audio/*" onChange={upload} disabled={toneBusy}
-              style={{ display: 'none' }} />
-          </label>
-
-          {currentTone && (
-            <button
-              onClick={playTone} disabled={tonePlaying}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 7,
-                padding: '9px 16px', borderRadius: 8, fontSize: 13.5, fontWeight: 600,
-                border: '1px solid var(--border)', background: 'var(--bg)',
-                color: 'var(--text)', cursor: 'pointer' }}
-            >
-              <Music size={14} /> {tonePlaying ? 'Playing…' : 'Listen'}
-            </button>
-          )}
-        </div>
-
-        <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '12px 0 0', lineHeight: 1.6 }}>
-          Keep it short — a second or two. MP3, OGG or WAV, under 512 KB.
-          Android decides a sound when the app first sets it up, so a new sound
-          reaches each phone the next time its owner opens the app, not instantly.
-        </p>
       </div>
 
       {/* ── what has been sent ───────────────────────────────────────── */}
