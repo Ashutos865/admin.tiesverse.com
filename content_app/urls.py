@@ -2,6 +2,7 @@ from django.urls import path
 from rest_framework.routers import SimpleRouter
 
 from .app_download import app_download, app_info
+from .push_diag import PushDiagView
 from .views import (
     ContentActivityView, ContentArchiveView, ContentBoardView, ContentCategoryViewSet,
     ContentItemViewSet, ContentPublishMediaView,
@@ -20,6 +21,9 @@ urlpatterns = [
     # The phone app registering itself for notifications. Nothing on the
     # website calls this.
     path('push/device/', PushDeviceView.as_view(), name='content-push-device'),
+    # The app reporting what happened when it tried to set up notifications.
+    # Read with: journalctl -u tiesverse-admin | grep PUSHDIAG
+    path('push/diag/', PushDiagView.as_view(), name='content-push-diag'),
     # The phone app itself, for the crew to install. Signed in only.
     path('app/info/', app_info, name='content-app-info'),
     path('app/download/', app_download, name='content-app-download'),
