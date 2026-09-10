@@ -649,10 +649,19 @@ class PushDeviceView(APIView):
         # works; if it does not, we know registration succeeded and delivery
         # is what failed — two very different problems.
         #
-        # Only on a genuinely new registration, never on a re-register, so
-        # nobody is greeted every time they reopen the app.
+        # Sent when the app asks for it, not merely when the row is new.
+        #
+        # Tying this to `created` was wrong twice over. A phone that registered
+        # before this code existed could never be confirmed, however many times
+        # it reopened the app. And the app was posting the same token twice a
+        # second apart, so even a new phone hit the second, non-creating call.
+        #
+        # The app now asks explicitly (`confirm: true`) when somebody has just
+        # turned notifications on. Reopening the app does not ask, so nobody is
+        # greeted every launch.
+        wants_confirm = bool(request.data.get('confirm'))
         delivered = None
-        if created:
+        if created or wants_confirm:
             try:
                 from . import push
                 sent = push.send_to_member(
