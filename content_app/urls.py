@@ -2,6 +2,7 @@ from django.urls import path
 from rest_framework.routers import SimpleRouter
 
 from .app_download import app_download, app_info
+from .broadcast import PushBroadcastView, PushRecipientsView
 from .push_diag import PushDiagView
 from .views import (
     ContentActivityView, ContentArchiveView, ContentBoardView, ContentCategoryViewSet,
@@ -24,6 +25,9 @@ urlpatterns = [
     # The app reporting what happened when it tried to set up notifications.
     # Read with: journalctl -u tiesverse-admin | grep PUSHDIAG
     path('push/diag/', PushDiagView.as_view(), name='content-push-diag'),
+    # Sending a notification by hand. Superadmin only, enforced in the view.
+    path('push/recipients/', PushRecipientsView.as_view(), name='content-push-recipients'),
+    path('push/broadcast/', PushBroadcastView.as_view(), name='content-push-broadcast'),
     # The phone app itself, for the crew to install. Signed in only.
     path('app/info/', app_info, name='content-app-info'),
     path('app/download/', app_download, name='content-app-download'),

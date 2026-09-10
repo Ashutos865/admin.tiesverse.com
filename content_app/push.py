@@ -167,3 +167,56 @@ def item_audience(item):
                 seen.add(m.id)
                 people.append(m)
     return people
+
+
+def send_to_devices(devices, title, body, kind='announcement'):
+    """Send one message to specific phones, ignoring the per-kind switches.
+
+    Used only by a superadmin sending by hand. It deliberately does NOT check
+    `_wants`: those switches say "do not tell me about comments", not "never
+    contact me", and a message written by a person for a reason should not be
+    silenced by a preference meant for something else. Somebody who has turned
+    the app's notifications off in Android still hears nothing, which is their
+    decision and Android's to enforce.
+
+    Returns (reached, targeted). Never raises.
+    """
+    devices = [d for d in (devices or []) if d.is_active]
+    if not devices or not enabled():
+        return 0, len(devices)
+
+    token_, project = _access_token()
+    if not token_:
+        return 0, len(devices)
+
+    url = f'https://fcm.googleapis.com/v1/projects/{project}/messages:send'
+    reached = 0
+    for d in devices:
+        payload = {'message': {
+            'token': d.token,
+            'notification': {'title': title, 'body': body},
+            'data': {'kind': kind, 'item_id': ''},
+            'android': {
+                'priority': 'HIGH',
+                'notification': {'channel_id': 'ties_content_v3'},
+            },
+        }}
+        try:
+            req = urllib.request.Request(
+                url, data=json.dumps(payload).encode(),
+                headers={'Authorization': f'Bearer {token_}',
+                         'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+            d.last_used_at = timezone.now()
+            d.save(update_fields=['last_used_at'])
+            reached += 1
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 404):
+                d.is_active = False
+                d.save(update_fields=['is_active'])
+            else:
+                logger.warning('broadcast to device %s failed: %s', d.id, exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('broadcast to device %s failed: %s', d.id, exc)
+    return reached, len(devices)

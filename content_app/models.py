@@ -285,3 +285,34 @@ class PushDevice(models.Model):
 
     def __str__(self):
         return f'{self.member_id}: {self.device_name or self.platform}'
+
+
+class PushBroadcast(models.Model):
+    """One notification sent by hand from the panel.
+
+    Written down because sending to everybody's phone is not a small act: it
+    should be possible, afterwards, to see who did it and what it said. Nothing
+    reads these rows except the page that lists them.
+    """
+    sent_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+',
+    )
+    sent_by_name = models.CharField(max_length=120, blank=True)
+    title = models.CharField(max_length=200)
+    body = models.TextField()
+    # How many phones were addressed, and how many Firebase accepted. They
+    # differ when a phone has gone away since it last registered.
+    devices_targeted = models.PositiveIntegerField(default=0)
+    devices_reached = models.PositiveIntegerField(default=0)
+    # Who it went to, by name, so the record still reads sensibly after
+    # somebody leaves and their member row is gone.
+    recipients = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'content_push_broadcasts'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.created_at:%Y-%m-%d %H:%M} {self.title[:40]}'

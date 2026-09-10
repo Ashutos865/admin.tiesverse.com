@@ -992,6 +992,11 @@ export const monitorCsvUrl        = ()          => `${API_URL}/api/nimble/export
 // The phone app, offered to signed-in crew (content_app/app_download.py).
 export const getAppInfo = () => adminFetch('/api/content/app/info/').catch((e) => ({ error: e?.message || 'Could not check.' }));
 export const downloadApp = () => downloadFile('/api/content/app/download/', 'tiesverse-content.apk');
+// Sending a notification by hand. Superadmin only — the server checks, so a
+// non-superadmin gets a 403 here rather than a hidden button being the guard.
+export const getPushRecipients = () => adminFetch('/api/content/push/recipients/');
+export const getPushBroadcasts = () => adminFetch('/api/content/push/broadcast/');
+export const sendPushBroadcast = (data) => adminFetch('/api/content/push/broadcast/', 'POST', data);
 
 export const getContentBoard = (mine = false, archived = false) =>
     adminFetch('/api/content/board/?' + new URLSearchParams({ ...(mine ? { mine: '1' } : {}), ...(archived ? { archived: 'true' } : {}) }));
