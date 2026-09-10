@@ -108,7 +108,15 @@ def send_to_member(member, kind, title, body, item_id=None, exclude_user_id=None
                 # What the app uses to open the right item when tapped. Every
                 # value must be a string here; the API rejects anything else.
                 'data': {'kind': kind, 'item_id': str(item_id or '')},
-                'android': {'priority': 'HIGH'},
+                # The channel is named here as well as in the app's manifest.
+                # From Android 8 a notification with no existing channel is
+                # discarded in silence — Firebase reports success and nothing
+                # appears — so it is worth stating twice. 'ties_content' is
+                # created by the app at startup (MainActivity).
+                'android': {
+                    'priority': 'HIGH',
+                    'notification': {'channel_id': 'ties_content'},
+                },
             }}
             try:
                 req = urllib.request.Request(
