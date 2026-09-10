@@ -118,7 +118,7 @@ def send_to_member(member, kind, title, body, item_id=None, exclude_user_id=None
                 # This must match default_notification_channel_id in strings.xml.
                 'android': {
                     'priority': 'HIGH',
-                    'notification': {'channel_id': 'ties_content_v2'},
+                    'notification': {'channel_id': 'ties_content_v3'},
                 },
             }}
             try:
