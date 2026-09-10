@@ -4,6 +4,7 @@ from rest_framework.routers import SimpleRouter
 from .app_download import app_download, app_info
 from .broadcast import PushBroadcastView, PushRecipientsView
 from .push_diag import PushDiagView
+from .tone import ToneAdminView, ToneCurrentView, ToneDownloadView
 from .views import (
     ContentActivityView, ContentArchiveView, ContentBoardView, ContentCategoryViewSet,
     ContentItemViewSet, ContentPublishMediaView,
@@ -28,6 +29,11 @@ urlpatterns = [
     # Sending a notification by hand. Superadmin only, enforced in the view.
     path('push/recipients/', PushRecipientsView.as_view(), name='content-push-recipients'),
     path('push/broadcast/', PushBroadcastView.as_view(), name='content-push-broadcast'),
+    # The notification sound. Uploading is superadmin only; the app reads the
+    # version at startup and fetches the file when it has changed.
+    path('push/tone/', ToneAdminView.as_view(), name='content-tone-admin'),
+    path('push/tone/current/', ToneCurrentView.as_view(), name='content-tone-current'),
+    path('push/tone/download/', ToneDownloadView.as_view(), name='content-tone-download'),
     # The phone app itself, for the crew to install. Signed in only.
     path('app/info/', app_info, name='content-app-info'),
     path('app/download/', app_download, name='content-app-download'),

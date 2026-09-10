@@ -997,6 +997,24 @@ export const downloadApp = () => downloadFile('/api/content/app/download/', 'tie
 export const getPushRecipients = () => adminFetch('/api/content/push/recipients/');
 export const getPushBroadcasts = () => adminFetch('/api/content/push/broadcast/');
 export const sendPushBroadcast = (data) => adminFetch('/api/content/push/broadcast/', 'POST', data);
+// The notification sound. Uploading is superadmin only (the server checks);
+// the download is signed-in, so the panel can play it before anybody's phone
+// receives it.
+export const getNotificationTones = () => adminFetch('/api/content/push/tone/');
+export const uploadNotificationTone = async (file) => {
+    const form = new FormData();
+    form.append('audio', file);
+    const res = await fetch(`${API_URL}/api/content/push/tone/`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${getToken()}` },
+        body: form,
+    });
+    const text = await res.text();
+    try { return JSON.parse(text); }
+    catch { return { error: `Upload failed (${res.status}).` }; }
+};
+export const notificationToneUrl = () => `${API_URL}/api/content/push/tone/download/`;
+export const fetchNotificationTone = () => fetchDocBlobUrl('/api/content/push/tone/download/');
 
 export const getContentBoard = (mine = false, archived = false) =>
     adminFetch('/api/content/board/?' + new URLSearchParams({ ...(mine ? { mine: '1' } : {}), ...(archived ? { archived: 'true' } : {}) }));

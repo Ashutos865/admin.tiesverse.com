@@ -316,3 +316,32 @@ class PushBroadcast(models.Model):
 
     def __str__(self):
         return f'{self.created_at:%Y-%m-%d %H:%M} {self.title[:40]}'
+
+
+class NotificationTone(models.Model):
+    """The notification sound, uploaded from the panel.
+
+    Only the newest row matters; the rest are kept so a previous sound can be
+    looked at, and so it is clear who changed it and when.
+
+    `version` is what the phone compares against. Android fixes a notification
+    channel's sound when the channel is created and ignores later changes, so
+    the app cannot swap the sound in place — it makes a new channel named after
+    this version and deletes the old one. That is invisible to the person: the
+    settings screen still shows a single entry.
+    """
+    version = models.PositiveIntegerField(unique=True)
+    # The prepared file: mono, normalised, in a format Android will play.
+    audio = models.BinaryField()
+    filename = models.CharField(max_length=200, blank=True)
+    duration_ms = models.PositiveIntegerField(default=0)
+    size_bytes = models.PositiveIntegerField(default=0)
+    uploaded_by_name = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'content_notification_tones'
+        ordering = ['-version']
+
+    def __str__(self):
+        return f'tone v{self.version} ({self.filename})'
