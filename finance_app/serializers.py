@@ -128,7 +128,7 @@ class PurchaseRequestSerializer(MoneyAwareSerializer):
             'requested_by', 'requested_by_name',
             'status', 'approved_amount', 'approved_on',
             'decided_by_name', 'decided_at', 'decision_note',
-            'invoice_url', 'invoice_no', 'invoice_label', 'paid_on',
+            'invoice_url', 'invoice_no', 'invoice_label', 'invoice_drive_id', 'paid_on',
             'payment_method', 'paid_by_name',
             'card_last4', 'card_label', 'upi_id', 'upi_reference',
             'linked_asset', 'linked_asset_name', 'linked_subscription',
@@ -148,7 +148,7 @@ class PurchaseRequestSerializer(MoneyAwareSerializer):
             # writable on the plain PATCH would let a detail change with no
             # trace of what it used to be — and let advisory edit the payment
             # record of their own request.
-            'invoice_label', 'paid_on', 'payment_method', 'paid_by_name',
+            'invoice_label', 'invoice_drive_id', 'paid_on', 'payment_method', 'paid_by_name',
             'card_last4', 'card_label', 'upi_id', 'upi_reference',
         ]
 

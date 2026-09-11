@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Wallet, Repeat, ReceiptText, TrendingUp, Plus, RefreshCw, X,
   Loader2, Check, Ban, IndianRupee, Search, AlertTriangle, ExternalLink, Trash2,
-  Tags, Users, UserPlus, UserMinus, Pencil,
+  Tags, Users, UserPlus, UserMinus, Pencil, Upload, Eye,
 } from 'lucide-react';
 import {
   getFinanceBoard, createSubscription, updateSubscription, deleteSubscription,
   createFinanceRequest, approveFinanceRequest, rejectFinanceRequest,
-  payFinanceRequest, updateFinancePayment, getFinanceSummary,
+  payFinanceRequest, updateFinancePayment, uploadFinanceInvoice,
+  fetchFinanceInvoiceUrl, getFinanceSummary,
   createFinanceCategory, updateFinanceCategory, deleteFinanceCategory,
   getFinanceTeam, setFinanceTeam,
 } from '../../apiClient';
@@ -34,6 +35,13 @@ const btn = {
   fontSize: 13, fontWeight: 700, cursor: 'pointer',
 };
 const btnPrimary = { ...btn, background: 'var(--primary)', color: '#fff', border: 'none' };
+/* An upload that did not finish. Said plainly and in place, because the person
+   can still paste a link and carry on — it is a setback, not a dead end. */
+const uploadWarn = {
+  fontSize: 12.5, color: '#b45309', background: 'rgba(245,158,11,0.10)',
+  border: '1px solid rgba(245,158,11,0.35)', borderRadius: 8,
+  padding: '8px 10px', marginBottom: 13, lineHeight: 1.5,
+};
 const input = {
   width: '100%', padding: '9px 11px', borderRadius: 8, fontSize: 13,
   border: '1px solid var(--outline-variant)', background: 'var(--surface-container-lowest)',
@@ -553,7 +561,7 @@ function Modal({ modal, choices, members, customCategories, canDecide, canManage
 
    Everything here is optional. A payment gets recorded the moment it happens,
    and the details nobody has yet are filled in afterwards. */
-function PaymentFields({ f, set, busy }) {
+function PaymentFields({ f, set, busy, onUpload, uploading }) {
   return (
     <>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
@@ -565,10 +573,38 @@ function PaymentFields({ f, set, busy }) {
             onChange={(e) => set('paid_on', e.target.value)} /></div>
       </div>
 
+      {/* Upload straight into the Tiesverse Drive, or paste a link that is
+          already there. Uploading fills the link in, so the two are the same
+          field in the end — one is just less work. */}
       <div style={{ marginBottom: 13 }}>
-        <label style={label}>Invoice link (Google Drive)</label>
-        <input style={input} type="url" value={f.invoice_url} disabled={busy}
-          placeholder="https://drive.google.com/…"
+        <label style={label}>Invoice</label>
+        {onUpload && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+            <label style={{ ...btn, cursor: uploading ? 'default' : 'pointer', opacity: uploading ? 0.6 : 1 }}>
+              {uploading
+                ? <><Loader2 size={14} className="fin-spin" /> Uploading…</>
+                : <><Upload size={14} /> Upload to Drive</>}
+              <input
+                type="file" hidden disabled={busy || uploading}
+                accept="application/pdf,image/jpeg,image/png,image/webp,image/heic"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';       // same file twice in a row still fires
+                  if (file) onUpload(file);
+                }}
+              />
+            </label>
+            {f.invoice_drive_id
+              ? <span style={{ fontSize: 12.5, color: '#067a50', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Check size={13} /> In Drive
+                </span>
+              : <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  PDF or photo, up to 15MB
+                </span>}
+          </div>
+        )}
+        <input style={input} type="url" value={f.invoice_url} disabled={busy || uploading}
+          placeholder="…or paste a Drive link"
           onChange={(e) => set('invoice_url', e.target.value)} />
       </div>
 
@@ -634,6 +670,7 @@ const paymentValues = (row) => ({
   invoice_no: row?.invoice_no || '',
   invoice_url: row?.invoice_url || '',
   invoice_label: row?.invoice_label || '',
+  invoice_drive_id: row?.invoice_drive_id || '',
   paid_on: (row?.paid_on || '').slice(0, 10),
   payment_method: row?.payment_method || '',
   paid_by_name: row?.paid_by_name || '',
@@ -664,12 +701,33 @@ function PaymentSummary({ row }) {
         {row.upi_reference && (
           <div style={{ color: 'var(--text-muted)' }}>Ref {row.upi_reference}</div>
         )}
-        {row.invoice_url
-          ? <div><a href={row.invoice_url} target="_blank" rel="noreferrer"
-              style={{ color: '#2563eb', textDecoration: 'none' }}>
-              {row.invoice_label || 'Open the invoice'}
-            </a></div>
-          : <div style={{ color: 'var(--text-muted)' }}>No invoice link</div>}
+        {row.invoice_url || row.invoice_drive_id ? (
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {/* Uploaded files are shown by the server, which fetches them with
+                the organisation's own credentials — the invoice is never shared
+                publicly in Drive. A pasted link just opens where it points. */}
+            {row.invoice_drive_id && (
+              <button
+                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                         color: '#2563eb', fontSize: 13, fontWeight: 700,
+                         display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={async () => {
+                  // The endpoint needs the JWT in a header, so the file is
+                  // fetched and opened from a blob rather than linked to.
+                  const url = await fetchFinanceInvoiceUrl(row.id);
+                  if (url) window.open(url, '_blank', 'noopener');
+                }}>
+                <Eye size={13} /> View invoice
+              </button>
+            )}
+            {row.invoice_url && (
+              <a href={row.invoice_url} target="_blank" rel="noreferrer"
+                style={{ color: 'var(--text-muted)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <ExternalLink size={12} /> {row.invoice_label || 'Open in Drive'}
+              </a>
+            )}
+          </div>
+        ) : <div style={{ color: 'var(--text-muted)' }}>No invoice yet</div>}
       </div>
     </div>
   );
@@ -680,7 +738,30 @@ function DecidePanel({ row, canDecide, busy, decide }) {
   const [note, setNote] = useState('');
   const [pay, setPay] = useState(() => paymentValues(row));
   const [editingPayment, setEditingPayment] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const setPayField = (k, v) => setPay((s) => ({ ...s, [k]: v }));
+
+  /* Send the file to Drive and take the link it comes back with.
+     The request must already exist for the file to be attached to it, which is
+     true here — this panel only ever opens on a saved row. */
+  const upload = async (file) => {
+    setUploading(true);
+    setUploadError('');
+    try {
+      const saved = await uploadFinanceInvoice(row.id, file);
+      setPay((s) => ({
+        ...s,
+        invoice_url: saved.invoice_url || s.invoice_url,
+        invoice_drive_id: saved.invoice_drive_id || '',
+        invoice_label: s.invoice_label || saved.invoice_label || '',
+      }));
+    } catch (e) {
+      setUploadError(e?.message || 'The upload did not finish.');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   return (
     <>
@@ -724,9 +805,10 @@ function DecidePanel({ row, canDecide, busy, decide }) {
 
       {canDecide && ['approved', 'purchased'].includes(row.status) && (
         <>
-          <PaymentFields f={pay} set={setPayField} busy={busy} />
+          <PaymentFields f={pay} set={setPayField} busy={busy} onUpload={upload} uploading={uploading} />
+          {uploadError && <div style={uploadWarn}>{uploadError}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button style={btnPrimary} disabled={busy}
+            <button style={btnPrimary} disabled={busy || uploading}
               onClick={() => decide(() => payFinanceRequest(row.id, pay), 'Marked paid.')}>
               <IndianRupee size={14} /> Mark paid
             </button>
@@ -753,10 +835,11 @@ function DecidePanel({ row, canDecide, busy, decide }) {
 
       {row.status === 'paid' && canDecide && editingPayment && (
         <>
-          <PaymentFields f={pay} set={setPayField} busy={busy} />
+          <PaymentFields f={pay} set={setPayField} busy={busy} onUpload={upload} uploading={uploading} />
+          {uploadError && <div style={uploadWarn}>{uploadError}</div>}
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button style={btn} disabled={busy} onClick={() => setEditingPayment(false)}>Cancel</button>
-            <button style={btnPrimary} disabled={busy}
+            <button style={btn} disabled={busy || uploading} onClick={() => setEditingPayment(false)}>Cancel</button>
+            <button style={btnPrimary} disabled={busy || uploading}
               onClick={() => {
                 setEditingPayment(false);
                 decide(() => updateFinancePayment(row.id, pay), 'Payment details saved.');

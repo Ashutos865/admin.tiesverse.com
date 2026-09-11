@@ -457,6 +457,14 @@ GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')
 GOOGLE_OAUTH_REFRESH_TOKEN = os.environ.get('GOOGLE_OAUTH_REFRESH_TOKEN', '')
 GOOGLE_CAL_TIMEZONE = os.environ.get('GOOGLE_CAL_TIMEZONE', 'Asia/Kolkata')
 
+# Where uploaded invoices land in that account's Drive. The folder is created on
+# first use and its id cached here for the life of the process; setting the id
+# in the environment pins it to a particular folder instead. The token carries
+# only `drive.file`, so this code can reach the files it created and nothing
+# else in that Drive.
+FINANCE_DRIVE_FOLDER_NAME = os.environ.get('FINANCE_DRIVE_FOLDER_NAME', 'Tiesverse Finance Invoices')
+FINANCE_DRIVE_FOLDER_ID = os.environ.get('FINANCE_DRIVE_FOLDER_ID', '')
+
 # ── Self-service signup: the one shared hashed link's secret ──────────────────
 # The public signup URL is /signup/<SIGNUP_LINK_HASH>. Share it with interns/members.
 SIGNUP_LINK_HASH = os.environ.get('SIGNUP_LINK_HASH', '')

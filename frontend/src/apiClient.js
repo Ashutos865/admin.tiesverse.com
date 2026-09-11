@@ -1059,6 +1059,27 @@ export const payFinanceRequest    = (id, d)     => adminFetch(`/api/finance/requ
    /paid because it changes no status: these details usually arrive later than
    the payment, and every change is written to the finance audit log. */
 export const updateFinancePayment = (id, d)     => adminFetch(`/api/finance/requests/${id}/payment`, 'POST', d);
+/* The invoice file itself. Sent as multipart to the Tiesverse Google Drive;
+   the saved request, with its new link, comes back. adminFetch is not used
+   here because it sets a JSON content type, and multipart must set its own
+   boundary — so this mirrors its auth handling and nothing else. */
+export const uploadFinanceInvoice = async (id, file) => {
+  const body = new FormData();
+  body.append('file', file);
+  const res = await fetch(`${API_URL}/api/finance/requests/${id}/invoice/upload/`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${getToken()}` },  // no Content-Type: the browser sets the boundary
+    body,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `The upload failed (${res.status}).`);
+  return data;
+};
+/* An uploaded invoice, fetched as a blob so it can be opened.
+   The endpoint needs the JWT in a header, so a plain link to it would 401 —
+   the same reason fetchDocBlobUrl exists for onboarding documents. */
+export const fetchFinanceInvoiceUrl = (id) =>
+  fetchDocBlobUrl(`/api/finance/requests/${id}/invoice/`);
 export const getExchangeRates     = ()          => adminFetch('/api/finance/rates');
 export const setExchangeRate      = (d)         => adminFetch('/api/finance/rates', 'POST', d);
 export const getFinanceAudit      = ()          => adminFetch('/api/finance/audit');

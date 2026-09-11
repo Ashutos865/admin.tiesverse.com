@@ -8,14 +8,21 @@ allowed roles the split is:
     finance   approves, marks paid, sees reporting
     admin     both, plus the restricted Finance department itself
 """
+import logging
 from datetime import date
 
+from django.http import HttpResponse
 from rest_framework import permissions, viewsets
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config import google_drive as drive
+
 from . import currency, services
+
+logger = logging.getLogger(__name__)
 from .models import (
     AssetItem, ExchangeRate, FinanceAuditLog, FinanceCategory, PurchaseRequest,
     Subscription,
@@ -204,6 +211,89 @@ class RequestPaidView(_DecisionView):
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)
         return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
+
+
+class RequestInvoiceUploadView(_DecisionView):
+    """Upload an invoice straight into the Tiesverse Google Drive.
+
+    The file goes to the Drive of the Google account the server already holds a
+    token for (hello@tiesverse.com), into one Finance folder, and the resulting
+    link is saved on the request. Nothing is made public: the file is private in
+    that Drive and shown back through /invoice/ below.
+
+    Uploading is a convenience over pasting a link, never a replacement for it.
+    When Google is unconfigured or refuses, the message says so and the pasted
+    link keeps working exactly as before.
+    """
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, pk):
+        obj, err = self._get(request, pk)
+        if err:
+            return err
+
+        upload = request.FILES.get('file')
+        if not upload:
+            return Response({'error': 'Choose a file to upload.'}, status=400)
+
+        # A name that says what this is when seen in Drive months later,
+        # without the request title running away with the filename.
+        ext = drive.ALLOWED_TYPES.get(
+            (upload.content_type or '').split(';')[0].strip().lower(), '')
+        stamp = (obj.paid_on or date.today()).strftime('%Y-%m-%d')
+        name = drive.safe_name(f'{stamp} {obj.title} #{obj.id}') + ext
+
+        try:
+            # The file object is handed over as-is: Django spools anything over
+            # 2.5MB to disk, and reading it here would undo that.
+            info = drive.upload_invoice(upload, filename=name)
+        except drive.DriveError as exc:
+            return Response({'error': str(exc)}, status=400)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception('invoice upload failed for request %s', obj.id)
+            return Response({'error': f'The upload did not finish: {exc}'}, status=400)
+
+        # Replacing an invoice: the old file is left in Drive on purpose. A
+        # finance record's history should not quietly lose the document it was
+        # justified by, and Drive space is not the constraint here.
+        obj.invoice_url = info['url']
+        obj.invoice_drive_id = info['id']
+        if not obj.invoice_label:
+            obj.invoice_label = upload.name[:200]
+        obj.save(update_fields=['invoice_url', 'invoice_drive_id', 'invoice_label',
+                                'updated_at'])
+        services.log(request.user, 'updated', 'request', obj.id,
+                     f'Invoice uploaded to Drive: {info["name"]}')
+        return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
+
+
+class RequestInvoiceFileView(_DecisionView):
+    """Show an uploaded invoice back, without making it public.
+
+    The server fetches the file from Drive with the organisation's credentials
+    and streams it to a signed-in person who is allowed to see finance records.
+    That is the whole reason the file is never shared with 'anyone with the
+    link': an invoice carries account numbers and addresses, and a public link
+    is public to anybody who ever sees it.
+    """
+    def get(self, request, pk):
+        obj, err = self._get(request, pk)
+        if err:
+            return err
+        if not obj.invoice_drive_id:
+            return Response(
+                {'error': 'This invoice is a pasted link, not an uploaded file. '
+                          'Open the link itself.'}, status=404)
+        try:
+            content, mime, name = drive.fetch_file(obj.invoice_drive_id)
+        except drive.DriveError as exc:
+            return Response({'error': str(exc)}, status=400)
+        resp = HttpResponse(content, content_type=mime)
+        # inline: a PDF or photo opens in the browser instead of landing in
+        # Downloads, which is what "view" should mean.
+        resp['Content-Disposition'] = f'inline; filename="{drive.safe_name(name)}"'
+        resp['X-Content-Type-Options'] = 'nosniff'
+        return resp
 
 
 class RequestPaymentView(_DecisionView):

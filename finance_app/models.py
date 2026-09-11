@@ -264,6 +264,12 @@ class PurchaseRequest(MoneyMixin):
     invoice_no = models.CharField(max_length=120, blank=True)
     # What the link is, so a column of Drive URLs is not guesswork.
     invoice_label = models.CharField(max_length=200, blank=True)
+    # Set when the invoice was uploaded through the panel rather than linked by
+    # hand. Holding the id lets us show the file back without ever sharing it
+    # publicly: the server fetches it with the organisation's own credentials
+    # for a signed-in person who is allowed to see it. Blank for a pasted link,
+    # which keeps working exactly as before.
+    invoice_drive_id = models.CharField(max_length=120, blank=True)
     paid_on = models.DateField(null=True, blank=True, db_index=True)
 
     # ── how the money actually left ──────────────────────────────────────

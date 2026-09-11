@@ -5,6 +5,7 @@ from .views import (
     FinanceCategoryViewSet, FinanceTeamView,
     AssetItemViewSet, ExchangeRateView, FinanceAuditView, FinanceBoardView,
     FinanceSummaryView, PurchaseRequestViewSet, RequestApproveView,
+    RequestInvoiceFileView, RequestInvoiceUploadView,
     RequestPaidView, RequestPaymentView, RequestRejectView, SubscriptionViewSet,
 )
 
@@ -25,5 +26,7 @@ urlpatterns = [
     path('requests/<int:pk>/reject/', RequestRejectView.as_view(), name='finance-reject'),
     path('requests/<int:pk>/paid/', RequestPaidView.as_view(), name='finance-paid'),
     path('requests/<int:pk>/payment/', RequestPaymentView.as_view(), name='finance-payment'),
+    path('requests/<int:pk>/invoice/upload/', RequestInvoiceUploadView.as_view(), name='finance-invoice-upload'),
+    path('requests/<int:pk>/invoice/', RequestInvoiceFileView.as_view(), name='finance-invoice-file'),
     *router.urls,
 ]
