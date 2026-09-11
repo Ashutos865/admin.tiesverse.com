@@ -86,6 +86,118 @@ function Pill({ text, color }) {
   );
 }
 
+/* ── filtering by date ──────────────────────────────────────────────────────
+   A purchase carries three dates — when it was raised, approved and paid — so
+   a filter has to say which one it means, or the answer is ambiguous. Paid is
+   the default: "what went out in August" is the question actually asked of a
+   finance page.
+
+   Months are offered as whole months because that is how spending is reviewed
+   and reported, with an exact from/to underneath for the times it isn't. */
+const DATE_FIELDS = [
+  ['paid_on', 'Paid'],
+  ['raised_on', 'Raised'],
+  ['approved_on', 'Approved'],
+];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+  'August', 'September', 'October', 'November', 'December'];
+
+/* A row's date as YYYY-MM-DD, or '' when it has none. Comparing the stored
+   string directly avoids new Date() shifting a date across a day boundary in
+   the browser's timezone — a payment on the 1st must not read as the 31st. */
+const dateKey = (row, field) => String(row?.[field] || '').slice(0, 10);
+
+/** Rows whose chosen date falls in the window. Rows with no such date are
+ *  excluded whenever a window is set: a request never paid is not an answer to
+ *  "what was paid in August". */
+function filterByDate(rows, { field, from, to }) {
+  if (!from && !to) return rows || [];
+  return (rows || []).filter((r) => {
+    const d = dateKey(r, field);
+    if (!d) return false;
+    if (from && d < from) return false;
+    if (to && d > to) return false;
+    return true;
+  });
+}
+
+/** Last day of a month, so a range covers it whole. */
+const monthEnd = (year, month) => new Date(Date.UTC(year, month + 1, 0))
+  .toISOString().slice(0, 10);
+
+function DateFilter({ value, onChange, years }) {
+  const { field, from, to } = value;
+  const set = (patch) => onChange({ ...value, ...patch });
+  const active = Boolean(from || to);
+
+  /* Which month is currently selected, if the range happens to be exactly one
+     whole month. Keeps the dropdowns in step with a range typed by hand. */
+  const y = from ? Number(from.slice(0, 4)) : null;
+  const m = from ? Number(from.slice(5, 7)) - 1 : null;
+  const isWholeMonth = Boolean(
+    from && to && y && to === monthEnd(y, m)
+    && from === `${from.slice(0, 4)}-${from.slice(5, 7)}-01`,
+  );
+
+  const pickMonth = (year, month) => {
+    if (year === '' || month === '') return;
+    const yy = Number(year);
+    const mm = Number(month);
+    set({ from: `${yy}-${String(mm + 1).padStart(2, '0')}-01`, to: monthEnd(yy, mm) });
+  };
+
+  return (
+    <div style={{ display: 'flex', gap: 7, alignItems: 'center', flexWrap: 'wrap' }}>
+      <select
+        style={{ ...input, width: 'auto', padding: '8px 9px', fontWeight: 700 }}
+        value={field} onChange={(e) => set({ field: e.target.value })}
+        title="Which date to filter on"
+      >
+        {DATE_FIELDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+
+      <select
+        style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={isWholeMonth ? m : ''}
+        onChange={(e) => pickMonth(isWholeMonth ? y : (years[0] || new Date().getFullYear()), e.target.value)}
+      >
+        <option value="">Any month</option>
+        {MONTHS.map((name, i) => <option key={name} value={i}>{name}</option>)}
+      </select>
+
+      <select
+        style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={isWholeMonth ? y : (y || '')}
+        onChange={(e) => {
+          const yy = e.target.value;
+          if (!yy) { set({ from: '', to: '' }); return; }
+          // A year on its own means the whole year; with a month, that month.
+          if (isWholeMonth) pickMonth(yy, m);
+          else set({ from: `${yy}-01-01`, to: `${yy}-12-31` });
+        }}
+      >
+        <option value="">Any year</option>
+        {years.map((yr) => <option key={yr} value={yr}>{yr}</option>)}
+      </select>
+
+      <input type="date" style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={from} max={to || undefined} title="From"
+        onChange={(e) => set({ from: e.target.value })} />
+      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>to</span>
+      <input type="date" style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={to} min={from || undefined} title="To"
+        onChange={(e) => set({ to: e.target.value })} />
+
+      {active && (
+        <button style={{ ...btn, padding: '7px 10px' }} onClick={() => set({ from: '', to: '' })}
+          title="Clear the date filter">
+          <X size={13} /> Clear
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Stat({ label: l, value, sub, accent }) {
   return (
     <div style={{ ...card, padding: 16, flex: 1, minWidth: 175 }}>
@@ -105,6 +217,9 @@ export default function FinancePage() {
   const [msg, setMsg] = useState(null);
   const [modal, setModal] = useState(null);   // {kind, row}
   const [search, setSearch] = useState('');
+  /* Which date, and the window on it. Paid by default: "what went out last
+     month" is the question a finance page is usually opened to answer. */
+  const [dateRange, setDateRange] = useState({ field: 'paid_on', from: '', to: '' });
 
   const flash = (type, text) => { setMsg({ type, text }); setTimeout(() => setMsg(null), 4500); };
 
@@ -122,11 +237,30 @@ export default function FinancePage() {
   const choices = data?.choices || {};
   const summary = data?.summary || {};
 
-  const filtered = (rows, keys) => {
+  /* Text first, then the date window. Both narrow the same list, so searching
+     within a month works the way anyone would expect it to. */
+  const filtered = (rows, keys, dateable = true) => {
     const q = search.trim().toLowerCase();
-    if (!q) return rows || [];
-    return (rows || []).filter((r) => keys.some((k) => String(r[k] || '').toLowerCase().includes(q)));
+    let out = rows || [];
+    if (q) out = out.filter((r) => keys.some((k) => String(r[k] || '').toLowerCase().includes(q)));
+    if (dateable) out = filterByDate(out, dateRange);
+    return out;
   };
+
+  /* The years actually present in the data, newest first — so the dropdown
+     offers what exists rather than an arbitrary span of years. */
+  const years = useMemo(() => {
+    const seen = new Set();
+    for (const r of data?.requests || []) {
+      for (const [f] of DATE_FIELDS) {
+        const d = dateKey(r, f);
+        if (d) seen.add(Number(d.slice(0, 4)));
+      }
+    }
+    if (summary.year) seen.add(Number(summary.year));
+    seen.add(new Date().getFullYear());
+    return [...seen].sort((a, b) => b - a);
+  }, [data, summary.year]);
 
   const act = async (fn, okMsg) => {
     const res = await fn();
@@ -211,15 +345,28 @@ export default function FinancePage() {
         )}
       </div>
 
+      {tab === 'requests' && (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
+                      marginBottom: 12 }}>
+          <DateFilter value={dateRange} onChange={setDateRange} years={years} />
+          {(dateRange.from || dateRange.to) && (
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {filtered(data?.requests, ['title', 'description']).length} of {(data?.requests || []).length}
+            </span>
+          )}
+        </div>
+      )}
+
       {loading && !data ? (
         <div style={{ ...card, padding: 50, textAlign: 'center', color: 'var(--text-muted)' }}>
           <Loader2 size={22} className="fin-spin" /> Loading…
         </div>
       ) : tab === 'requests' ? (
         <RequestTable rows={filtered(data?.requests, ['title', 'description'])}
-          canDecide={canDecide} onOpen={(r) => setModal({ kind: 'decide', row: r })} />
+          canDecide={canDecide} onOpen={(r) => setModal({ kind: 'decide', row: r })}
+          filtering={Boolean(dateRange.from || dateRange.to || search.trim())} />
       ) : tab === 'subscriptions' ? (
-        <SubTable rows={filtered(data?.subscriptions, ['name', 'vendor'])}
+        <SubTable rows={filtered(data?.subscriptions, ['name', 'vendor'], false)}
           onDelete={(id) => window.confirm('Delete this subscription?')
             && act(() => deleteSubscription(id), 'Subscription deleted.')} />
       ) : tab === 'categories' ? (
@@ -251,8 +398,12 @@ function Empty({ children }) {
   return <div style={{ ...card, padding: 46, textAlign: 'center', color: 'var(--text-muted)' }}>{children}</div>;
 }
 
-function RequestTable({ rows, canDecide, onOpen }) {
-  if (!rows.length) return <Empty>No requests yet.</Empty>;
+function RequestTable({ rows, canDecide, onOpen, filtering }) {
+  if (!rows.length) {
+    return <Empty>{filtering
+      ? 'Nothing matches that. Try a wider date range, or clear the filter.'
+      : 'No requests yet.'}</Empty>;
+  }
   return (
     <div style={{ ...card, overflowX: 'auto' }}>
       <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 950 }}>
