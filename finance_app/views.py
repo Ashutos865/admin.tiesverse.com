@@ -195,7 +195,35 @@ class RequestPaidView(_DecisionView):
                 obj, request.user,
                 paid_on=request.data.get('paid_on') or None,
                 invoice_url=request.data.get('invoice_url', ''),
-                invoice_no=request.data.get('invoice_no', ''))
+                invoice_no=request.data.get('invoice_no', ''),
+                # How the money left: method, who paid, card or UPI. Every one
+                # optional — a payment is recorded the moment it happens, and
+                # the details that are not known yet get filled in later
+                # through RequestPaymentView.
+                extra=request.data)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=400)
+        return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
+
+
+class RequestPaymentView(_DecisionView):
+    """Correct the invoice and payment details after the fact.
+
+    Separate from /paid/ because it changes nothing about the status: a
+    request that is already paid stays paid, and one that was never paid
+    cannot be given payment details through here. Finance only, and every
+    change is written to the audit log with its old and new value.
+    """
+    def post(self, request, pk):
+        obj, err = self._get(request, pk)
+        if err:
+            return err
+        if obj.status != 'paid':
+            return Response(
+                {'error': 'Payment details belong to a paid request. '
+                          'Mark it paid first.'}, status=400)
+        try:
+            services.update_payment(obj, request.user, request.data)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)
         return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)

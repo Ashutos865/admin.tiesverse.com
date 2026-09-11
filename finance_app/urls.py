@@ -5,7 +5,7 @@ from .views import (
     FinanceCategoryViewSet, FinanceTeamView,
     AssetItemViewSet, ExchangeRateView, FinanceAuditView, FinanceBoardView,
     FinanceSummaryView, PurchaseRequestViewSet, RequestApproveView,
-    RequestPaidView, RequestRejectView, SubscriptionViewSet,
+    RequestPaidView, RequestPaymentView, RequestRejectView, SubscriptionViewSet,
 )
 
 # trailing_slash=True to match the admin's apiClient (withSlash appends one).
@@ -24,5 +24,6 @@ urlpatterns = [
     path('requests/<int:pk>/approve/', RequestApproveView.as_view(), name='finance-approve'),
     path('requests/<int:pk>/reject/', RequestRejectView.as_view(), name='finance-reject'),
     path('requests/<int:pk>/paid/', RequestPaidView.as_view(), name='finance-paid'),
+    path('requests/<int:pk>/payment/', RequestPaymentView.as_view(), name='finance-payment'),
     *router.urls,
 ]

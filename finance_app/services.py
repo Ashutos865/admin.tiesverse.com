@@ -112,17 +112,104 @@ def reject_request(obj, user, note=''):
     return obj
 
 
-def mark_paid(obj, user, *, paid_on=None, invoice_url='', invoice_no=''):
+# The payment details that can be recorded and later corrected. Kept in one
+# place so mark_paid and update_payment cannot drift apart.
+PAYMENT_FIELDS = (
+    'invoice_url', 'invoice_no', 'invoice_label',
+    'payment_method', 'paid_by_name',
+    'card_last4', 'card_label', 'upi_id', 'upi_reference',
+)
+
+
+def clean_payment_fields(data):
+    """Validate and normalise whatever payment details were supplied.
+
+    Returns (values, error). Only keys actually present are returned, so a
+    form that sends three fields cannot blank the other six.
+    """
+    out = {}
+    for f in PAYMENT_FIELDS:
+        if f not in data:
+            continue
+        out[f] = str(data.get(f) or '').strip()
+
+    method = out.get('payment_method')
+    if method:
+        valid = {m for m, _ in PurchaseRequest.PAYMENT_METHODS if m}
+        if method not in valid:
+            return None, f'{method} is not a payment method we record.'
+
+    last4 = out.get('card_last4')
+    if last4:
+        # Four digits and nothing else. A pasted full card number lands here,
+        # and refusing it plainly is better than silently keeping the first
+        # four digits of somebody's card.
+        if not (last4.isdigit() and len(last4) == 4):
+            return None, ('Enter only the last four digits of the card. '
+                          'Never the full number.')
+
+    url = out.get('invoice_url')
+    if url and not (url.startswith('http://') or url.startswith('https://')):
+        return None, 'The invoice link should start with http:// or https://'
+    return out, None
+
+
+def update_payment(obj, user, data):
+    """Correct the payment details of a request, after the fact.
+
+    Payment details are usually known later than the payment, so they must be
+    correctable. Every change is written to the audit log with its old and new
+    value, so correctable does not mean untraceable.
+    """
+    values, err = clean_payment_fields(data)
+    if err:
+        raise ValueError(err)
+
+    changed = []
+    for f, v in values.items():
+        before = getattr(obj, f, '') or ''
+        if str(before) != v:
+            setattr(obj, f, v)
+            changed.append(f'{f}: "{before}" → "{v}"')
+
+    if 'paid_on' in data and data.get('paid_on'):
+        before = obj.paid_on
+        obj.paid_on = data['paid_on']
+        if str(before) != str(obj.paid_on):
+            changed.append(f'paid_on: "{before}" → "{obj.paid_on}"')
+
+    if not changed:
+        return obj
+    obj.save()
+    log(user, 'updated', 'request', obj.id,
+        'Payment details changed. ' + '; '.join(changed))
+    return obj
+
+
+def mark_paid(obj, user, *, paid_on=None, invoice_url='', invoice_no='', extra=None):
     """Record payment. Approval must have happened first — paying something
-    nobody approved would leave a hole in the trail."""
+    nobody approved would leave a hole in the trail.
+
+    `extra` carries the optional payment details (method, who paid, card or
+    UPI). All of them may be absent: recording a payment must never be blocked
+    on a detail nobody has yet, and they can be filled in later.
+    """
     if obj.status not in ('approved', 'purchased'):
         raise ValueError('Only an approved request can be marked paid.')
+
+    values, err = clean_payment_fields(extra or {})
+    if err:
+        raise ValueError(err)
+
     obj.status = 'paid'
     obj.paid_on = paid_on or date.today()
     if invoice_url:
         obj.invoice_url = invoice_url
     if invoice_no:
         obj.invoice_no = invoice_no
+    for f, v in (values or {}).items():
+        if v:                      # never blank something already recorded
+            setattr(obj, f, v)
     # A row approved while the rate feed was down can be valued now.
     if obj.amount_inr is None:
         currency.freeze_inr(obj, amount=obj.approved_amount or obj.amount,

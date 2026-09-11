@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Wallet, Repeat, ReceiptText, TrendingUp, Plus, RefreshCw, X,
   Loader2, Check, Ban, IndianRupee, Search, AlertTriangle, ExternalLink, Trash2,
-  Tags, Users, UserPlus, UserMinus,
+  Tags, Users, UserPlus, UserMinus, Pencil,
 } from 'lucide-react';
 import {
   getFinanceBoard, createSubscription, updateSubscription, deleteSubscription,
   createFinanceRequest, approveFinanceRequest, rejectFinanceRequest,
-  payFinanceRequest, getFinanceSummary,
+  payFinanceRequest, updateFinancePayment, getFinanceSummary,
   createFinanceCategory, updateFinanceCategory, deleteFinanceCategory,
   getFinanceTeam, setFinanceTeam,
 } from '../../apiClient';
@@ -547,10 +547,140 @@ function Modal({ modal, choices, members, customCategories, canDecide, canManage
   );
 }
 
+/* The invoice and payment fields, shared by "Mark paid" and the later edit.
+   One component on purpose: two copies of the same form is how the two slowly
+   stop agreeing about what a card field means.
+
+   Everything here is optional. A payment gets recorded the moment it happens,
+   and the details nobody has yet are filled in afterwards. */
+function PaymentFields({ f, set, busy }) {
+  return (
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+        <div><label style={label}>Invoice number</label>
+          <input style={input} value={f.invoice_no} disabled={busy}
+            onChange={(e) => set('invoice_no', e.target.value)} /></div>
+        <div><label style={label}>Paid on</label>
+          <input style={input} type="date" value={f.paid_on} disabled={busy}
+            onChange={(e) => set('paid_on', e.target.value)} /></div>
+      </div>
+
+      <div style={{ marginBottom: 13 }}>
+        <label style={label}>Invoice link (Google Drive)</label>
+        <input style={input} type="url" value={f.invoice_url} disabled={busy}
+          placeholder="https://drive.google.com/…"
+          onChange={(e) => set('invoice_url', e.target.value)} />
+      </div>
+
+      <div style={{ marginBottom: 13 }}>
+        <label style={label}>What the link is</label>
+        <input style={input} value={f.invoice_label} disabled={busy}
+          placeholder="e.g. Canva annual invoice"
+          onChange={(e) => set('invoice_label', e.target.value)} />
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+        <div><label style={label}>Paid by</label>
+          <select style={input} value={f.payment_method} disabled={busy}
+            onChange={(e) => set('payment_method', e.target.value)}>
+            <option value="">Not stated</option>
+            <option value="upi">UPI</option>
+            <option value="card">Card</option>
+            <option value="bank">Bank transfer</option>
+            <option value="cash">Cash</option>
+            <option value="other">Other</option>
+          </select></div>
+        <div><label style={label}>Who paid</label>
+          <input style={input} value={f.paid_by_name} disabled={busy}
+            placeholder="Name of the person"
+            onChange={(e) => set('paid_by_name', e.target.value)} /></div>
+      </div>
+
+      {/* Card and UPI boxes appear only for the method chosen: asking for a
+          card number on a cash payment is noise. */}
+      {f.payment_method === 'card' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+          <div><label style={label}>Card, last 4 digits</label>
+            <input style={input} value={f.card_last4} disabled={busy}
+              inputMode="numeric" maxLength={4} placeholder="4242"
+              onChange={(e) => set('card_last4', e.target.value.replace(/\D/g, '').slice(0, 4))} />
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
+              Only the last four. Never the full number.
+            </div></div>
+          <div><label style={label}>Which card</label>
+            <input style={input} value={f.card_label} disabled={busy}
+              placeholder="e.g. HDFC corporate"
+              onChange={(e) => set('card_label', e.target.value)} /></div>
+        </div>
+      )}
+
+      {f.payment_method === 'upi' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+          <div><label style={label}>UPI id</label>
+            <input style={input} value={f.upi_id} disabled={busy}
+              autoCapitalize="none" spellCheck="false" placeholder="name@bank"
+              onChange={(e) => set('upi_id', e.target.value)} /></div>
+          <div><label style={label}>Transaction reference</label>
+            <input style={input} value={f.upi_reference} disabled={busy}
+              onChange={(e) => set('upi_reference', e.target.value)} /></div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Blank form values, or the ones already recorded on a row. */
+const paymentValues = (row) => ({
+  invoice_no: row?.invoice_no || '',
+  invoice_url: row?.invoice_url || '',
+  invoice_label: row?.invoice_label || '',
+  paid_on: (row?.paid_on || '').slice(0, 10),
+  payment_method: row?.payment_method || '',
+  paid_by_name: row?.paid_by_name || '',
+  card_last4: row?.card_last4 || '',
+  card_label: row?.card_label || '',
+  upi_id: row?.upi_id || '',
+  upi_reference: row?.upi_reference || '',
+});
+
+/* What was recorded, in plain words, for a request already paid. */
+function PaymentSummary({ row }) {
+  const METHODS = {
+    upi: 'UPI', card: 'Card', bank: 'Bank transfer', cash: 'Cash', other: 'Other',
+  };
+  const bits = [];
+  if (row.payment_method) bits.push(METHODS[row.payment_method] || row.payment_method);
+  if (row.paid_by_name) bits.push(`by ${row.paid_by_name}`);
+  if (row.payment_method === 'card' && row.card_last4) {
+    bits.push(`•••• ${row.card_last4}${row.card_label ? ` (${row.card_label})` : ''}`);
+  }
+  if (row.payment_method === 'upi' && row.upi_id) bits.push(row.upi_id);
+
+  return (
+    <div style={{ ...card, padding: 12, marginBottom: 16, background: 'var(--surface-container-low)' }}>
+      <div style={{ ...label, marginBottom: 4 }}>Payment</div>
+      <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+        <div>{bits.length ? bits.join(' · ') : <span style={{ color: 'var(--text-muted)' }}>Method not stated</span>}</div>
+        {row.upi_reference && (
+          <div style={{ color: 'var(--text-muted)' }}>Ref {row.upi_reference}</div>
+        )}
+        {row.invoice_url
+          ? <div><a href={row.invoice_url} target="_blank" rel="noreferrer"
+              style={{ color: '#2563eb', textDecoration: 'none' }}>
+              {row.invoice_label || 'Open the invoice'}
+            </a></div>
+          : <div style={{ color: 'var(--text-muted)' }}>No invoice link</div>}
+      </div>
+    </div>
+  );
+}
+
 function DecidePanel({ row, canDecide, busy, decide }) {
   const [amount, setAmount] = useState(row.amount);
   const [note, setNote] = useState('');
-  const [invoice, setInvoice] = useState('');
+  const [pay, setPay] = useState(() => paymentValues(row));
+  const [editingPayment, setEditingPayment] = useState(false);
+  const setPayField = (k, v) => setPay((s) => ({ ...s, [k]: v }));
 
   return (
     <>
@@ -594,14 +724,44 @@ function DecidePanel({ row, canDecide, busy, decide }) {
 
       {canDecide && ['approved', 'purchased'].includes(row.status) && (
         <>
-          <div style={{ marginBottom: 13 }}>
-            <label style={label}>Invoice number</label>
-            <input style={input} value={invoice} onChange={(e) => setInvoice(e.target.value)} />
-          </div>
+          <PaymentFields f={pay} set={setPayField} busy={busy} />
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button style={btnPrimary} disabled={busy}
-              onClick={() => decide(() => payFinanceRequest(row.id, { invoice_no: invoice }), 'Marked paid.')}>
+              onClick={() => decide(() => payFinanceRequest(row.id, pay), 'Marked paid.')}>
               <IndianRupee size={14} /> Mark paid
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Already paid: show what was recorded, and let Finance correct it.
+          Details arrive late, so a record that cannot be completed afterwards
+          simply stays wrong. Every change is written to the audit log. */}
+      {row.status === 'paid' && !editingPayment && (
+        <>
+          <PaymentSummary row={row} />
+          {canDecide && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button style={btn} disabled={busy}
+                onClick={() => { setPay(paymentValues(row)); setEditingPayment(true); }}>
+                <Pencil size={14} /> Edit payment details
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {row.status === 'paid' && canDecide && editingPayment && (
+        <>
+          <PaymentFields f={pay} set={setPayField} busy={busy} />
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <button style={btn} disabled={busy} onClick={() => setEditingPayment(false)}>Cancel</button>
+            <button style={btnPrimary} disabled={busy}
+              onClick={() => {
+                setEditingPayment(false);
+                decide(() => updateFinancePayment(row.id, pay), 'Payment details saved.');
+              }}>
+              <Check size={14} /> Save details
             </button>
           </div>
         </>

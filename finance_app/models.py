@@ -262,7 +262,40 @@ class PurchaseRequest(MoneyMixin):
 
     invoice_url = models.URLField(max_length=1000, blank=True)
     invoice_no = models.CharField(max_length=120, blank=True)
+    # What the link is, so a column of Drive URLs is not guesswork.
+    invoice_label = models.CharField(max_length=200, blank=True)
     paid_on = models.DateField(null=True, blank=True, db_index=True)
+
+    # ── how the money actually left ──────────────────────────────────────
+    # All optional and all editable later: these details are usually known
+    # after the payment, and a record that cannot be completed afterwards
+    # simply stays wrong. Blank means "not stated", never "none".
+    PAYMENT_METHODS = [
+        ('', 'Not stated'),
+        ('upi', 'UPI'),
+        ('card', 'Card'),
+        ('bank', 'Bank transfer'),
+        ('cash', 'Cash'),
+        ('other', 'Other'),
+    ]
+    payment_method = models.CharField(max_length=10, choices=PAYMENT_METHODS, blank=True)
+    # Often not the person who raised the request — somebody else's card or
+    # phone — which is exactly the thing worth recording.
+    paid_by_name = models.CharField(max_length=200, blank=True)
+
+    # Card: the last four digits and a human label ("HDFC corporate").
+    #
+    # Four characters, deliberately. A full card number, an expiry or a CVV is
+    # never stored here: that carries obligations this system is not built to
+    # meet, and four digits already answer the only question anyone asks of a
+    # statement, which is "which card was this". The length limit means a full
+    # number cannot be pasted in by mistake.
+    card_last4 = models.CharField(max_length=4, blank=True)
+    card_label = models.CharField(max_length=120, blank=True)
+
+    # UPI: where it left from, and the reference the app gives.
+    upi_id = models.CharField(max_length=120, blank=True)
+    upi_reference = models.CharField(max_length=120, blank=True)
     # Set when a purchase turns into something the org owns.
     linked_asset = models.ForeignKey(
         AssetItem, on_delete=models.SET_NULL, null=True, blank=True,

@@ -1055,6 +1055,10 @@ export const updateFinanceRequest = (id, d)     => adminFetch(`/api/finance/requ
 export const approveFinanceRequest= (id, d)     => adminFetch(`/api/finance/requests/${id}/approve`, 'POST', d);
 export const rejectFinanceRequest = (id, d)     => adminFetch(`/api/finance/requests/${id}/reject`, 'POST', d);
 export const payFinanceRequest    = (id, d)     => adminFetch(`/api/finance/requests/${id}/paid`, 'POST', d);
+/* Correcting the invoice and payment details after the fact. Separate from
+   /paid because it changes no status: these details usually arrive later than
+   the payment, and every change is written to the finance audit log. */
+export const updateFinancePayment = (id, d)     => adminFetch(`/api/finance/requests/${id}/payment`, 'POST', d);
 export const getExchangeRates     = ()          => adminFetch('/api/finance/rates');
 export const setExchangeRate      = (d)         => adminFetch('/api/finance/rates', 'POST', d);
 export const getFinanceAudit      = ()          => adminFetch('/api/finance/audit');
