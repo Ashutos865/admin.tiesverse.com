@@ -208,6 +208,25 @@ class ContentItemViewSet(viewsets.ModelViewSet):
         services.log(item, 'created', f'Created “{item.title}”.', self.request.user)
         services.ensure_task(item, self.request.user)
 
+        # Tell everybody put on it. This only fired on update before, so an
+        # item created WITH people already assigned — which is the normal way
+        # to start one — notified nobody at all. They found out by opening the
+        # board, which is exactly what notifications exist to avoid.
+        try:
+            from . import push as _push
+            people = _push.item_audience(item)
+            if people:
+                _push.notify_members(
+                    people, 'assigned',
+                    'New work assigned to you',
+                    f'{item.title}'
+                    + (f' · due {item.release_date:%d %b}' if item.release_date else ''),
+                    item_id=item.id, exclude_user_id=self.request.user.id)
+        except Exception:  # noqa: BLE001 — a notification must never fail a save
+            import logging
+            logging.getLogger(__name__).warning(
+                'assignment notification failed for new item %s', item.id, exc_info=True)
+
     def perform_update(self, serializer):
         before = ContentItem.objects.filter(pk=serializer.instance.pk).values(
             'status', 'release_date').first() or {}
@@ -227,7 +246,7 @@ class ContentItemViewSet(viewsets.ModelViewSet):
                 if added:
                     _push.notify_members(
                         added, 'assigned',
-                        'You have been added to an item',
+                        'New work assigned to you',
                         f'{item.title}'
                         + (f' · due {item.release_date:%d %b}' if item.release_date else ''),
                         item_id=item.id, exclude_user_id=self.request.user.id)
