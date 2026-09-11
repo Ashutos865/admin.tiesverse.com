@@ -20,10 +20,30 @@ Nothing about them changes. The new fields sit alongside.
 
 ## What is being added
 
-**Where the invoice lives.** The existing link field already accepts a Google
-Drive URL, so a Drive link pasted there works today. What it lacks is a name,
-so a list of links tells you nothing about which is which. A short label is
-added beside it.
+**Where the invoice lives.** There is now an **Upload to Drive** button: pick
+the file, and it goes into the organisation's Google Drive and fills the link in
+for you. Pasting a link by hand still works exactly as it did.
+
+The files land in the Drive of **hello@tiesverse.com** — the account the server
+already uses for Calendar and Sheets, so there is no new login to manage — in a
+folder called **Tiesverse Finance Invoices**, created the first time somebody
+uploads.
+
+A short label sits beside the link, because a column of Drive URLs tells you
+nothing about which is which.
+
+**Viewing an invoice.** Uploaded files are **never shared publicly**. The panel
+shows one by having the server fetch it with the organisation's own credentials
+and pass it to a signed-in person who already has finance access. An invoice
+carries account numbers and addresses, and a public "anyone with the link" URL
+is public to anybody who ever sees it.
+
+The server's access to that Drive is limited to files this panel itself created.
+Everything else in hello@tiesverse.com's Drive is out of reach of this code.
+
+**Replacing one.** Uploading again points the record at the new file and leaves
+the old one in Drive, on purpose: a finance record should not quietly lose the
+document it was justified by.
 
 **How it was paid.** A choice: UPI, card, bank transfer, cash, or other. Blank
 until somebody says, because a payment recorded quickly should not be blocked on
@@ -64,12 +84,18 @@ what and when — so correctable does not mean untraceable.
 
 ## The steps
 
-1. **Six new columns** on the purchase record, all optional.
-2. **A migration** that adds them, changing nothing existing.
-3. **Save them** where payment is recorded, and a way to edit them afterwards.
-4. **The panel**: the fields on the paid form, with card and UPI boxes appearing
-   only when that method is chosen, and an Edit option on a paid row.
-5. **An audit entry** on every edit.
+1. ~~**Six new columns** on the purchase record, all optional.~~ Done.
+2. ~~**A migration** that adds them, changing nothing existing.~~ Done.
+3. ~~**Save them** where payment is recorded, and a way to edit them
+   afterwards.~~ Done.
+4. ~~**The panel**: the fields on the paid form, with card and UPI boxes
+   appearing only when that method is chosen, and an Edit option on a paid
+   row.~~ Done.
+5. ~~**An audit entry** on every edit.~~ Done.
+6. ~~**Upload to Drive** from the panel, with the file kept private and shown
+   back through the server.~~ Done.
+
+All of it is live.
 
 ## Checks before it is used
 
@@ -78,3 +104,8 @@ what and when — so correctable does not mean untraceable.
 - A full card number is refused.
 - An edit is recorded in the audit log with the old and new values.
 - Somebody without finance access still cannot reach any of it.
+- An uploaded file is private in Drive, and opens for someone who may see it.
+- A file that is not a PDF or an image is refused.
+
+All were checked against the live server on 12 September 2026, including a real
+upload to the real Drive, which was deleted afterwards.
