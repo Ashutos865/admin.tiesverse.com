@@ -168,20 +168,17 @@ export const portals = [
     label: 'Webinar Portal',
     icon: Video,
     firstPath: '/webinar/dashboard',
-    perms: [
-      'view_webinarevent', 'add_webinarevent', 'change_webinarevent',
-      'view_registrationform', 'view_calendarevent',
-      'view_eventregistration', 'add_eventregistration',
-      'view_eventspeaker', 'add_eventspeaker',
-    ],
+    // Gated on webinar capabilities, not Django model permissions — see
+    // hasWebinarAccess below for why those two disagreed.
+    webinarAccess: true,
     links: [
       { name: 'Dashboard',            path: '/webinar/dashboard',          icon: LayoutDashboard, perms: [] },
       { name: 'Events',               path: '/webinar/events',             icon: CalendarDays,    perms: ['view_event', 'add_event', 'change_event', 'delete_event'] },
-      { name: 'Webinars & Workshops', path: '/webinar/webinars-workshops', icon: Video,           perms: ['view_eventregistration', 'add_eventregistration'] },
-      { name: 'Speakers',             path: '/webinar/event_speakers',     icon: Users,           perms: ['view_eventspeaker', 'add_eventspeaker'] },
-      { name: 'Registrations',        path: '/webinar/registrations',      icon: FileText,        perms: ['view_registrationform'] },
-      { name: 'Master Sheet',          path: '/webinar/master-sheet',       icon: Users,           perms: ['view_registrationform'] },
-      { name: 'Certificates',         path: '/webinar/certificates',       icon: Award,           perms: ['view_registrationform'] },
+      { name: 'Webinars & Workshops', path: '/webinar/webinars-workshops', icon: Video,           webinarAccess: true },
+      { name: 'Speakers',             path: '/webinar/event_speakers',     icon: Users,           webinarAccess: true },
+      { name: 'Registrations',        path: '/webinar/registrations',      icon: FileText,        webinarAccess: true },
+      { name: 'Master Sheet',          path: '/webinar/master-sheet',       icon: Users,           webinarAccess: true },
+      { name: 'Certificates',         path: '/webinar/certificates',       icon: Award,           webinarAccess: true },
       { name: 'Coupons',              path: '/webinar/coupons',            icon: TicketPercent,   perms: ['view_webinarevent'] },
       // Superadmins see the entry; portal leads reach it by URL and the page
       // checks can_grant itself, so nobody else can use it either way.
@@ -361,7 +358,7 @@ function ProfileCard({ collapsed, onNavigate }) {
 
 const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
   const { hasAnyPermission, isSuperuser } = usePermissions();
-  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleAccess, nimbleAccess, mailAccess, contentAccess, financeAccess, blogAccess } = useMe();
+  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleAccess, nimbleAccess, mailAccess, contentAccess, financeAccess, blogAccess, webinarAccess } = useMe();
   // Content writers/leads (or superusers) may see Articles & Reports.
   const hasArticleAccess = isSuperuser || articleAccess === 'full' || articleAccess === 'draft';
   // Nimble-department members (or superusers/org-wide staff) may see Nimble Monitor.
@@ -371,6 +368,14 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
   // Money: advisory, the Finance department, or a superadmin. Explicitly NOT
   // team leads, HR, or ordinary members.
   const hasFinanceAccess = isSuperuser || ['admin', 'finance', 'advisory'].includes(financeAccess);
+  /* The webinar portal, decided by the same capabilities the webinar API
+     enforces rather than by Django model permissions.
+     Those are two different systems, and they disagreed: the webinar lead of
+     the department had every capability the API recognises and still could not
+     see the menu item, because nobody had separately ticked
+     view_eventregistration for her. Anyone the API lets in now sees the menu. */
+  const webinarCaps = Array.isArray(webinarAccess) ? webinarAccess : [];
+  const hasWebinarAccess = isSuperuser || webinarCaps.length > 0;
 
   // Which portal folder is expanded. Follows the current page by default, but the
   // user can freely open/collapse any folder by clicking its header.
@@ -419,6 +424,7 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
     if (portal.mailAccess) return hasMailAccess;
     if (portal.calendarAccess) return hasCalendarAccess;
     if (portal.financeAccess) return hasFinanceAccess;
+    if (portal.webinarAccess) return hasWebinarAccess;
     if (portal.advisoryOnly) return isSuperuser || isAdvisory;
     if (portal.advisoryOrLead) return isSuperuser || isAdvisory || isLead;
     if (portal.perms === null) return isSuperuser;
@@ -432,6 +438,7 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
     if (link.mailAccess) return hasMailAccess;
     if (link.calendarAccess) return hasCalendarAccess;
     if (link.financeAccess) return hasFinanceAccess;
+    if (link.webinarAccess) return hasWebinarAccess;
     if (link.superuserOnly) return isSuperuser;
     // Blogs: Advisory, or a member an admin has granted (server-decided tier).
     if (link.blog) return isSuperuser || (blogAccess && blogAccess !== 'none');

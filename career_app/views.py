@@ -1698,6 +1698,16 @@ class MeView(APIView):
             'led_departments': sorted(access.led_department_names(member)) if member else [],
             'career_access': sorted(career_access.member_capabilities(request.user)),
             'career_can_grant': career_access.can_grant(request.user),
+            # What this person may do in the webinar portal, decided by the same
+            # rules the webinar API enforces.
+            #
+            # The sidebar used to gate the Webinar Portal on Django model
+            # permissions instead, which are a different system entirely: the
+            # webinar lead of the department had every capability the API
+            # recognises and still could not see the menu item, because nobody
+            # had also ticked view_eventregistration for her. Reading the real
+            # capabilities here means the menu and the API finally agree.
+            'webinar_access': sorted(_webinar_caps(request.user)),
         })
 
 
@@ -3386,6 +3396,21 @@ def _is_developer(user):
     """True for the developer account(s) + superusers (see DEVELOPER_EMAILS)."""
     from config.tech_stats import is_developer
     return is_developer(user)
+
+
+def _webinar_caps(user):
+    """What this user may do in the webinar portal.
+
+    Imported inside the function: webinar_app imports from career_app, so a
+    module-level import here would close the circle and neither app would load.
+    Failing soft is deliberate — the webinar portal not answering must never
+    take down /me, which every screen in the panel depends on.
+    """
+    try:
+        from webinar_app.webinar_access import member_capabilities
+        return member_capabilities(user) or set()
+    except Exception:  # noqa: BLE001
+        return set()
 
 
 class AdvisoryTaskOversightView(APIView):
