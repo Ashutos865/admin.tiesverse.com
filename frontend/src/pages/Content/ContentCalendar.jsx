@@ -69,11 +69,14 @@ function Pill({ text, color, title }) {
 /* One person's face. Uses their real profile picture when they have one and
    falls back to initials — a broken image would otherwise leave a blank hole,
    so a failed load flips back to initials too. */
-function Face({ person, size = 24, style }) {
+function Face({ person, size = 24, style, role = '' }) {
   const [broken, setBroken] = useState(false);
   const src = !broken ? (person.avatar_url || '') : '';
+  // A face alone says somebody is on this, not what they are doing. The role
+  // is what a writer is actually asking when they look for their editor.
+  const label = role ? `${person.name} · ${role}` : person.name;
   return (
-    <span title={person.name} style={{
+    <span title={label} style={{
       width: size, height: size, borderRadius: '50%', display: 'grid', placeItems: 'center',
       overflow: 'hidden', flex: 'none',
       fontSize: size * 0.38, fontWeight: 800,
@@ -89,12 +92,12 @@ function Face({ person, size = 24, style }) {
   );
 }
 
-function Avatars({ people = [], size = 24 }) {
+function Avatars({ people = [], size = 24, role = '' }) {
   if (!people.length) return <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>—</span>;
   return (
     <span style={{ display: 'inline-flex' }}>
       {people.slice(0, 3).map((p, i) => (
-        <Face key={p.id} person={p} size={size} style={{ marginLeft: i ? -7 : 0 }} />
+        <Face key={p.id} person={p} size={size} role={role} style={{ marginLeft: i ? -7 : 0 }} />
       ))}
       {people.length > 3 && (
         <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 5, alignSelf: 'center' }}>
@@ -456,9 +459,9 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
           {(i.content_assignees_detail?.length > 0 || i.editor_assignees_detail?.length > 0
             || i.graphics_assignees_detail?.length > 0) && (
             <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
-              <Avatars people={i.content_assignees_detail} />
-              <Avatars people={i.editor_assignees_detail} />
-              <Avatars people={i.graphics_assignees_detail} />
+              <Avatars people={i.content_assignees_detail} role="Writer" />
+              <Avatars people={i.editor_assignees_detail} role="Editor" />
+              <Avatars people={i.graphics_assignees_detail} role="Graphics" />
             </div>
           )}
           {canEdit && onArchive && (
@@ -501,9 +504,9 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
               <td style={{ ...td, color: 'var(--text-muted)' }}>{i.category_detail?.name || i.brand || '—'}</td>
               <td style={{ ...td, color: 'var(--text-muted)' }}>{i.content_type}</td>
               <td style={td}><Pill text={i.status} color={STATUS_COLOR[i.status] || '#7c7267'} /></td>
-              <td style={td}><Avatars people={i.content_assignees_detail} /></td>
-              <td style={td}><Avatars people={i.editor_assignees_detail} /></td>
-              <td style={td}><Avatars people={i.graphics_assignees_detail} /></td>
+              <td style={td}><Avatars people={i.content_assignees_detail} role="Writer" /></td>
+              <td style={td}><Avatars people={i.editor_assignees_detail} role="Editor" /></td>
+              <td style={td}><Avatars people={i.graphics_assignees_detail} role="Graphics" /></td>
               <td style={{ ...td, color: i.is_overdue ? '#b91c1c' : 'var(--text-muted)', fontWeight: i.is_overdue ? 700 : 400 }}>
                 {fmtDay(i.due_date)}
               </td>
@@ -589,7 +592,17 @@ function BoardView({ items, choices, onOpen, onMove, canEdit }) {
                 </div>
                 {i.brand && <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 6 }}>{i.brand}</div>}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <Avatars people={[...(i.content_assignees_detail || []), ...(i.graphics_assignees_detail || [])]} size={21} />
+                  {/* Everybody on the item, editors included. The editor used
+                      to be left out of this card, so a writer looking at the
+                      board could see who was on graphics but not who would be
+                      editing their piece — the one person they most need to
+                      know. */}
+                  {(i.content_assignees_detail || []).length > 0 &&
+                    <Avatars people={i.content_assignees_detail} size={21} role="Writer" />}
+                  {(i.editor_assignees_detail || []).length > 0 &&
+                    <Avatars people={i.editor_assignees_detail} size={21} role="Editor" />}
+                  {(i.graphics_assignees_detail || []).length > 0 &&
+                    <Avatars people={i.graphics_assignees_detail} size={21} role="Graphics" />}
                   <div style={{ flex: 1 }} />
                   {i.release_date && (
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{fmtDay(i.release_date)}</span>
