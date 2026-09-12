@@ -69,7 +69,8 @@ function OtpBoxes({ value, onChange }) {
     <div style={S.otpRow} onPaste={onPaste}>
       {slots.map((c, i) => (
         <input
-          key={i} ref={el => (refs.current[i] = el)} value={c} className="ps-fld"
+          key={i} ref={el => (refs.current[i] = el)} value={c}
+          className={`ps-fld ${c ? 'is-filled' : ''}`}
           onChange={e => setDigit(i, e.target.value)}
           onKeyDown={e => onKey(i, e)} inputMode="numeric" maxLength={1}
           style={{ ...S.otpCell, ...(c ? S.otpCellOn : {}) }} aria-label={`Digit ${i + 1}`}
@@ -172,6 +173,62 @@ export default function PublicSignup() {
         /* The photo well answers the pointer: it is the first thing asked for
            and nothing about a dashed square says it can be clicked. */
         .ps-avatar:hover{border-color:#fe7a00 !important;background:#fff7ef !important}
+
+        /* ── motion ──────────────────────────────────────────────────────
+           Brief and small. Signing up is a chore; movement here confirms
+           that something happened rather than asking to be admired. All of
+           it is switched off for anyone who has asked for less motion. */
+
+        /* The chosen photo arrives rather than appearing. */
+        @keyframes psReveal {
+          from { opacity: 0; transform: scale(.9); }
+          to   { opacity: 1; transform: scale(1); }
+        }
+        .ps-avatar img { animation: psReveal .3s cubic-bezier(.2,.8,.3,1.15); }
+
+        /* The empty well breathes very slightly, because it is the first
+           thing asked for and a dashed square says nothing about being
+           clickable. */
+        @keyframes psBreathe {
+          0%, 100% { border-color: #d8dce2; }
+          50%      { border-color: #f0b478; }
+        }
+        .ps-avatar.is-empty { animation: psBreathe 2.6s ease-in-out infinite; }
+        .ps-avatar.is-empty:hover { animation: none; }
+
+        /* Working: the button, and the code boxes as they fill. */
+        @keyframes psSpin { to { transform: rotate(360deg); } }
+        .ps-spin {
+          width: 14px; height: 14px; border-radius: 50%;
+          border: 2px solid rgba(255,255,255,.45); border-top-color: #fff;
+          animation: psSpin .7s linear infinite;
+          display: inline-block; vertical-align: -2px; margin-right: 8px;
+        }
+        @keyframes psPulse {
+          0%, 100% { box-shadow: 0 4px 14px -6px rgba(254,122,0,.55); }
+          50%      { box-shadow: 0 4px 20px -4px rgba(254,122,0,.8); }
+        }
+        .ps-cta:disabled { animation: psPulse 1.6s ease-in-out infinite; }
+
+        /* A digit landing in a code box. */
+        @keyframes psDigit {
+          0%   { transform: scale(.8); }
+          60%  { transform: scale(1.06); }
+          100% { transform: scale(1); }
+        }
+        .ps-fld.is-filled { animation: psDigit .2s ease-out; }
+
+        /* The verified screen. */
+        @keyframes psRing { from { transform: scale(.8); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+        @keyframes psDraw { from { stroke-dashoffset: 30; } to { stroke-dashoffset: 0; } }
+        .ps-ring { animation: psRing .34s cubic-bezier(.2,.8,.3,1.2); }
+
+        @media (prefers-reduced-motion: reduce) {
+          .ps-avatar img, .ps-avatar.is-empty, .ps-cta:disabled,
+          .ps-fld.is-filled, .ps-ring, .ps-spin {
+            animation: none !important; transform: none !important;
+          }
+        }
       `}</style>
       <div style={S.shell}>
         {/* A slim brand bar. The heading that follows in the body does the
@@ -189,7 +246,7 @@ export default function PublicSignup() {
                 Add your details and we'll email you a code to verify.
               </p>
               <div style={S.photoRow}>
-                <div className="ps-avatar" style={S.avatar} onClick={() => fileRef.current?.click()}>
+                <div className={`ps-avatar ${preview ? '' : 'is-empty'}`} style={S.avatar} onClick={() => fileRef.current?.click()}>
                   {preview ? <img src={preview} alt="" style={S.avatarImg} /> : <span style={S.plus}>+</span>}
                 </div>
                 <div>
@@ -208,7 +265,7 @@ export default function PublicSignup() {
               </label>
               {err && <p style={S.err}>{err}</p>}
               <Turnstile onToken={setCaptcha} resetKey={captchaReset} />
-              <button className="ps-cta" style={S.cta} onClick={submit} disabled={busy}>{busy ? 'Sending code…' : 'Continue'}</button>
+              <button className="ps-cta" style={S.cta} onClick={submit} disabled={busy}>{busy ? <><span className="ps-spin" />Sending code…</> : 'Continue'}</button>
             </>
           )}
 
@@ -228,14 +285,14 @@ export default function PublicSignup() {
               </div>
               {err && <p style={S.err}>{err}</p>}
               <div style={{ display: TURNSTILE_ENABLED ? 'block' : 'none' }}><Turnstile onToken={setCaptcha} resetKey={captchaReset} /></div>
-              <button className="ps-cta" style={S.cta} onClick={verify} disabled={busy}>{busy ? 'Verifying…' : 'Continue'}</button>
+              <button className="ps-cta" style={S.cta} onClick={verify} disabled={busy}>{busy ? <><span className="ps-spin" />Verifying…</> : 'Continue'}</button>
               <button style={S.back} onClick={() => { setStep('form'); setErr(''); }}>← Change details</button>
             </>
           )}
 
           {step === 'done' && (
             <div style={{ textAlign: 'center', padding: '8px 0' }}>
-              <div style={S.check}>✓</div>
+              <div className="ps-ring" style={S.check}>✓</div>
               <h2 style={S.h2}>You're on the list</h2>
               <p style={S.sub}>Email verified. HR will review your request and set up your access. You'll get login details by email once approved.</p>
             </div>
@@ -247,7 +304,7 @@ export default function PublicSignup() {
       {popup && (
         <div style={S.modalOverlay} onClick={() => setPopup(false)}>
           <div style={S.modalCard} onClick={e => e.stopPropagation()}>
-            <div style={S.modalIcon}>✓</div>
+            <div className="ps-ring" style={S.modalIcon}>✓</div>
             <h3 style={S.modalTitle}>Email verified</h3>
             <p style={S.modalText}>
               Once HR approves your request, your login <b>ID and password</b> will be sent to your email.
