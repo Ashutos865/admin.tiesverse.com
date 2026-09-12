@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import RichText from '../../components/RichText';
 import { NavLink } from 'react-router-dom';
 import { MessageCircle } from 'lucide-react';
 import {
@@ -452,7 +453,10 @@ function TasksPanel({ showToast }) {
                             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
                                 <div style={{ minWidth: 0 }}>
                                     <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: 14 }}>{t.title}</div>
-                                    {t.description && <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 3 }}>{t.description}</div>}
+                                    {t.description && (
+                                        <RichText text={t.description}
+                                            style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.55 }} />
+                                    )}
                                     <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>
                                         Priority: <span style={{ textTransform: 'capitalize' }}>{t.priority}</span>
                                         {t.due_date ? ` · Due ${fmtDate(t.due_date)}` : ''}
