@@ -90,8 +90,14 @@ const makeDefaultQuestions = (eKey, eType) => [
   { label: 'Question for the Speaker',     field_type: 'textarea', required: false, order: 9, section: 3, maps_to: 'speaker_question', placeholder: 'Ask a targeted question (optional)', event_key: eKey, event_type: eType },
 ];
 
+/* The public address of a listing.
+ *
+ * A workshop lives under /workshops and a webinar under /webinars. This used
+ * to take `kind` and ignore it, always saying /webinars — so the link shown
+ * here for a workshop pointed at a page that did not exist, and the person who
+ * copied it reasonably concluded the listing was broken and made a second one. */
 const previewUrl = (kind, title) =>
-  `https://tiesverse.com/webinars/${toSlug(title)}`;
+  `https://tiesverse.com/${kind === 'workshop' ? 'workshops' : 'webinars'}/${toSlug(title)}`;
 
 /* Parse the listing's free-text date/time ("20 Jul 2026", "6:00 PM IST") into
    a datetime-local value, so the Meet scheduler prefills itself from the
@@ -3102,6 +3108,21 @@ const WebinarsWorkshops = () => {
                 </label>
               </div>
               <div className="ww-two-col">
+                <label>Starts on
+                  <input type="date" value={form.start_date || ''}
+                    onChange={e => setForm(f => ({...f, start_date: e.target.value}))} />
+                </label>
+                <label>Ends on <span style={{fontWeight:400,opacity:.7}}>(only if it runs a second day)</span>
+                  <input type="date" value={form.end_date || ''} min={form.start_date || undefined}
+                    onChange={e => setForm(f => ({...f, end_date: e.target.value}))} />
+                </label>
+              </div>
+              <small style={{color:'var(--text-muted)', fontSize:11, display:'block', marginTop:-6, marginBottom:10}}>
+                These two decide sorting and whether the session still counts as
+                upcoming. Leave "Ends on" empty for a single-day session. The Date
+                box above is what visitors read, so write it however reads best.
+              </small>
+              <div className="ww-two-col">
                 <div>
                   <div className="ww-field-label">Speakers</div>
                   <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-muted)' }}>
@@ -3396,6 +3417,21 @@ function DetailsTab({ item, onSaved, showToast, onManageGuests, canEdit = true }
           <input value={form.time_tz} onChange={e => setForm(f => ({...f, time_tz: e.target.value}))} placeholder="e.g. 11:00 AM IST" />
         </label>
       </div>
+              <div className="ww-two-col">
+        <label>Starts on
+          <input type="date" value={form.start_date || ''}
+    onChange={e => setForm(f => ({...f, start_date: e.target.value}))} />
+        </label>
+        <label>Ends on <span style={{fontWeight:400,opacity:.7}}>(only if it runs a second day)</span>
+          <input type="date" value={form.end_date || ''} min={form.start_date || undefined}
+    onChange={e => setForm(f => ({...f, end_date: e.target.value}))} />
+        </label>
+      </div>
+      <small style={{color:'var(--text-muted)', fontSize:11, display:'block', marginTop:-6, marginBottom:10}}>
+        These two decide sorting and whether the session still counts as
+        upcoming. Leave "Ends on" empty for a single-day session. The Date
+        box above is what visitors read, so write it however reads best.
+      </small>
       {/* These two fields drive the Meet link, the website listing and every
           reminder mail, so show what the server will actually read from them
           rather than letting a typo surface as a missing meeting later. */}

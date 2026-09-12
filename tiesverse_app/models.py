@@ -193,8 +193,28 @@ class EventRegistration(models.Model):
     )
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True)
+    # What was typed, exactly as typed. Kept as the thing shown to visitors,
+    # because "26th and 27th September 2026" reads better than any format a
+    # machine would choose, and because nothing already written here is lost.
     date = models.CharField(max_length=50, blank=True)
     time_tz = models.CharField(max_length=50, blank=True)
+
+    # ── the real dates, for sorting and for sessions on more than one day ──
+    #
+    # The free text above cannot be sorted on: '26th and 27th September 2026'
+    # parses as nothing at all, so a workshop with two days sank out of
+    # "upcoming" entirely and looked like it had never been scheduled.
+    #
+    # start_date is the day it begins. end_date is the day it ends, and is set
+    # only when a session genuinely has a second day — a one-day session leaves
+    # it blank rather than repeating the start.
+    #
+    # These are two separate days, not a continuous run. A workshop on the 26th
+    # and the 27th meets on those two days; nothing here claims it runs
+    # straight through the night between them.
+    start_date = models.DateField(null=True, blank=True, db_index=True)
+    end_date = models.DateField(null=True, blank=True)
+
     host = models.CharField(max_length=255, blank=True)
     host_image_url = models.URLField(max_length=500, blank=True)
     price = models.PositiveIntegerField(default=0)

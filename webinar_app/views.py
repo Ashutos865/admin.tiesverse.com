@@ -1771,6 +1771,13 @@ def list_public_events(request):
                 'title':          e.title or '',
                 'description':    e.description or '',
                 'date':           e.date or '',
+                # The real days, for sorting and for a session that runs on
+                # more than one. `date` above is still what a visitor reads —
+                # these say what it means. Blank on a listing nobody has given
+                # real dates yet, which the website handles by falling back to
+                # parsing the free text exactly as it always did.
+                'start_date':     e.start_date.isoformat() if e.start_date else '',
+                'end_date':       e.end_date.isoformat() if e.end_date else '',
                 'time_tz':        e.time_tz or '',
                 # Fall back to the lead speaker so listings that only understand
                 # a single host still name somebody.
