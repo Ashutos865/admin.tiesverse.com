@@ -62,6 +62,27 @@ class ContentPermission(permissions.BasePermission):
                 or obj.graphics_assignees.filter(pk=member.pk).exists())
 
 
+def _member_for(user):
+    """The member row behind a signed-in user, or None.
+
+    Used to keep somebody from being emailed about a change they made
+    themselves. Isolated import for the same reason _tier does it.
+    """
+    try:
+        from career_app import access
+        return access.get_member_for_user(user)
+    except Exception:  # noqa: BLE001 — never break a save over this
+        return None
+
+
+def _actor_display(user):
+    """How the person who made the change should be named in an email."""
+    try:
+        return (user.get_full_name() or user.username or user.email or '').strip()
+    except Exception:  # noqa: BLE001
+        return ''
+
+
 def _norm_dept(name):
     """'Social Media' / 'social-media' / 'Graphics' → 'socialmedia' / 'graphics'."""
     return re.sub(r'[^a-z]', '', str(name or '').lower())
@@ -222,6 +243,16 @@ class ContentItemViewSet(viewsets.ModelViewSet):
                     f'{item.title}'
                     + (f' · due {item.release_date:%d %b}' if item.release_date else ''),
                     item_id=item.id, exclude_user_id=self.request.user.id)
+                # And by email, to everybody — of 75 members only 7 carry the
+                # app, so a push alone told most of the team nothing at all.
+                # Somebody with the app gets both: a push is easy to miss, the
+                # mail is the record they can come back to.
+                from . import assignment_mail
+                me = _member_for(self.request.user)
+                assignment_mail.notify_assigned(
+                    item, people, is_new=True,
+                    exclude_member_id=(me.id if me else None),
+                    assigned_by=_actor_display(self.request.user))
         except Exception:  # noqa: BLE001 — a notification must never fail a save
             import logging
             logging.getLogger(__name__).warning(
@@ -250,6 +281,15 @@ class ContentItemViewSet(viewsets.ModelViewSet):
                         f'{item.title}'
                         + (f' · due {item.release_date:%d %b}' if item.release_date else ''),
                         item_id=item.id, exclude_user_id=self.request.user.id)
+                    # Only the people newly put on it, for the same reason the
+                    # push is: saving an item for an unrelated reason must not
+                    # mail everybody again.
+                    from . import assignment_mail
+                    me = _member_for(self.request.user)
+                    assignment_mail.notify_assigned(
+                        item, added, is_new=False,
+                        exclude_member_id=(me.id if me else None),
+                        assigned_by=_actor_display(self.request.user))
             except Exception:  # noqa: BLE001
                 import logging
                 logging.getLogger(__name__).warning(
