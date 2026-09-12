@@ -162,10 +162,16 @@ export default function PublicSignup() {
     <div style={S.page}>
       <style>{`
         .ps-fld:focus{border-color:#fe7a00 !important;box-shadow:0 0 0 3px rgba(254,122,0,.15) !important}
+        .ps-fld:hover:not(:focus){border-color:#c3cad4 !important}
         .ps-fld::placeholder{color:#9aa1ac}
-        .ps-cta:hover:not(:disabled){background:#e96d00 !important}
-        .ps-cta:disabled{opacity:.6;cursor:not-allowed}
-        .ps-ghost:hover{background:#e8eaee !important}
+        .ps-cta:hover:not(:disabled){background:#e96d00 !important;
+          box-shadow:0 8px 22px -8px rgba(254,122,0,.6) !important}
+        .ps-cta:active:not(:disabled){transform:translateY(1px)}
+        .ps-cta:disabled{opacity:.55;cursor:not-allowed;box-shadow:none !important}
+        .ps-ghost:hover{background:#e8eaee !important;border-color:#c3cad4 !important}
+        /* The photo well answers the pointer: it is the first thing asked for
+           and nothing about a dashed square says it can be clicked. */
+        .ps-avatar:hover{border-color:#fe7a00 !important;background:#fff7ef !important}
       `}</style>
       <div style={S.shell}>
         {/* A slim brand bar. The heading that follows in the body does the
@@ -183,7 +189,7 @@ export default function PublicSignup() {
                 Add your details and we'll email you a code to verify.
               </p>
               <div style={S.photoRow}>
-                <div style={S.avatar} onClick={() => fileRef.current?.click()}>
+                <div className="ps-avatar" style={S.avatar} onClick={() => fileRef.current?.click()}>
                   {preview ? <img src={preview} alt="" style={S.avatarImg} /> : <span style={S.plus}>+</span>}
                 </div>
                 <div>
@@ -289,20 +295,26 @@ const S = {
     minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
     padding: 20, boxSizing: 'border-box', fontFamily: FONT,
     // A quiet warm wash rather than a coloured field: the card is the subject.
-    background: 'radial-gradient(70% 55% at 50% -10%, #fff4e8 0%, #fafbfc 55%, #f7f8fa 100%)',
+    // A soft warm light from above rather than a flat grey field, so the card
+    // sits in something instead of on nothing.
+    background: 'radial-gradient(90% 60% at 50% -15%, #ffe9d2 0%, #fdf6ef 38%, #f6f7f9 100%)',
   },
   shell: {
     width: '100%', maxWidth: 460, boxSizing: 'border-box', borderRadius: 16,
     overflow: 'hidden', background: T.surface,
     border: '1px solid ' + T.outline,
-    boxShadow: '0 1px 2px rgba(16,24,40,.04), 0 12px 32px -12px rgba(16,24,40,.12)',
+    boxShadow: '0 1px 2px rgba(16,24,40,.05), 0 18px 44px -18px rgba(120,68,18,.28)',
   },
   /* A slim branded header, not a hero. The panel has no full-bleed gradient
      anywhere, and a 200px orange block here was the loudest thing in the
      product — on the one screen that should feel like the product. */
   hero: {
     position: 'relative', padding: '16px 22px', boxSizing: 'border-box',
-    background: T.primary, display: 'flex', alignItems: 'center', gap: 10,
+    // A slight gradient and an inner highlight: the flat orange block read as
+    // a placeholder rather than a header.
+    background: 'linear-gradient(135deg, #ff8f2b 0%, #fe7a00 55%, #ef6f00 100%)',
+    boxShadow: 'inset 0 -1px 0 rgba(0,0,0,.08), inset 0 1px 0 rgba(255,255,255,.25)',
+    display: 'flex', alignItems: 'center', gap: 10,
   },
   wm: { display: 'flex', alignItems: 'center' },
   body: { padding: '22px 22px 20px', boxSizing: 'border-box' },
@@ -374,10 +386,11 @@ const S = {
     margin: '0 0 14px',
   },
   cta: {
-    width: '100%', height: 42, borderRadius: 8, border: 'none',
-    background: T.primary, color: '#fff', fontWeight: 700, fontSize: 14,
-    cursor: 'pointer', marginTop: 4, fontFamily: FONT,
-    transition: 'background .16s, opacity .16s',
+    width: '100%', height: 46, borderRadius: 9, border: 'none',
+    background: T.primary, color: '#fff', fontWeight: 700, fontSize: 14.5,
+    cursor: 'pointer', marginTop: 6, fontFamily: FONT,
+    boxShadow: '0 4px 14px -6px rgba(254,122,0,.55)',
+    transition: 'background .16s, box-shadow .16s, transform .1s',
   },
   back: {
     width: '100%', background: 'none', border: 'none', color: T.muted,
