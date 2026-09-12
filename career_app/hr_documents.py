@@ -165,21 +165,26 @@ def send_offer_letter(sub, actor='system', remark=''):
 
 
 def send_internship_certificate(sub, actor='system'):
-    """The completion certificate, when a term genuinely ends."""
-    return issue(sub, 'hr.internship_cert', 'Internship Certificate',
+    """The completion certificate, when a term genuinely ends.
+
+    It is worded he or she, so the design follows the gender recorded on the
+    member. Somebody with nothing recorded gets the neutral design rather than
+    a guess — the certificate still goes out, correctly worded, which matters
+    more than which of three designs carried it.
+    """
+    slot = cert_slots.completion_slot(getattr(sub, 'gender', ''))
+    tid, _idv, err = cert_slots.template_for(slot)
+    if err and slot != 'hr.internship_cert':
+        # A gendered design was chosen but is unusable. Fall back to the neutral
+        # one rather than sending nothing: a finished intern should not go
+        # without their certificate because one design was left unset.
+        logger.warning('completion design %s unusable (%s); using the neutral one', slot, err)
+        slot = 'hr.internship_cert'
+    return issue(sub, slot, 'Internship Certificate',
                  cert_field='internship_cert', actor=actor)
 
 
 def send_lor(sub, actor='system'):
-    """A letter of recommendation. Only ever because somebody chose to send it.
-
-    The design depends on whether the letter says he or she, which is recorded
-    on the member and never guessed from their name.
-    """
-    slot = cert_slots.gender_slot(getattr(sub, 'gender', ''))
-    if not slot:
-        return '', ('No letter of recommendation was sent: this member has no '
-                    'gender recorded, and the two letter designs differ. '
-                    'Record it on their profile and issue the letter by hand.')
-    return issue(sub, slot, 'Letter of Recommendation',
+    """A letter of recommendation. Only ever because somebody chose to send it."""
+    return issue(sub, 'hr.lor', 'Letter of Recommendation',
                  cert_field='lor', actor=actor)

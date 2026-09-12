@@ -52,7 +52,7 @@ def _system_user():
             or U.objects.filter(is_superuser=True, is_active=True).order_by('id').first())
 
 
-def run_broadcast(ev, audience, dry_run=False, test_email='', test_name=''):
+def run_broadcast(ev, audience, dry_run=False, test_email='', test_name='', template_id=''):
     """Call the Emails tab's own broadcast view for this webinar. Returns the
     response data. Queued on purpose: the worker checkpoints per recipient and
     skips anyone who already received this certificate mail for this event."""
@@ -64,7 +64,7 @@ def run_broadcast(ev, audience, dry_run=False, test_email='', test_name=''):
         'event_title': ev.title,
         'template_key': CERT_MAIL_TEMPLATE,
         'audience': audience,
-        'certificate_template_id': ev.certificate_template_id,
+        'certificate_template_id': template_id or ev.certificate_template_id,
         'include_certificate': True, 'include_id': True,
         'certificate_fields': {},    # the server fills every field from the event + registrant
         'attachments': list(getattr(ev, 'auto_certificates_attachments', None) or []),   # optional extra PDF(s)
@@ -101,8 +101,21 @@ class Command(BaseCommand):
             qs = qs.filter(id=int(opts['event']))
         for ev in qs:
             label = f'[{ev.id}] {ev.title[:50]}'
-            if not ev.certificate_template_id:
-                self._note(ev, 'No certificate template assigned — nothing sent.', dry)
+            # The event's own design wins. When it names none, the default from
+            # Certificate Automation is used, so a webinar whose certificate
+            # nobody remembered to set still sends rather than silently not.
+            template_id = (ev.certificate_template_id or '').strip()
+            if not template_id:
+                try:
+                    from career_app.cert_slots import template_for
+                    template_id, _idv, _err = template_for('webinar.default')
+                except Exception:  # noqa: BLE001 — registry unavailable
+                    template_id = ''
+                if template_id:
+                    self.stdout.write(f'{label}: using the default certificate design')
+            if not template_id:
+                self._note(ev, 'No certificate template assigned, and no default is '
+                               'set in Certificate Automation — nothing sent.', dry)
                 self.stdout.write(f'{label}: no template')
                 continue
             due = due_at(ev)
@@ -128,7 +141,7 @@ class Command(BaseCommand):
                     self._note(ev, 'Nobody confirmed for this webinar — nothing sent.', dry)
                 self.stdout.write(f'{label}: nobody to send to ({audience})')
                 continue
-            result = run_broadcast(ev, audience, dry_run=dry)
+            result = run_broadcast(ev, audience, dry_run=dry, template_id=template_id)
             if dry:
                 self.stdout.write(f'{label}: DRY RUN would send to {len(people)} ({audience})')
                 continue

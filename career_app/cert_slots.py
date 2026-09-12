@@ -41,24 +41,35 @@ SLOTS = [
         'area': 'hr',
         'description': 'Sent the moment HR verifies a new member’s documents.',
     },
+    # The completion certificate comes in two designs, worded he and she. Which
+    # one a person gets is decided by the gender recorded on them, never by
+    # their name. `hr.internship_cert` is the design for somebody whose gender
+    # was never recorded, and is also what the old environment variable held.
     {
         'key': 'hr.internship_cert',
-        'label': 'Internship Completion Certificate',
+        'label': 'Completion Certificate (neutral)',
         'area': 'hr',
-        'description': 'Issued when an internship term ends.',
+        'description': 'Issued when an internship term ends, for anybody whose '
+                       'gender is not recorded.',
         'env_fallback': 'INTERNSHIP_CERT_TEMPLATE_ID',
     },
     {
-        'key': 'hr.lor_male',
-        'label': 'Letter of Recommendation (he)',
+        'key': 'hr.internship_cert_male',
+        'label': 'Completion Certificate (he)',
         'area': 'hr',
-        'description': 'Only when somebody chooses to send one at release.',
+        'description': 'The same certificate, worded for a man.',
     },
     {
-        'key': 'hr.lor_female',
-        'label': 'Letter of Recommendation (she)',
+        'key': 'hr.internship_cert_female',
+        'label': 'Completion Certificate (she)',
         'area': 'hr',
-        'description': 'Only when somebody chooses to send one at release.',
+        'description': 'The same certificate, worded for a woman.',
+    },
+    {
+        'key': 'hr.lor',
+        'label': 'Letter of Recommendation',
+        'area': 'hr',
+        'description': 'Only ever sent because somebody chose to send one at release.',
     },
     {
         'key': 'webinar.default',
@@ -163,18 +174,21 @@ def template_for(key):
     return tid, (slot.id_var or '').strip(), ''
 
 
-def gender_slot(gender):
-    """Which letter-of-recommendation design fits this person.
+def completion_slot(gender):
+    """Which completion-certificate design fits this person.
 
-    Returns '' when nothing is recorded, which is the caller's cue to ask
-    rather than to guess. A name is never used to decide this.
+    The certificate is worded he or she, so the design follows the gender
+    recorded on the member. Nothing recorded falls back to the neutral design
+    rather than guessing: a name is never used to decide this, because Indian
+    names are frequently ambiguous and the wrong pronoun would be printed into
+    somebody's permanent record.
     """
     g = (gender or '').strip().lower()
     if g == 'male':
-        return 'hr.lor_male'
+        return 'hr.internship_cert_male'
     if g == 'female':
-        return 'hr.lor_female'
-    return ''
+        return 'hr.internship_cert_female'
+    return 'hr.internship_cert'
 
 
 def check_template(template_id, id_var='', sample=None, id_from_code=False):
@@ -244,6 +258,17 @@ def check_template(template_id, id_var='', sample=None, id_from_code=False):
         'r_name': 'Reporting Lead',
         'reporting_to': 'Reporting Lead',
         'email': 'person@example.com',
+        # A webinar design asks about the event rather than the person. The
+        # real send fills these from the event; the check has to supply them
+        # too, or a perfectly good design would be condemned for fields that
+        # are never actually blank.
+        'title': 'Sample Webinar Title',
+        'event_title': 'Sample Webinar Title',
+        'event_type': 'Webinar',
+        'speakers': 'Sample Speaker',
+        'speaker': 'Sample Speaker',
+        'host': 'Tiesverse',
+        'duration': '90 minutes',
     }
     values = {k: (sample.get(k) or v) for k, v in default.items()}
     for key in text_vars:

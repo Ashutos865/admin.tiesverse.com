@@ -4934,18 +4934,15 @@ class TenureActionView(APIView):
                 # A letter of recommendation is only ever sent because somebody
                 # chose to send it, and the two designs differ by pronoun — so
                 # the gender has to be known rather than guessed from a name.
+                # The completion certificate is worded he or she, so the gender
+                # recorded here decides which design is used — and is saved, so
+                # nobody is asked twice about the same person. Nothing recorded
+                # still sends, on the neutral design, rather than blocking.
                 want_lor = bool(request.data.get('send_lor'))
                 gender = str(request.data.get('gender') or '').strip().lower()
                 if gender in ('male', 'female') and (sub.gender or '') != gender:
                     sub.gender = gender
                     sub.save(update_fields=['gender'])   # asked once, never again
-                if want_lor and not cert_slots.gender_slot(sub.gender or ''):
-                    return Response({
-                        'error': 'This member has no gender recorded, and the two '
-                                 'letter-of-recommendation designs differ. Choose it '
-                                 'here and it will be saved for next time.',
-                        'code': 'gender_required',
-                    }, status=400)
 
                 off = tenure.release(sub, actor=actor, reason=str(request.data.get('reason') or '').strip(),
                                      actor_user=request.user)
