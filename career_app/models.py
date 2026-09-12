@@ -155,6 +155,16 @@ class OnboardingSubmission(models.Model):
     candidate_id = models.CharField(max_length=100)
     candidate_name = models.CharField(max_length=255)
     candidate_email = models.EmailField()
+
+    # Which of the two letter designs this person's documents use.
+    #
+    # Never inferred from a name. Indian names are frequently ambiguous, and a
+    # wrong guess prints the wrong pronoun into somebody's permanent
+    # professional record. Blank means "not recorded yet": the release screen
+    # asks once and saves the answer, so nothing has to be back-filled for the
+    # people already in the system.
+    GENDER_CHOICES = [('', 'Not recorded'), ('male', 'Male'), ('female', 'Female')]
+    gender = models.CharField(max_length=10, choices=GENDER_CHOICES, blank=True)
     role_offered = models.CharField(max_length=255, blank=True)
 
     # ── Proper structured fields (replacing hr_notes JSON blob) ───────────────
@@ -785,6 +795,9 @@ class SelfSignup(models.Model):
 
     name = models.CharField(max_length=255)
     email = models.EmailField()
+    # Carried to the member record on approval, so the letter designs have it
+    # from the start rather than being asked for at the end.
+    gender = models.CharField(max_length=10, blank=True)
     photo_url = models.URLField(blank=True)
     otp_code = models.CharField(max_length=6, blank=True)
     otp_expires_at = models.DateTimeField(null=True, blank=True)
@@ -1473,3 +1486,58 @@ class HRAccess(models.Model):
 
     def __str__(self):
         return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"
+
+
+class CertificateSlot(models.Model):
+    """Which certificate design each automated document uses.
+
+    Every automation that issues a certificate reads its template id from here
+    instead of carrying one in code or in a server environment variable. Before
+    this, the internship certificate's design lived in an env var — changing it
+    meant a developer and a deploy — while the offer letter had no design at
+    all and was refused for having no verifiable id.
+
+    Slots are created by the code that needs them (see `ensure_slots`), so a
+    future automation registers a key and appears on the Super Admin page by
+    itself, with nothing new to build.
+
+    Only a superadmin may change these. A certificate lands in somebody's
+    permanent professional record, so the set of people who can decide which
+    design that is stays as small as possible.
+    """
+    key = models.CharField(max_length=60, unique=True)
+    label = models.CharField(max_length=120)
+    # What this document is for, shown on the page so somebody choosing a
+    # design knows what they are choosing it for.
+    description = models.CharField(max_length=255, blank=True)
+    # Which portal it belongs to, purely for grouping on the page.
+    area = models.CharField(max_length=40, default='hr')
+
+    template_id = models.CharField(max_length=120, blank=True)
+    template_name = models.CharField(max_length=200, blank=True)
+
+    # The variable the generator turns into the certificate id. Left blank to
+    # let the generator pick its first auto-generated variable, which is what
+    # every existing path does.
+    id_var = models.CharField(max_length=60, blank=True)
+
+    # The last render check: what it said, and when. Stored rather than
+    # recomputed so the page loads without calling the generator five times.
+    last_check_ok = models.BooleanField(null=True, blank=True)
+    last_check_note = models.TextField(blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+
+    updated_by_name = models.CharField(max_length=120, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'certificate_slots'
+        ordering = ['area', 'label']
+
+    def __str__(self):
+        return f'{self.key} → {self.template_name or "(not set)"}'
+
+    @property
+    def is_ready(self):
+        """Usable for a real send: a design is chosen and its last check passed."""
+        return bool(self.template_id) and self.last_check_ok is not False

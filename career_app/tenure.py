@@ -173,6 +173,65 @@ def extend_internship(sub, days, actor='system', today=None):
     return sub
 
 
+def convert_to_member(sub, actor='system', role='member'):
+    """An intern becomes a member: the term stops, the engagement continues.
+
+    No completion certificate by default — they have not finished, they are
+    staying. The caller may still issue one for somebody who genuinely served a
+    full term and deserves it.
+
+    The Crew ID, the record and the departments are untouched: this is the same
+    person, in a different relationship to us.
+    """
+    sub.internship_status = INT_RELEASED      # the term is over, the person is not
+    sub.internship_ends_on = None
+    sub.internship_lead_notified_at = None
+    sub.internship_escalated_at = None
+    sub.internship_final_notice_at = None
+    fields = ['internship_status', 'internship_ends_on', 'internship_lead_notified_at',
+              'internship_escalated_at', 'internship_final_notice_at']
+    if role and (sub.portal_role or '') != role:
+        sub.portal_role = role
+        fields.append('portal_role')
+    # Probation, if they were still on it, is settled by the same decision.
+    if sub.probation_status == PROB_ON:
+        sub.probation_status = PROB_CONFIRMED
+        fields.append('probation_status')
+    sub.save(update_fields=fields)
+    _audit(sub, f'Converted from intern to {role}', actor)
+    return sub
+
+
+def notify_extended(sub, actor='system'):
+    """Tell somebody their internship has been extended.
+
+    Extending used to be silent: the date moved and the person was never told.
+    No certificate — nothing has ended.
+    """
+    try:
+        from config.email_utils import send_email
+        from config.ties_mail_shell import build
+        html = build(
+            kicker='INTERNSHIP',
+            title='Your internship has been extended',
+            greeting=f'Hi {sub.candidate_name or "there"},',
+            paragraphs=[
+                'Your internship with Tiesverse has been extended. There is nothing '
+                'you need to do — your access and your work carry on as they are.',
+                'Your lead will talk to you about what the next stretch looks like.',
+            ],
+            rows=[('New end date', sub.internship_ends_on.strftime('%d %B %Y')
+                   if sub.internship_ends_on else 'to be confirmed')],
+        )
+        return bool(send_email(sub.candidate_email,
+                               'Your internship has been extended — Tiesverse',
+                               html))
+    except Exception as exc:  # noqa: BLE001 — never fail an extension over its email
+        import logging
+        logging.getLogger(__name__).warning('extension email failed for %s: %s', sub.id, exc)
+        return False
+
+
 def release(sub, actor='system', reason='', actor_user=None, offboard_type=None):
     """End the engagement today: approved offboarding with no notice, access
     cut at once (the Offboarding page's own path). Record and Crew ID kept."""

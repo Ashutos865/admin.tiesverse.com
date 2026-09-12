@@ -26,6 +26,7 @@ const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 const UserManagement = lazy(() => import('./pages/Accounts/UserManagement'));
 const PermissionsManagement = lazy(() => import('./pages/Accounts/PermissionsManagement'));
+const CertificateAutomation = lazy(() => import('./pages/Accounts/CertificateAutomation'));
 const ProfileSettings = lazy(() => import('./pages/Accounts/ProfileSettings'));
 const EmailTemplates = lazy(() => import('./pages/Accounts/EmailTemplates'));
 const MailAutomation = lazy(() => import('./pages/Accounts/MailAutomation'));
@@ -204,6 +205,7 @@ function App() {
               {/* Accounts Routes */}
               <Route path="/accounts/users" element={<UserManagement />} />
               <Route path="/accounts/permissions" element={<PermissionsManagement />} />
+              <Route path="/accounts/certificate-automation" element={<CertificateAutomation />} />
               <Route path="/accounts/email-templates" element={<EmailTemplates />} />
               <Route path="/accounts/mail-automation" element={<MailAutomation />} />
               <Route path="/accounts/settings" element={<ProfileSettings />} />

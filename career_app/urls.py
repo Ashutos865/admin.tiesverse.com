@@ -1,5 +1,8 @@
 from django.urls import path, include
 
+from .cert_slot_views import (
+    CertificateSlotCheckView, CertificateSlotListView, CertificateSlotUpdateView,
+)
 from .views import (
     form_response_stage, form_response_interview,
     panel_portal_access, panel_portal_access_detail,
@@ -107,6 +110,12 @@ urlpatterns = [
     path('onboarding/', OnboardingListView.as_view(), name='onboarding-list'),
     path('onboarding/<int:pk>/', OnboardingDetailView.as_view(), name='onboarding-detail'),
     path('onboarding/<int:pk>/verify/', OnboardingVerifyView.as_view(), name='onboarding-verify'),
+
+    # Certificate Automation — which design each automated document uses.
+    # Superadmin only; the views enforce it, the route is merely reachable.
+    path('cert-slots/', CertificateSlotListView.as_view(), name='cert-slots'),
+    path('cert-slots/<str:key>/', CertificateSlotUpdateView.as_view(), name='cert-slot-update'),
+    path('cert-slots/<str:key>/check/', CertificateSlotCheckView.as_view(), name='cert-slot-check'),
     path('onboarding/<int:pk>/doc/<str:doc_type>/', OnboardingDocView.as_view(), name='onboarding-doc'),
 
     # ── Certificates & Audit Logs ─────────────────────────────────────────

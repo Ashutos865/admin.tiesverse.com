@@ -102,6 +102,20 @@ def generator_get_template(template_id):
         return json.loads(r.read())
 
 
+def generator_list_templates():
+    """Every certificate design the studio holds: [{id, name}, ...].
+
+    Used by the Certificate Automation page so a superadmin picks a design from
+    a list rather than pasting an id. The response shape has varied between
+    generator versions, so a bare list and a wrapped one are both accepted.
+    """
+    with urlopen(f"{_gen_base()}/api/templates", timeout=30) as r:
+        data = json.loads(r.read())
+    if isinstance(data, dict):
+        data = data.get('templates') or data.get('data') or []
+    return data if isinstance(data, list) else []
+
+
 def generator_original(template_id):
     """The template's untouched background PDF — no variables rendered at all.
     Campaigns stamp values themselves, so starting from the clean original

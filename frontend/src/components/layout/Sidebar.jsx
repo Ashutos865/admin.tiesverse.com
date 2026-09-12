@@ -270,6 +270,9 @@ export const portals = [
       { name: 'User Management', path: '/accounts/users',           icon: Users,     perms: [],                          superuserOnly: true },
       { name: 'Permissions',     path: '/accounts/permissions',     icon: Shield,    perms: ['can_delegate_permissions'] },
       { name: 'Email Templates', path: '/accounts/email-templates', icon: Mail,      perms: [],                          superuserOnly: true },
+      // Which design every automatic document uses. Superadmin only: a
+      // certificate lands in somebody's permanent professional record.
+      { name: 'Certificate Automation', path: '/accounts/certificate-automation', icon: ShieldCheck, perms: [], superuserOnly: true },
       { name: 'Profile',         path: '/accounts/settings',       icon: UserCheck, perms: [] },
     ],
   },

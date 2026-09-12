@@ -1188,11 +1188,41 @@ class OnboardingVerifyView(APIView):
         if role_changed:
             _sync_member_group(sub)
 
+        # ── The offer letter, the moment their documents are verified ────────
+        #
+        # This is the step that used to be done by hand and often was not: the
+        # two older "Send Offer" buttons built a PDF in the browser with no
+        # certificate design, so the server refused them for having no
+        # verifiable number and nothing went out at all.
+        #
+        # It is wrapped because a document must never break the thing that
+        # triggered it: verifying somebody's account has to succeed even when
+        # their letter does not, and the reason comes back in the response so
+        # HR sees it instead of it failing silently.
+        offer_note = ''
+        if creating_account:
+            try:
+                from . import hr_documents
+                cert_id, offer_err = hr_documents.send_offer_letter(
+                    sub, actor=_actor_name(request.user),
+                    remark=str(request.data.get('remark') or '').strip())
+                offer_note = offer_err or ''
+                if cert_id:
+                    print(f'[OFFER AUTO] sent to {sub.candidate_email} ({cert_id})', flush=True)
+            except Exception as exc:  # noqa: BLE001
+                offer_note = f'The offer letter could not be sent: {exc}'
+                print(f'[OFFER AUTO FAILED] {sub.id}: {exc!r}', flush=True)
+
         source = OnboardingSubmission.objects.get(pk=sub.pk) if temp_password else sub
         resp_data = OnboardingSubmissionSerializer(source).data
         if temp_password:
             resp_data['_temp_password'] = temp_password
             resp_data['_account_created'] = True
+        # Said plainly rather than swallowed: HR can send it by hand.
+        if offer_note:
+            resp_data['_offer_letter_error'] = offer_note
+        elif creating_account:
+            resp_data['_offer_letter_sent'] = True
         return Response(resp_data)
 
 
@@ -4869,26 +4899,83 @@ class TenureActionView(APIView):
             return Response({'error': 'You cannot decide your own probation or term.'}, status=400)
         action = str(request.data.get('action') or '').strip().lower()
         actor = _actor_name(request.user)
+        from . import cert_slots, hr_documents
+        # What the documents did, so the screen can say so rather than leaving
+        # somebody to wonder whether a certificate went out.
+        notes = {}
         try:
             if action == 'confirm':
                 tenure.confirm_probation(sub, actor=actor)
+
             elif action == 'extend':
                 tenure.extend_internship(sub, request.data.get('days'), actor=actor)
+                # Extending issues no certificate — nothing has ended — but the
+                # person is now told, which used to happen silently.
+                notes['extension_email'] = tenure.notify_extended(sub, actor=actor)
+
+            elif action == 'to_member':
+                # The intern stays, as a member. No completion certificate by
+                # default: they have not finished. The box is there for the
+                # long-served intern who has earned one anyway.
+                if sub.status != OnboardingSubmission.STATUS_VERIFIED:
+                    return Response({'error': 'This member is not active.'}, status=400)
+                tenure.convert_to_member(sub, actor=actor,
+                                         role=str(request.data.get('role') or 'member'))
+                if request.data.get('send_certificate'):
+                    cid, err = hr_documents.send_internship_certificate(sub, actor=actor)
+                    notes['certificate'] = cid or ''
+                    if err:
+                        notes['certificate_error'] = err
+
             elif action == 'release':
                 if sub.status != OnboardingSubmission.STATUS_VERIFIED:
                     return Response({'error': 'This member is not active.'}, status=400)
+
+                # A letter of recommendation is only ever sent because somebody
+                # chose to send it, and the two designs differ by pronoun — so
+                # the gender has to be known rather than guessed from a name.
+                want_lor = bool(request.data.get('send_lor'))
+                gender = str(request.data.get('gender') or '').strip().lower()
+                if gender in ('male', 'female') and (sub.gender or '') != gender:
+                    sub.gender = gender
+                    sub.save(update_fields=['gender'])   # asked once, never again
+                if want_lor and not cert_slots.gender_slot(sub.gender or ''):
+                    return Response({
+                        'error': 'This member has no gender recorded, and the two '
+                                 'letter-of-recommendation designs differ. Choose it '
+                                 'here and it will be saved for next time.',
+                        'code': 'gender_required',
+                    }, status=400)
+
                 off = tenure.release(sub, actor=actor, reason=str(request.data.get('reason') or '').strip(),
                                      actor_user=request.user)
                 try:
                     _notify_offboarding(off, 'offboarding_revoked')
                 except Exception:  # noqa: BLE001
                     pass
+
+                # The completion certificate, unless somebody said not to.
+                if request.data.get('send_certificate', True):
+                    cid, err = hr_documents.send_internship_certificate(sub, actor=actor)
+                    notes['certificate'] = cid or ''
+                    if err:
+                        notes['certificate_error'] = err
+                if want_lor:
+                    lid, lerr = hr_documents.send_lor(sub, actor=actor)
+                    notes['lor'] = lid or ''
+                    if lerr:
+                        notes['lor_error'] = lerr
             else:
-                return Response({'error': 'action must be confirm, release or extend.'}, status=400)
+                return Response(
+                    {'error': 'action must be confirm, extend, to_member or release.'},
+                    status=400)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)
         sub.refresh_from_db()
-        return Response(tenure.summary(sub))
+        out = tenure.summary(sub)
+        if notes:
+            out['_documents'] = notes
+        return Response(out)
 
 
 # ── Career Portal access (the Portal Access page) ─────────────────────────────

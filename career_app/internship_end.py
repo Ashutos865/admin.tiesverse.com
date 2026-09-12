@@ -38,8 +38,19 @@ CERT_LABEL = 'Internship Certificate'
 
 
 def _template_id():
-    """Which certificate design to use. Configurable, because the design is
-    chosen in the certificate studio, not in code."""
+    """Which certificate design to use.
+
+    From the certificate registry, which a superadmin controls from the panel.
+    The old environment variable is still honoured while no design has been
+    chosen there, so nothing stopped working the moment the registry arrived.
+    """
+    try:
+        from .cert_slots import template_for
+        tid, _id_var, _err = template_for('hr.internship_cert')
+        if tid:
+            return tid
+    except Exception:  # noqa: BLE001 — fall through to the old setting
+        pass
     return (getattr(settings, 'INTERNSHIP_CERT_TEMPLATE_ID', '') or '').strip()
 
 

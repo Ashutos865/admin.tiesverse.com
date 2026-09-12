@@ -1083,6 +1083,12 @@ export const fetchFinanceInvoiceUrl = (id) =>
 export const getExchangeRates     = ()          => adminFetch('/api/finance/rates');
 export const setExchangeRate      = (d)         => adminFetch('/api/finance/rates', 'POST', d);
 export const getFinanceAudit      = ()          => adminFetch('/api/finance/audit');
+
+/* Certificate automation — which design each automatic document uses.
+   Superadmin only; the server enforces it. */
+export const getCertificateSlots  = ()          => adminFetch('/api/career/cert-slots');
+export const setCertificateSlot   = (key, d)    => adminFetch(`/api/career/cert-slots/${key}`, 'POST', d);
+export const checkCertificateSlot = (key, d)    => adminFetch(`/api/career/cert-slots/${key}/check`, 'POST', d);
 export const listFinanceCategories  = ()       => adminFetch('/api/finance/categories');
 export const createFinanceCategory  = (d)      => adminFetch('/api/finance/categories', 'POST', d);
 export const updateFinanceCategory  = (id, d)  => adminFetch(`/api/finance/categories/${id}`, 'PATCH', d);
