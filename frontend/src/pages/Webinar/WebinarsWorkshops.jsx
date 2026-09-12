@@ -127,6 +127,21 @@ function parseListingTime(text) {
 }
 function listingStartLocal(item) {
   if (item.meeting_start) return String(item.meeting_start).slice(0, 16);
+
+  /* The stored start date wins over the typed text.
+   *
+   * A session written as "26th and 27th September 2026" matches none of the
+   * patterns below, so the scheduler used to prefill nothing and the meeting
+   * had to be dated by hand. It also has to be the FIRST day: a two-day
+   * workshop opens on the 26th, and a link dated the 27th would be a day late
+   * for everyone who turned up on time. start_date is that first day. */
+  if (item.start_date) {
+    const iso = String(item.start_date).slice(0, 10);
+    const tm0 = parseListingTime(item.time_tz) || { h: 18, min: 0 };
+    const p0 = (n) => String(n).padStart(2, '0');
+    return `${iso}T${p0(tm0.h)}:${p0(tm0.min)}`;
+  }
+
   const d = parseListingDate(item.date);
   if (!d) return '';
   const tm = parseListingTime(item.time_tz) || { h: 18, min: 0 };   // visible in the field either way
