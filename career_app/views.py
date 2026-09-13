@@ -3025,6 +3025,29 @@ class TaskDetailView(APIView):
         ser = TaskSerializer(task, data=data, partial=True)
         if ser.is_valid():
             ser.save()
+
+            # A task made from a content item carries that piece of work, so
+            # finishing it here has to move the piece on the calendar too —
+            # otherwise somebody marks their work done in My Work and the board
+            # still shows it as outstanding.
+            #
+            # content_app.services.sync_from_task has always existed for this
+            # and was never called by anything, so the link only ever ran one
+            # way. It is deliberately conservative: only 'review' and 'done'
+            # move the item, and a piece is Published only once EVERY assignee
+            # is finished.
+            #
+            # Wrapped, because a calendar that cannot be updated must not cost
+            # somebody the task update they just made.
+            try:
+                task.refresh_from_db()
+                from content_app import services as content_services
+                content_services.sync_from_task(task, request.user)
+            except Exception as exc:  # noqa: BLE001
+                import logging
+                logging.getLogger(__name__).warning(
+                    'content calendar sync failed for task %s: %s', task.id, exc)
+
             return Response(ser.data)
         return Response(ser.errors, status=400)
 

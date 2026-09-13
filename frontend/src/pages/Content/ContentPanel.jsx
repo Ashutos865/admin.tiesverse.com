@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import RichText from '../../components/RichText';
 import CategoryPicker from './CategoryPicker.jsx';
 import { addContentComment } from '../../apiClient';
 import AssetsSection from './AssetsSection.jsx';
@@ -492,21 +493,58 @@ export default function ContentPanel({
               </a>
             </div>
             {item.task_detail.map((t) => (
-              <div key={t.id} style={{
-                display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0',
-                fontSize: 12.5, color: 'var(--text-muted)',
-              }}>
-                <span style={{
-                  fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
-                  background: 'color-mix(in srgb, var(--primary) 12%, transparent)',
-                  color: 'var(--primary)',
-                }}>{t.track || '—'}</span>
-                <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
-                  {t.assigned_to_name || 'Unassigned'}
-                </span>
-                <span style={{ marginLeft: 'auto' }}>
-                  #{t.id} · <b style={{ color: 'var(--text-main)' }}>{t.status}</b>
-                </span>
+              <div key={t.id} style={{ padding: '6px 0' }}>
+                <div style={{
+                  display: 'flex', alignItems: 'center', gap: 8,
+                  fontSize: 12.5, color: 'var(--text-muted)',
+                }}>
+                  <span style={{
+                    fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
+                    background: 'color-mix(in srgb, var(--primary) 12%, transparent)',
+                    color: 'var(--primary)',
+                  }}>{t.track || '—'}</span>
+                  <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
+                    {t.assigned_to_name || 'Unassigned'}
+                  </span>
+                  <span style={{ marginLeft: 'auto' }}>
+                    #{t.id} · <b style={{ color: 'var(--text-main)' }}>{t.status}</b>
+                  </span>
+                </div>
+
+                {/* How far that person has got, and what they said about it.
+                    Reported by them in My Work; shown here so the board answers
+                    "where is this?" without anybody having to ask. */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 5 }}>
+                  <div style={{
+                    flex: 1, height: 5, borderRadius: 99,
+                    background: 'var(--surface-container-high)', overflow: 'hidden',
+                  }}>
+                    <div style={{
+                      width: `${Math.max(0, Math.min(100, Number(t.progress) || 0))}%`,
+                      height: '100%', borderRadius: 99,
+                      background: (Number(t.progress) || 0) >= 100 ? '#0f7b4f' : 'var(--primary)',
+                      transition: 'width .25s ease',
+                    }} />
+                  </div>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', minWidth: 30, textAlign: 'right' }}>
+                    {Number(t.progress) || 0}%
+                  </span>
+                </div>
+
+                {t.note ? (
+                  <div style={{
+                    marginTop: 5, padding: '6px 8px', borderRadius: 7,
+                    background: 'var(--surface-container-lowest)',
+                    border: '1px solid var(--outline-variant)',
+                  }}>
+                    <RichText text={t.note}
+                      style={{ fontSize: 12, color: 'var(--text-main)', lineHeight: 1.5 }} />
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                    No update yet.
+                  </div>
+                )}
               </div>
             ))}
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 8,
