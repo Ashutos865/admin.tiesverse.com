@@ -2424,6 +2424,12 @@ class LeaveListView(APIView):
             if me is None:
                 return Response({'error': 'No member profile linked to your account.'}, status=403)
             data['member'] = me.id
+            # A request one files for oneself always starts pending, whatever was
+            # posted: otherwise leave could simply be filed pre-approved, which is
+            # the same hole the PATCH above closes.
+            data['status'] = LeaveRequest.STATUS_PENDING
+            for f in ('reviewed_by_name', 'reviewed_by_user', 'reviewed_at', 'review_note'):
+                data.pop(f, None)
         ser = LeaveRequestSerializer(data=data)
         if ser.is_valid():
             ser.save()
@@ -2444,6 +2450,20 @@ class LeaveDetailView(APIView):
             return denied
         return Response(LeaveRequestSerializer(leave).data)
 
+    # What somebody may change about their OWN leave request.
+    #
+    # Approving leave is HR's decision, through /review/, which checks
+    # `can_review_leave`. This view only checked WHOSE row was being edited and
+    # never WHICH fields — and the serializer exposes every field — so a member
+    # could PATCH {"status": "approved"} on their own request and it was granted.
+    # Confirmed on the live server as a real member: 200, and the leave was
+    # approved. The /review/ route refused the same person, as it should.
+    #
+    # Withdrawing is genuinely theirs, so 'cancelled' is allowed here; every
+    # other status, and the whole review trail, stays with HR.
+    MEMBER_WRITABLE = {'leave_type', 'from_date', 'to_date', 'reason', 'status'}
+    MEMBER_STATUSES = {'cancelled'}
+
     def patch(self, request, pk):
         try:
             leave = LeaveRequest.objects.get(pk=pk)
@@ -2451,9 +2471,23 @@ class LeaveDetailView(APIView):
             return Response({'error': 'Not found'}, status=404)
         # A self-scope member may only edit their own leave request.
         scope, me = access.get_access_scope(request.user)
-        if scope == 'self' and (me is None or leave.member_id != me.id):
-            return Response({'error': 'You can only edit your own leave requests.'}, status=403)
-        ser = LeaveRequestSerializer(leave, data=request.data, partial=True)
+        data = request.data
+        if scope == 'self':
+            if me is None or leave.member_id != me.id:
+                return Response({'error': 'You can only edit your own leave requests.'}, status=403)
+            if str(data.get('status', '')) not in ('', *self.MEMBER_STATUSES):
+                return Response(
+                    {'error': 'Only HR can approve or reject leave. '
+                              'You can withdraw a request you have not taken yet.'},
+                    status=403)
+            refused = [k for k in data.keys() if k not in self.MEMBER_WRITABLE]
+            if refused:
+                data = {k: v for k, v in data.items() if k in self.MEMBER_WRITABLE}
+                if not data:
+                    return Response(
+                        {'error': 'You can change the dates, the type and the reason '
+                                  'of your own leave request.'}, status=403)
+        ser = LeaveRequestSerializer(leave, data=data, partial=True)
         if ser.is_valid():
             ser.save()
             return Response(ser.data)
