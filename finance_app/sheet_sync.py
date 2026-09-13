@@ -77,18 +77,35 @@ def _category(r):
     return str(r.category or '').replace('_', ' ')
 
 
+def clean_url(sheet_id):
+    """The plain link to a sheet, and deliberately nothing else.
+
+    Google hands back a URL carrying `?ouid=` (and sometimes `/u/1/`), which
+    pins the link to one particular signed-in account slot in whoever's browser
+    created it. Opened by anybody else — or by the same person signed into a
+    different account first — that link answers "Sorry, unable to open the file
+    at this time", which reads as a permission problem and is not one.
+
+    The bare /d/<id>/edit form resolves against whichever account the reader is
+    actually using.
+    """
+    return f'https://docs.google.com/spreadsheets/d/{sheet_id}/edit'
+
+
 def get_link():
     """The sheet this workspace is connected to, or None."""
     sid = Setting.objects.filter(key=SETTING_ID).values_list('value', flat=True).first()
-    url = Setting.objects.filter(key=SETTING_URL).values_list('value', flat=True).first()
     if not sid:
         return None
-    return {'id': sid, 'url': url or f'https://docs.google.com/spreadsheets/d/{sid}/edit'}
+    # The stored URL is ignored on purpose: older rows hold an account-pinned
+    # one, and the id is all a correct link needs.
+    return {'id': sid, 'url': clean_url(sid)}
 
 
-def set_link(sheet_id, url):
+def set_link(sheet_id, url=''):
     Setting.objects.update_or_create(key=SETTING_ID, defaults={'value': sheet_id})
-    Setting.objects.update_or_create(key=SETTING_URL, defaults={'value': url})
+    Setting.objects.update_or_create(key=SETTING_URL,
+                                     defaults={'value': clean_url(sheet_id)})
 
 
 def clear_link():
@@ -132,17 +149,18 @@ def connect(share_with='', existing_url=''):
     existing = google_sheets.sheet_id_from_url(existing_url or '')
     created = False
     if existing:
-        sheet = {'id': existing,
-                 'url': f'https://docs.google.com/spreadsheets/d/{existing}/edit'}
+        sheet = {'id': existing, 'url': clean_url(existing)}
     else:
-        sheet = google_sheets.create_spreadsheet(SHEET_TITLE)
+        made = google_sheets.create_spreadsheet(SHEET_TITLE)
+        # Never keep the URL Google returns: it carries ?ouid=. See clean_url.
+        sheet = {'id': made['id'], 'url': clean_url(made['id'])}
         created = True
         if (share_with or '').strip():
             # Best effort: a sheet that cannot be shared is still a working
             # sheet for whoever owns the Google account.
             google_sheets.share_with(sheet['id'], share_with.strip())
 
-    set_link(sheet['id'], sheet['url'])
+    set_link(sheet['id'])
     rows = google_sheets.write_rows(
         sheet['id'], [label for label, _g in COLUMNS], rows_for_sheet())
     return {'url': sheet['url'], 'id': sheet['id'], 'rows': rows, 'created': created}
