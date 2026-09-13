@@ -258,35 +258,19 @@ class ContentItemViewSet(viewsets.ModelViewSet):
             logging.getLogger(__name__).warning(
                 'assignment notification failed for new item %s', item.id, exc_info=True)
 
-    # What somebody who is merely ON a piece may change about it.
+    # No field restriction on the content calendar.
     #
-    # They hand over their work: the links, the notes, where it goes, and the
-    # stage it has reached. The brief itself — the title, the dates, the
-    # priority, the brand, and who else is on it — belongs to whoever planned
-    # the board.
+    # A field allow-list briefly lived here, so that somebody on a piece could
+    # hand over their work without rewriting the brief. It was wrong for how
+    # this team works: on the calendar anybody may be the editor, the writer or
+    # the person assigning, often on the same piece, and the roles move around.
+    # Deciding centrally which of those someone "is" only got in their way —
+    # the whole Content team lost the ability to retitle or reschedule their own
+    # work until it was reported.
     #
-    # Before this, a writer could rewrite the title and the release date of
-    # their own item; confirmed on the live server, signed in as one. Full-tier
-    # Content members and admins are not restricted here at all.
-    ASSIGNEE_WRITABLE = {
-        'doc_url', 'extra_links', 'posting_url', 'notes', 'status', 'platforms',
-        'effort', 'assets', 'order',
-    }
-
-    def update(self, request, *args, **kwargs):
-        tier, _member = _tier(request.user)
-        if tier != 'full':
-            refused = [k for k in request.data.keys() if k not in self.ASSIGNEE_WRITABLE]
-            if refused:
-                data = {k: v for k, v in request.data.items() if k in self.ASSIGNEE_WRITABLE}
-                if not data:
-                    return Response(
-                        {'error': 'You can update the links, notes, platforms and '
-                                  'stage of a piece you are on. The brief, the dates '
-                                  'and the assignees are set by the Content team.'},
-                        status=403)
-                request._full_data = data          # the rest is simply ignored
-        return super().update(request, *args, **kwargs)
+    # So everyone who can reach the calendar can do everything on it. Who may
+    # reach it at all is still decided by ContentPermission and by
+    # has_object_permission above, and archiving is still full-tier only.
 
     def perform_update(self, serializer):
         before = ContentItem.objects.filter(pk=serializer.instance.pk).values(
