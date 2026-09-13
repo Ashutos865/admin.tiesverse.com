@@ -258,9 +258,39 @@ class ContentItemViewSet(viewsets.ModelViewSet):
             logging.getLogger(__name__).warning(
                 'assignment notification failed for new item %s', item.id, exc_info=True)
 
+    # What somebody who is merely ON a piece may change about it.
+    #
+    # They hand over their work: the links, the notes, where it goes, and the
+    # stage it has reached. The brief itself — the title, the dates, the
+    # priority, the brand, and who else is on it — belongs to whoever planned
+    # the board.
+    #
+    # Before this, a writer could rewrite the title and the release date of
+    # their own item; confirmed on the live server, signed in as one. Full-tier
+    # Content members and admins are not restricted here at all.
+    ASSIGNEE_WRITABLE = {
+        'doc_url', 'extra_links', 'posting_url', 'notes', 'status', 'platforms',
+        'effort', 'assets', 'order',
+    }
+
+    def update(self, request, *args, **kwargs):
+        tier, _member = _tier(request.user)
+        if tier != 'full':
+            refused = [k for k in request.data.keys() if k not in self.ASSIGNEE_WRITABLE]
+            if refused:
+                data = {k: v for k, v in request.data.items() if k in self.ASSIGNEE_WRITABLE}
+                if not data:
+                    return Response(
+                        {'error': 'You can update the links, notes, platforms and '
+                                  'stage of a piece you are on. The brief, the dates '
+                                  'and the assignees are set by the Content team.'},
+                        status=403)
+                request._full_data = data          # the rest is simply ignored
+        return super().update(request, *args, **kwargs)
+
     def perform_update(self, serializer):
         before = ContentItem.objects.filter(pk=serializer.instance.pk).values(
-            'status', 'release_date').first() or {}
+            'status', 'release_date', 'doc_url', 'posting_url', 'extra_links').first() or {}
         # Who was on it before, so only the people newly added are told. Saving
         # an item for an unrelated reason must not re-notify everybody.
         try:
@@ -294,6 +324,27 @@ class ContentItemViewSet(viewsets.ModelViewSet):
                 import logging
                 logging.getLogger(__name__).warning(
                     'assignment notification failed for item %s', item.id, exc_info=True)
+
+        # A link arriving on the item is the handover: the draft is ready for
+        # whoever edits it. Until this, nothing was said — the board looked
+        # unchanged and the editor found out in a WhatsApp message, or not at
+        # all. Assignment was notified; the work itself never was.
+        try:
+            from . import submission_mail
+            what = submission_mail.describe_change(before, {
+                'doc_url': item.doc_url,
+                'posting_url': item.posting_url,
+                'extra_links': item.extra_links,
+            })
+            if what:
+                actor = _member_for(self.request.user)
+                who = _actor_display(self.request.user) or 'Somebody'
+                services.log(item, 'updated', f'{who} {what}.', self.request.user)
+                submission_mail.notify_submission(item, actor, who, what)
+        except Exception:  # noqa: BLE001 — the link is saved either way
+            import logging
+            logging.getLogger(__name__).warning(
+                'submission notice failed for item %s', item.id, exc_info=True)
 
         if before.get('status') and before['status'] != item.status:
             services.log(item, 'status_changed',

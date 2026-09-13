@@ -226,7 +226,7 @@ function AssigneePicker({ title, members, extra = [], selected, disabled, onTogg
 }
 
 export default function ContentPanel({
-  item, choices, members, canEdit, onClose, onSave, onDelete, loadActivity,
+  item, choices, members, canEdit, canPlanBrief = true, onClose, onSave, onDelete, loadActivity,
   categories = [], onCreateCategory, onPublishMedia,
 }) {
   const isNew = !item;
@@ -322,7 +322,19 @@ export default function ContentPanel({
 
         <div style={field}>
           <label style={label}>Content name</label>
-          <input style={input} value={form.title} disabled={!canEdit} autoFocus={isNew}
+          {/* Said once, rather than leaving somebody to discover field by field
+              which parts of the brief are not theirs. */}
+          {canEdit && !canPlanBrief && !isNew && (
+            <div style={{
+              fontSize: 12, color: 'var(--text-muted)', marginBottom: 10, padding: '8px 10px',
+              borderRadius: 8, background: 'var(--surface-container-low)',
+              border: '1px solid var(--outline-variant)', lineHeight: 1.5,
+            }}>
+              You can add links, notes and move the stage. The brief, the dates and
+              who is on this are set by the Content team.
+            </div>
+          )}
+          <input style={input} value={form.title} disabled={!canEdit || !canPlanBrief} autoFocus={isNew}
             placeholder="What is this piece?" onChange={(e) => set('title', e.target.value)} />
         </div>
 
@@ -339,7 +351,7 @@ export default function ContentPanel({
           </div>
           <div style={field}>
             <label style={label}>Content type</label>
-            <select style={input} value={form.content_type} disabled={!canEdit}
+            <select style={input} value={form.content_type} disabled={!canEdit || !canPlanBrief}
               onChange={(e) => set('content_type', e.target.value)}>
               {(choices.content_types || []).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
             </select>
@@ -356,7 +368,7 @@ export default function ContentPanel({
           </div>
           <div style={field}>
             <label style={label}>Priority</label>
-            <select style={input} value={form.priority} disabled={!canEdit}
+            <select style={input} value={form.priority} disabled={!canEdit || !canPlanBrief}
               onChange={(e) => set('priority', e.target.value)}>
               {(choices.priorities || []).map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
             </select>
@@ -370,12 +382,12 @@ export default function ContentPanel({
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
           <div style={field}>
             <label style={label}>Content due date</label>
-            <input type="date" style={input} value={form.due_date || ''} disabled={!canEdit}
+            <input type="date" style={input} value={form.due_date || ''} disabled={!canEdit || !canPlanBrief}
               onChange={(e) => set('due_date', e.target.value)} />
           </div>
           <div style={field}>
             <label style={label}>Planned release</label>
-            <input type="date" style={input} value={form.release_date || ''} disabled={!canEdit}
+            <input type="date" style={input} value={form.release_date || ''} disabled={!canEdit || !canPlanBrief}
               onChange={(e) => set('release_date', e.target.value)} />
           </div>
         </div>

@@ -145,6 +145,12 @@ export default function ContentCalendar() {
   // Assignees update their own cards but never plan the board: no New
   // button, no archive. The server enforces both regardless.
   const canPlan = data?.tier === 'full' || data?.tier === 'member';
+  // Who may change the BRIEF itself — the title, the dates, the priority, the
+  // brand and who is on it. Somebody merely on a piece hands over their work:
+  // the links, the notes, the stage. Shown read-only rather than looking
+  // editable and failing on save, which is what happened before the server
+  // started refusing it.
+  const canPlanBrief = data?.tier === 'full';
 
   const items = useMemo(() => {
     let list = data?.items || [];
@@ -392,7 +398,7 @@ export default function ContentCalendar() {
           item={creating ? null : selected}
           choices={choices}
           members={data?.members || []}
-          canEdit={canEdit}
+          canEdit={canEdit} canPlanBrief={canPlanBrief}
           onClose={() => { setSelected(null); setCreating(false); }}
           onSave={onSave}
           onDelete={onDelete}
