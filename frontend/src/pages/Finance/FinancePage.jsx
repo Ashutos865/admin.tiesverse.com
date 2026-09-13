@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Wallet, Repeat, ReceiptText, TrendingUp, Plus, RefreshCw, X,
   Loader2, Check, Ban, IndianRupee, Search, AlertTriangle, ExternalLink, Trash2,
-  Tags, Users, UserPlus, UserMinus, Pencil, Upload, Eye,
+  Tags, Users, UserPlus, UserMinus, Pencil, Upload, Eye, Download,
 } from 'lucide-react';
 import {
   getFinanceBoard, createSubscription, updateSubscription, deleteSubscription,
@@ -74,6 +74,83 @@ const fmtDate = (v) => (v ? new Date(v).toLocaleDateString('en-IN',
 const catLabel = (r) => r.custom_category_name
   || ((r.category === 'other' && r.category_other) ? r.category_other
       : String(r.category || '').replace(/_/g, ' '));
+
+/* Every request as a spreadsheet.
+ *
+ * The board answers "what is pending"; a spreadsheet answers the questions a
+ * board never can — totals per vendor, what a card was used for across a year,
+ * what is approved but still unpaid. So this exports the FULL payment record,
+ * not the seven columns the table has room for.
+ *
+ * CSV rather than a real .xlsx: Google Sheets imports it directly (File →
+ * Import, or just drag it in), Excel opens it, and it needs no library.
+ */
+const CSV_COLUMNS = [
+  ['Request', (r) => r.title],
+  ['Description', (r) => r.description],
+  ['Category', (r) => catLabel(r)],
+  ['Status', (r) => r.status],
+  ['Raised by', (r) => r.requested_by_name],
+  ['Raised on', (r) => isoDate(r.raised_on)],
+  ['Needed by', (r) => isoDate(r.needed_by)],
+  ['Approved on', (r) => isoDate(r.approved_on)],
+  ['Decided by', (r) => r.decided_by_name],
+  ['Decision note', (r) => r.decision_note],
+  ['Paid on', (r) => isoDate(r.paid_on)],
+  ['Amount', (r) => numOrBlank(r.amount)],
+  ['Currency', (r) => r.currency],
+  ['Amount in INR', (r) => numOrBlank(r.amount_inr)],
+  ['Approved amount', (r) => numOrBlank(r.approved_amount)],
+  ['FX rate', (r) => numOrBlank(r.fx_rate)],
+  ['FX date', (r) => isoDate(r.fx_date)],
+  ['Payment method', (r) => r.payment_method],
+  ['Paid by', (r) => r.paid_by_name],
+  ['Card', (r) => r.card_label],
+  ['Card last 4', (r) => r.card_last4],
+  ['UPI ID', (r) => r.upi_id],
+  ['UPI reference', (r) => r.upi_reference],
+  ['Invoice no', (r) => r.invoice_no],
+  ['Invoice label', (r) => r.invoice_label],
+  ['Invoice link', (r) => r.invoice_url],
+  ['Linked asset', (r) => r.linked_asset_name],
+];
+
+/* Dates go out as YYYY-MM-DD, not the screen's "26 Aug 26".
+   A spreadsheet can sort and filter the first and cannot the second. */
+const isoDate = (v) => (v ? String(v).slice(0, 10) : '');
+
+/* Numbers unformatted, so a column can actually be summed. No ₹, no commas —
+   those turn a number into text the moment it lands in a cell. */
+const numOrBlank = (v) => (v === null || v === undefined || v === '' ? '' : String(v));
+
+function toCsv(rows) {
+  const esc = (v) => {
+    const s = String(v ?? '');
+    // A field containing a comma, a quote or a newline must be quoted, and an
+    // inner quote doubled — otherwise one description with a comma in it
+    // silently shifts every later column on that row.
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const head = CSV_COLUMNS.map(([label]) => esc(label)).join(',');
+  const body = rows.map((r) => CSV_COLUMNS.map(([, get]) => esc(get(r))).join(','));
+  return [head, ...body].join('\r\n');
+}
+
+function downloadRequestsCsv(rows, { filtered }) {
+  // The BOM matters: without it Excel reads UTF-8 as its own local codepage and
+  // a name with an accent, or a ₹, arrives mangled. Sheets ignores it.
+  const blob = new Blob(['﻿' + toCsv(rows)], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.download = `tiesverse-finance-${filtered ? 'filtered-' : ''}${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  // Freeing it immediately can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function Pill({ text, color }) {
   const c = color || STATUS_COLOR[text] || '#7c7267';
@@ -354,6 +431,28 @@ export default function FinancePage() {
               {filtered(data?.requests, ['title', 'description']).length} of {(data?.requests || []).length}
             </span>
           )}
+          <div style={{ flex: 1 }} />
+          {/* Exports what is on screen, filters and all — so "the September
+              card spend" is a filter away rather than a spreadsheet to prune
+              afterwards. The label says which, so nobody sends the finance
+              team a filtered file thinking it was everything. */}
+          {(() => {
+            const rows = filtered(data?.requests, ['title', 'description']);
+            const isFiltered = Boolean(dateRange.from || dateRange.to || search.trim());
+            return (
+              <button
+                style={{ ...btn, opacity: rows.length ? 1 : 0.5,
+                         cursor: rows.length ? 'pointer' : 'not-allowed' }}
+                disabled={!rows.length}
+                title={rows.length
+                  ? 'Download as CSV — opens in Google Sheets or Excel'
+                  : 'Nothing to download'}
+                onClick={() => downloadRequestsCsv(rows, { filtered: isFiltered })}>
+                <Download size={14} />
+                {isFiltered ? `Download these ${rows.length}` : 'Download all'}
+              </button>
+            );
+          })()}
         </div>
       )}
 
