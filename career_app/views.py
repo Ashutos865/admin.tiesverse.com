@@ -2861,19 +2861,33 @@ class TaskListView(APIView):
         assigned_by = request.query_params.get('assigned_by')
         project_id = request.query_params.get('project')
 
+        # An id filter that is not a number is a caller mistake, not a server
+        # fault: '?assigned_by=None' used to reach the database and raise,
+        # answering a perfectly ordinary request with a 500. An unreadable id
+        # now simply matches nothing.
+        def _as_id(raw):
+            try:
+                return int(str(raw).strip())
+            except (TypeError, ValueError):
+                return None
+
         if member_id:
-            qs = qs.filter(assigned_to_id=member_id)
+            mid = _as_id(member_id)
+            qs = qs.filter(assigned_to_id=mid) if mid is not None else qs.none()
         if dept:
             qs = qs.filter(assigned_to_department=dept)
         if task_status:
             qs = qs.filter(status=task_status)
         if assigned_by:
-            qs = qs.filter(assigned_by_id=assigned_by)
+            aid = _as_id(assigned_by)
+            qs = qs.filter(assigned_by_id=aid) if aid is not None else qs.none()
         if project_id:
-            qs = qs.filter(project_id=project_id)
+            pid = _as_id(project_id)
+            qs = qs.filter(project_id=pid) if pid is not None else qs.none()
         project_team_id = request.query_params.get('project_team')
         if project_team_id:
-            qs = qs.filter(project_team_id=project_team_id)
+            ptid = _as_id(project_team_id)
+            qs = qs.filter(project_team_id=ptid) if ptid is not None else qs.none()
 
         # A project's board shows the whole board to every participant (project
         # visibility is already scoped), so sub-team-assigned tasks are visible.
@@ -2967,6 +2981,44 @@ class TaskDetailView(APIView):
             return Response({'error': "You can only update your own team's tasks."}, status=403)
 
         data = request.data.copy()
+
+        # What a member may change on their OWN task.
+        #
+        # The permission check above asks whether this person may touch this
+        # task at all; it never asked which parts. With the serializer exposing
+        # every field, an assignee could un-assign themselves or set their own
+        # task to urgent — confirmed against a real task before this was added.
+        #
+        # A member reports on their work: how far along it is, what they did,
+        # and its status. Who it belongs to, what it is worth and when it is due
+        # remain the lead's to set, exactly as before. Leads and admins are not
+        # restricted here at all.
+        if scope == 'self':
+            MEMBER_WRITABLE = {'status', 'progress', 'completion_note'}
+            refused = [k for k in data.keys() if k not in MEMBER_WRITABLE]
+            for k in refused:
+                data.pop(k, None)
+            if refused and not data:
+                return Response(
+                    {'error': 'You can update the status, progress and notes of '
+                              'your own task. Ask a lead to change anything else.'},
+                    status=403)
+
+        # Progress and status say the same thing two ways, so they are kept in
+        # step rather than allowed to contradict each other on the card: 0 is
+        # To Do, 1-99 is In Progress, 100 is Done. Only inferred when the
+        # caller sent one and not the other, so setting both explicitly still
+        # does exactly what was asked.
+        if 'progress' in data and 'status' not in data:
+            try:
+                pct = max(0, min(100, int(data.get('progress'))))
+                data['status'] = ('done' if pct == 100
+                                  else ('todo' if pct == 0 else 'in_progress'))
+            except (TypeError, ValueError):
+                pass                      # a bad number is the serializer's to refuse
+        elif data.get('status') == 'done' and 'progress' not in data:
+            data['progress'] = 100
+
         if data.get('status') == 'done' and not task.completed_at:
             task.completed_at = timezone.now()
             task.save()
