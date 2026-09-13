@@ -1726,6 +1726,13 @@ class MeView(APIView):
             'finance_access': finance_tier,        # 'admin' | 'finance' | 'advisory' | 'none'
             'mail_addresses': [b.address for b in mailboxes],
             'can_manage_articles': can_manage_articles,
+            # May this person approve or reject leave? The same check
+            # LeaveReviewView makes, surfaced so a client can show the review
+            # screen only to the people it will actually work for rather than
+            # offering it to everybody and failing on the tap.
+            'can_review_leave': bool(
+                request.user.is_superuser
+                or request.user.has_perm('career_app.can_review_leave')),
             'member': OnboardingSubmissionSerializer(member).data if member else None,
             'led_departments': sorted(access.led_department_names(member)) if member else [],
             'career_access': sorted(career_access.member_capabilities(request.user)),
