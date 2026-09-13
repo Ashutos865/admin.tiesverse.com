@@ -19,7 +19,7 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 from django.http import HttpResponse, JsonResponse, Http404
-from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.throttling import SimpleRateThrottle
 
@@ -291,6 +291,10 @@ def _verify_date(iso_value) -> str:
 
 
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 @throttle_classes([VerifyRateThrottle])
 def verify_certificate(request):
@@ -364,6 +368,7 @@ def verify_certificate(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 @throttle_classes([VerifyRateThrottle])
 def verify_certificate_photo(request):

@@ -16,7 +16,7 @@ from django.core.cache import cache
 from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.text import slugify
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
@@ -148,6 +148,10 @@ def _can_edit(tier, member, post):
 
 # ── public ───────────────────────────────────────────────────────────────────
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_blog_list(request):
     """Published posts, newest first. ?tag=iwt narrows to one tag; ?exclude=iwt
@@ -172,6 +176,7 @@ def public_blog_list(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_blog_detail(request, slug):
     key = f'public_blog_post:{slug}'

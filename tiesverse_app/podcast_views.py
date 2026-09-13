@@ -13,7 +13,7 @@ import re
 
 from django.core.cache import cache
 from django.utils.text import slugify
-from rest_framework.decorators import api_view, permission_classes, parser_classes
+from rest_framework.decorators import api_view, authentication_classes, parser_classes, permission_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
@@ -206,6 +206,10 @@ def podcast_audio_upload(request, pk):
 
 # ── public ───────────────────────────────────────────────────────────────
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_podcasts(request):
     """Published episodes for tiesverse.com. Cached; writes bust it."""
@@ -223,6 +227,7 @@ def public_podcasts(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_podcast_audio(request, name):
     """Stream an episode. Public by design — a podcast is meant to be heard."""

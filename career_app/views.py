@@ -7,7 +7,9 @@ from django.http import HttpResponse, Http404
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import viewsets, status
-from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.decorators import (
+    action, api_view, authentication_classes, permission_classes, throttle_classes,
+)
 from rest_framework.permissions import DjangoModelPermissions, IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle, AnonRateThrottle
@@ -4240,6 +4242,7 @@ def _find_editable_response(form_token, edit_token):
 
 
 @api_view(['GET'])
+@authentication_classes([])          # see public_form_view: a stale token 401'd this
 @permission_classes([AllowAny])
 @throttle_classes([_PublicFormThrottle])
 def public_form_response_edit(request, token, edit_token):
@@ -4256,6 +4259,7 @@ def public_form_response_edit(request, token, edit_token):
 
 
 @api_view(['POST'])
+@authentication_classes([])          # see public_form_view: a stale token 401'd this
 @permission_classes([AllowAny])
 @throttle_classes([_PublicFormThrottle])
 def public_form_response_update(request, token, edit_token):
@@ -4885,6 +4889,17 @@ def form_response_interview(request, pk):
 
 
 @api_view(['GET'])
+# No authentication at all, not merely "anyone is permitted".
+#
+# DRF authenticates BEFORE it checks permissions, so with the default
+# JWTAuthentication a stale or expired Bearer token in the browser made this
+# endpoint answer 401 — and the page showed "This form is not available."
+# AllowAny never got a say. Anybody who had ever signed in to the forms portal
+# on that browser therefore could not open ANY public form once their token
+# aged out, while a stranger with no token could.
+#
+# A public form must not care who is asking, so the credential is not read.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_form_view(request, token):
     """Fetch a published PUBLIC form by its hashed token (no login required)."""
@@ -4899,6 +4914,7 @@ def public_form_view(request, token):
 
 
 @api_view(['POST'])
+@authentication_classes([])          # see public_form_view: a stale token 401'd this
 @permission_classes([AllowAny])
 @throttle_classes([_PublicFormThrottle])
 def public_form_submit(request, token):

@@ -12,7 +12,7 @@ import requests
 from django.conf import settings
 from django.core.cache import cache
 from django.http import JsonResponse
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
 
 
@@ -21,6 +21,10 @@ def _wp_base():
 
 
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_newsroom_nav(request):
     """The admin-curated nav categories (label, slug, order) for the site nav."""
@@ -65,6 +69,7 @@ def _simplify(post):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_newsroom_articles(request):
     """Published WP posts, optionally filtered by category slug. Cached ~5 min."""
@@ -102,6 +107,7 @@ def public_newsroom_articles(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_events_feed(request):
     """Admin-managed events (tiesverse_app.Event) for the website Events hub. Cached ~2 min."""
@@ -127,6 +133,7 @@ def public_events_feed(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_guests_feed(request):
     """Admin-managed past guests / speakers (tiesverse_app.EventSpeaker). Cached ~2 min."""
@@ -151,6 +158,7 @@ def public_guests_feed(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_media_feed(request):
     """Image posts for the website's /media showcase. Cached ~2 min."""
@@ -174,6 +182,7 @@ def public_media_feed(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_tech_products(request):
     """Admin-managed Technology-section products for the website. Cached ~2 min."""
@@ -196,6 +205,7 @@ def public_tech_products(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_brands(request):
     """Admin-managed 'mastheads' brands for the website. Cached ~2 min."""
@@ -239,6 +249,7 @@ def _image_entry(si):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_site_images(request):
     """Per-slot website image overrides {key: {url, mode}}. Cached ~2 min."""

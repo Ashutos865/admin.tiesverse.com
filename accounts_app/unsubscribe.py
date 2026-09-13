@@ -15,7 +15,7 @@ import logging
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import response, status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
 
 from .models import MailContact
@@ -100,6 +100,10 @@ def unsubscribe_headers(contact, base_url=None):
 
 @csrf_exempt
 @api_view(['GET', 'POST'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def unsubscribe(request, token):
     """Opt an address out of bulk mail.
@@ -258,6 +262,7 @@ def fix_contact_email(request):
 
 @csrf_exempt
 @api_view(['GET', 'POST'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def resubscribe(request, token):
     """Undo an unsubscribe, for the person who clicked it by mistake.

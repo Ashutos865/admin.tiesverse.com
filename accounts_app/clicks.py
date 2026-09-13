@@ -20,7 +20,7 @@ from django.core.signing import BadSignature, Signer
 from django.db import models
 from django.http import HttpResponse, HttpResponseRedirect
 from django.utils import timezone
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
@@ -103,6 +103,10 @@ def _record(data, action, placement='', url=''):
 
 
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def click(request):
     """Record the click, then get out of the way."""
@@ -123,6 +127,7 @@ def click(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def open_pixel(request):
     try:
