@@ -210,6 +210,10 @@ class RequestPaidView(_DecisionView):
                 extra=request.data)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)
+        # Keep the connected sheet current. Never raises: a payment is recorded
+        # whether or not Google is reachable.
+        from . import sheet_sync
+        sheet_sync.sync_quietly()
         return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
 
 
@@ -316,7 +320,81 @@ class RequestPaymentView(_DecisionView):
             services.update_payment(obj, request.user, request.data)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)
+        from . import sheet_sync
+        sheet_sync.sync_quietly()
         return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
+
+
+class FinanceSheetView(APIView):
+    """The finance record mirrored into a Google Sheet.
+
+    GET     what is connected, and whether Google is set up at all
+    POST    connect a sheet (new, or an existing one by URL) and fill it
+    PUT     rewrite the connected sheet with the current data
+    DELETE  forget the sheet — the spreadsheet itself is left alone
+
+    Deliberately narrower than the rest of Finance: advisory may raise requests
+    and see the board, but sending the whole payment record — card last four,
+    UPI ids, invoice links — out to a Google account is a Finance decision.
+    Deleting the connection is left at the same level: it destroys nothing, and
+    a sheet nobody can disconnect is worse than one anybody can.
+    """
+    permission_classes = [IsAuthenticated, FinancePermission]
+
+    def _gate(self, request):
+        tier, _member = _tier(request.user)
+        if tier not in ('finance', 'admin'):
+            return Response(
+                {'error': 'Only Finance can connect the sheet.'}, status=403)
+        return None
+
+    def get(self, request):
+        from config import google_sheets
+        from . import sheet_sync
+        link = sheet_sync.get_link()
+        return Response({
+            'configured': google_sheets.is_configured(),
+            'connected': bool(link),
+            'url': (link or {}).get('url', ''),
+        })
+
+    def post(self, request):
+        from config import google_sheets
+        from . import sheet_sync
+        gate = self._gate(request)
+        if gate:
+            return gate
+        try:
+            out = sheet_sync.connect(
+                share_with=request.data.get('share_with') or '',
+                existing_url=request.data.get('sheet_url') or '')
+        except google_sheets.SheetsError as exc:
+            # 502: Google refused, not the caller's mistake.
+            return Response({'error': str(exc)}, status=502)
+        logger.info('finance sheet connected by %s (%s rows)',
+                    getattr(request.user, 'username', '?'), out['rows'])
+        return Response(out)
+
+    def put(self, request):
+        from config import google_sheets
+        from . import sheet_sync
+        gate = self._gate(request)
+        if gate:
+            return gate
+        try:
+            rows = sheet_sync.sync()
+        except google_sheets.SheetsError as exc:
+            return Response({'error': str(exc)}, status=502)
+        link = sheet_sync.get_link() or {}
+        return Response({'rows': rows, 'url': link.get('url', '')})
+
+    def delete(self, request):
+        from . import sheet_sync
+        gate = self._gate(request)
+        if gate:
+            return gate
+        sheet_sync.clear_link()
+        return Response({'connected': False})
 
 
 class FinanceSummaryView(APIView):

@@ -11,6 +11,7 @@ import {
   fetchFinanceInvoiceUrl, getFinanceSummary,
   createFinanceCategory, updateFinanceCategory, deleteFinanceCategory,
   getFinanceTeam, setFinanceTeam,
+  getFinanceSheet, connectFinanceSheet, syncFinanceSheet, disconnectFinanceSheet,
 } from '../../apiClient';
 
 /* Finance — the confidential half of the portal.
@@ -150,6 +151,111 @@ function downloadRequestsCsv(rows, { filtered }) {
   document.body.removeChild(a);
   // Freeing it immediately can cancel the download in some browsers.
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* The same record, living in a Google Sheet.
+ *
+ * A download answers a question once. A sheet stays answerable — it opens on a
+ * phone, it can be shared with whoever is doing the books, and it can be
+ * pivoted without anybody exporting anything again. It rewrites itself whenever
+ * a payment is recorded, so it does not quietly go stale.
+ *
+ * Finance only: sending the full payment record — card last four, UPI ids,
+ * invoice links — out to a Google account is their call, not advisory's.
+ */
+function SheetButton({ canDecide, flash }) {
+  const [state, setState] = useState(null);   // {configured, connected, url}
+  const [busy, setBusy] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [email, setEmail] = useState('');
+
+  useEffect(() => {
+    if (!canDecide) return;
+    let alive = true;
+    getFinanceSheet()
+      .then((r) => { if (alive && r && !r.error) setState(r); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [canDecide]);
+
+  if (!canDecide || !state) return null;
+  // Nothing to offer if the server has no Google credentials at all — better a
+  // missing button than one that always fails.
+  if (!state.configured) return null;
+
+  const connect = async () => {
+    setBusy('connect');
+    const res = await connectFinanceSheet(email.trim() ? { share_with: email.trim() } : {});
+    setBusy('');
+    if (res?.error) { flash('error', res.error); return; }
+    setState({ ...state, connected: true, url: res.url });
+    setAsking(false);
+    flash('ok', `Sheet created with ${res.rows} rows.`);
+    window.open(res.url, '_blank', 'noopener');
+  };
+
+  const resync = async () => {
+    setBusy('sync');
+    const res = await syncFinanceSheet();
+    setBusy('');
+    if (res?.error) { flash('error', res.error); return; }
+    flash('ok', `Sheet updated — ${res.rows} rows.`);
+  };
+
+  const disconnect = async () => {
+    if (!window.confirm('Stop updating this sheet?\n\nThe spreadsheet itself is not deleted — it just stops receiving new data.')) return;
+    setBusy('off');
+    const res = await disconnectFinanceSheet();
+    setBusy('');
+    if (res?.error) { flash('error', res.error); return; }
+    setState({ ...state, connected: false, url: '' });
+    flash('ok', 'Disconnected. The sheet is still in your Drive.');
+  };
+
+  if (state.connected) {
+    return (
+      <>
+        <a href={state.url} target="_blank" rel="noreferrer"
+           style={{ ...btn, textDecoration: 'none' }}
+           title="Open the connected Google Sheet">
+          <ExternalLink size={14} /> Google Sheet
+        </a>
+        <button style={btn} onClick={resync} disabled={busy === 'sync'}
+          title="Rewrite the sheet with the current data">
+          {busy === 'sync' ? <Loader2 size={14} className="fin-spin" /> : <RefreshCw size={14} />}
+          {busy === 'sync' ? 'Updating…' : 'Update sheet'}
+        </button>
+        <button style={{ ...btn, color: 'var(--text-muted)' }} onClick={disconnect}
+          disabled={busy === 'off'} title="Stop updating this sheet">
+          <X size={14} />
+        </button>
+      </>
+    );
+  }
+
+  if (asking) {
+    return (
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input style={{ ...input, width: 210 }} value={email} type="email"
+          placeholder="Share with (email, optional)"
+          onChange={(e) => setEmail(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') connect(); }} />
+        <button style={{ ...btn, background: 'var(--primary)', color: '#fff', border: 'none' }}
+          onClick={connect} disabled={busy === 'connect'}>
+          {busy === 'connect' ? <Loader2 size={14} className="fin-spin" /> : <Check size={14} />}
+          {busy === 'connect' ? 'Creating…' : 'Create sheet'}
+        </button>
+        <button style={btn} onClick={() => setAsking(false)} disabled={busy === 'connect'}>Cancel</button>
+      </div>
+    );
+  }
+
+  return (
+    <button style={btn} onClick={() => setAsking(true)}
+      title="Create a Google Sheet that stays up to date">
+      <ExternalLink size={14} /> Connect Google Sheet
+    </button>
+  );
 }
 
 function Pill({ text, color }) {
@@ -432,6 +538,7 @@ export default function FinancePage() {
             </span>
           )}
           <div style={{ flex: 1 }} />
+          <SheetButton canDecide={canDecide} flash={flash} />
           {/* Exports what is on screen, filters and all — so "the September
               card spend" is a filter away rather than a spreadsheet to prune
               afterwards. The label says which, so nobody sends the finance

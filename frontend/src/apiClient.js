@@ -1095,6 +1095,12 @@ export const updateFinanceCategory  = (id, d)  => adminFetch(`/api/finance/categ
 export const deleteFinanceCategory  = (id)     => adminFetch(`/api/finance/categories/${id}`, 'DELETE');
 export const getFinanceTeam         = ()       => adminFetch('/api/finance/team');
 export const setFinanceTeam         = (member, action) => adminFetch('/api/finance/team', 'POST', { member, action });
+// The finance record mirrored into a Google Sheet: read the link, connect one
+// (new or existing by URL), rewrite it, or forget it.
+export const getFinanceSheet        = ()       => adminFetch('/api/finance/sheet');
+export const connectFinanceSheet    = (body)   => adminFetch('/api/finance/sheet', 'POST', body || {});
+export const syncFinanceSheet       = ()       => adminFetch('/api/finance/sheet', 'PUT', {});
+export const disconnectFinanceSheet = ()       => adminFetch('/api/finance/sheet', 'DELETE');
 export const getCertDocTypes = () => adminFetch('/api/accounts/cert-doc-types');
 export const saveCertDocType = (d) => adminFetch('/api/accounts/cert-doc-types', 'POST', d);
 export const mailSsoTicket = () => adminFetch('/api/mail/sso-ticket', 'POST', {});
