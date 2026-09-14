@@ -1733,6 +1733,35 @@ class MeView(APIView):
             'can_review_leave': bool(
                 request.user.is_superuser
                 or request.user.has_perm('career_app.can_review_leave')),
+            # Does this person reach the HR portal, and the Career portal?
+            #
+            # Both are gated on Django permissions rather than an access tier,
+            # so a client had no way to ask — it would have had to guess, or
+            # open the section and read a 403. These mirror the sidebar's own
+            # `perms` lists (Sidebar.jsx, the 'hr' and 'career' portals) so the
+            # phone menu and the website sidebar agree about who gets them, and
+            # somebody granted access later simply has it next time they open
+            # the app. Nothing here grants anything: every endpoint still
+            # checks for itself.
+            'hr_portal': bool(
+                request.user.is_superuser
+                or any(request.user.has_perm(f'career_app.{p}') for p in (
+                    'view_onboardingsubmission',
+                    'view_attendancerecord', 'add_attendancerecord', 'change_attendancerecord',
+                    'view_leaverequest', 'add_leaverequest', 'change_leaverequest',
+                    'view_offboardingrequest', 'can_review_offboarding',
+                    'view_task', 'add_task', 'change_task', 'delete_task',
+                ))),
+            'career_portal': bool(
+                request.user.is_superuser
+                or career_access.member_capabilities(request.user)
+                or any(request.user.has_perm(f'career_app.{p}') for p in (
+                    'view_position', 'add_position', 'change_position',
+                    'view_enrollment', 'add_enrollment', 'change_enrollment',
+                    'view_offerletter', 'add_offerletter', 'change_offerletter',
+                    'view_onboardingsubmission', 'add_onboardingsubmission',
+                    'change_onboardingsubmission',
+                ))),
             'member': OnboardingSubmissionSerializer(member).data if member else None,
             'led_departments': sorted(access.led_department_names(member)) if member else [],
             'career_access': sorted(career_access.member_capabilities(request.user)),
