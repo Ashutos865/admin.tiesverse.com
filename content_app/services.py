@@ -9,7 +9,7 @@ Every mutation here is defensive — a failure on the task side must never block
 content save. The content row is the user's work; the task is a convenience.
 """
 from .models import (
-    ContentActivity, ContentItem,
+    ContentActivity, ContentItem, STATUS_CHOICES,
     STATUS_IDEA, STATUS_SCRIPTING, STATUS_DESIGN, STATUS_EDITING,
     STATUS_REVIEW, STATUS_SCHEDULED, STATUS_PUBLISHED,
 )
@@ -170,6 +170,54 @@ def sync_task_status(item, actor=None):
                 task.save(update_fields=['status'])
     except Exception:  # noqa: BLE001
         pass
+
+
+def items_for_task(task_id):
+    """Every content item a task belongs to. One Q, see sync_from_task."""
+    from django.db.models import Q
+    return ContentItem.objects.filter(
+        Q(tasks__id=task_id) | Q(task_id=task_id)).distinct()
+
+
+def set_stage_from_task(task, stage, actor=None):
+    """Move the content item to an exact stage, chosen on the task itself.
+
+    `sync_from_task` only reacts to 'done' and 'review', because a task has
+    five blunt states and guessing a content stage from them would drag a piece
+    backwards — a task saying 'in progress' cannot tell Design from Editing
+    from Scheduled. So somebody working on content had to leave the task
+    tracker and open the calendar to say where the piece actually was.
+
+    This is the way round that: the stage is named outright rather than
+    inferred, so all seven are reachable from the task. The task's own state
+    follows via CONTENT_TO_TASK, which keeps the two from contradicting each
+    other on the card.
+
+    Publishing is NOT gated on the other assignees here. Choosing 'Published'
+    by name is a deliberate act by someone who can see the whole piece, unlike
+    'done' on one person's task, which only ever meant "my part is finished".
+    """
+    try:
+        stage = (stage or '').strip()
+        if stage not in dict(STATUS_CHOICES):
+            return 0
+        changed = 0
+        for item in items_for_task(task.id):
+            if item.status == stage:
+                continue
+            old = item.status
+            item.status = stage
+            item.save(update_fields=['status', 'updated_at'])
+            log(item, 'status_changed',
+                f'{old} → {stage} (from task #{task.id}).', actor)
+            changed += 1
+            # Keep every sibling task honest about the new stage, the same way
+            # a move on the board does.
+            sync_task_status(item, actor)
+        return changed
+    except Exception as exc:  # noqa: BLE001 — never break the caller's task save
+        print(f'[content set_stage_from_task] task={task.id}: {exc}')
+        return 0
 
 
 def _first_doc_link(text):

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { getTasks } from '../apiClient';
 import { useMe } from '../context/MeContext';
 
@@ -78,6 +78,19 @@ export default function MyTasksNotes() {
                     style={{ fontSize: 10.5, color: '#6b6b6b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     ✉ {t.source_mail_from || t.source_mail_subject}
                   </div>
+                )}
+                {/* Content work says where it came from, and goes back there in
+                    one click — the same courtesy the mail line above gets. */}
+                {t.content_item && (
+                  <Link to={`/content/calendar?item=${t.content_item.id}`}
+                    title={`On the content calendar · ${t.content_item.status}`}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      fontSize: 10.5, color: '#6b4a1f', textDecoration: 'none', fontWeight: 600,
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>
+                    📅 {t.content_item.status} · open calendar →
+                  </Link>
                 )}
                 {(t.progress > 0 || t.estimated_hours) && (
                   <div>

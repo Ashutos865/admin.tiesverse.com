@@ -3065,6 +3065,13 @@ class TaskDetailView(APIView):
         # and its status. Who it belongs to, what it is worth and when it is due
         # remain the lead's to set, exactly as before. Leads and admins are not
         # restricted here at all.
+        # The content stage travels beside the task's own fields and is applied
+        # after the save, so it is pulled out before the serializer sees it —
+        # Task has no such column.
+        content_status = data.pop('content_status', None)
+        if isinstance(content_status, list):      # QueryDict gives a list
+            content_status = content_status[0] if content_status else None
+
         if scope == 'self':
             MEMBER_WRITABLE = {'status', 'progress', 'completion_note'}
             refused = [k for k in data.keys() if k not in MEMBER_WRITABLE]
@@ -3094,6 +3101,15 @@ class TaskDetailView(APIView):
         if data.get('status') == 'done' and not task.completed_at:
             task.completed_at = timezone.now()
             task.save()
+        # Moving the stage and nothing else is a normal thing to do from the
+        # tracker, and there is no task field to save for it. Apply it and
+        # return, rather than handing the serializer an empty payload.
+        if content_status and not data:
+            from content_app import services as content_services
+            content_services.set_stage_from_task(task, content_status, request.user)
+            task.refresh_from_db()
+            return Response(TaskSerializer(task).data)
+
         ser = TaskSerializer(task, data=data, partial=True)
         if ser.is_valid():
             ser.save()
@@ -3124,6 +3140,12 @@ class TaskDetailView(APIView):
                 if 'completion_note' in data:
                     content_services.sync_progress_from_task(
                         task, request.user, note=data.get('completion_note'))
+                # Applied last, and deliberately after sync_from_task: an exact
+                # stage chosen by a person beats a stage guessed from the five
+                # blunt task states, so it must not be overwritten by the guess.
+                if content_status:
+                    content_services.set_stage_from_task(
+                        task, content_status, request.user)
             except Exception as exc:  # noqa: BLE001
                 import logging
                 logging.getLogger(__name__).warning(

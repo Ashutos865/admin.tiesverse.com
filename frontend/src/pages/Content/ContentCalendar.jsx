@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   CalendarDays, Table2, LayoutGrid, Plus, RefreshCw, Search, X, Loader2,
   ChevronLeft, ChevronRight, ExternalLink, Trash2, Filter, User, Archive, RotateCcw,
@@ -109,6 +110,9 @@ function Avatars({ people = [], size = 24, role = '' }) {
 }
 
 export default function ContentCalendar() {
+  // ?item=<id> opens that piece straight away, so a task in the tracker can
+  // link to the work it belongs to instead of leaving somebody to find it.
+  const [params, setParams] = useSearchParams();
   const [view, setView] = useState('table');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -139,6 +143,22 @@ export default function ContentCalendar() {
   }, []);
 
   useEffect(() => { load(mine, showArchived); }, [load, mine, showArchived]);
+
+  // Open the piece named in ?item=, once the board has arrived.
+  //
+  // The id is cleared from the address afterwards so that closing the panel and
+  // reloading does not spring it open again, and so the link is not carried
+  // into whatever the person does next.
+  useEffect(() => {
+    const want = params.get('item');
+    if (!want || !data?.items) return;
+    const found = data.items.find((i) => String(i.id) === String(want));
+    if (found) setSelected(found);
+    else flash('error', 'That piece is not on this board — it may be archived, or hidden by a filter.');
+    const next = new URLSearchParams(params);
+    next.delete('item');
+    setParams(next, { replace: true });
+  }, [params, data, setParams]);
 
   const choices = data?.choices || {};
   const canEdit = data?.tier === 'full' || data?.tier === 'member' || data?.tier === 'assignee';

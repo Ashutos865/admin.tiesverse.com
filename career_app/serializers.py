@@ -302,6 +302,13 @@ class TaskSerializer(serializers.ModelSerializer):
     steps_total = serializers.SerializerMethodField()
     steps_done = serializers.SerializerMethodField()
     actual_hours = serializers.SerializerMethodField()
+    # Where this task came from, when it came from the content calendar.
+    #
+    # The link is a reverse relation declared on ContentItem, and `fields =
+    # '__all__'` covers concrete columns only — so a task arrived carrying no
+    # sign it was content work at all, and the tracker could not offer the
+    # production stages or a way back to the piece.
+    content_item = serializers.SerializerMethodField()
 
     class Meta:
         model = Task
@@ -320,6 +327,27 @@ class TaskSerializer(serializers.ModelSerializer):
 
     def get_steps_done(self, obj):
         return obj.steps.filter(is_done=True).count()
+
+    def get_content_item(self, obj):
+        """The content item behind this task: id, title, stage, draft link.
+
+        None for an ordinary task, which is what tells the UI not to show the
+        content controls at all.
+        """
+        try:
+            from content_app.services import items_for_task
+            item = items_for_task(obj.id).first()
+            if not item:
+                return None
+            return {
+                'id': item.id,
+                'title': item.title,
+                'status': item.status,
+                'doc_url': item.doc_url or '',
+                'release_date': item.release_date,
+            }
+        except Exception:  # noqa: BLE001 — a task must still render without it
+            return None
 
     def get_assigned_to_name(self, obj):
         member = safe_fk(obj, 'assigned_to')

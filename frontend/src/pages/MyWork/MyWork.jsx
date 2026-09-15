@@ -27,6 +27,19 @@ const TABS = [
 const LEAVE_TYPES = ['sick', 'casual', 'personal', 'unpaid', 'other'];
 const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done'];
 
+/* The content board's production stages, in board order.
+ *
+ * A task has five blunt states, and a piece of content moves through seven —
+ * 'in progress' cannot tell Design from Editing from Scheduled. So somebody
+ * doing content work had to leave the tracker and open the calendar to say
+ * where the piece actually was. These appear only on a task that came from the
+ * calendar; every other task is untouched. */
+const CONTENT_STAGES = [
+    ['idea', 'Idea'], ['scripting', 'Scripting'], ['design', 'Design'],
+    ['editing', 'Editing'], ['review', 'Review'], ['scheduled', 'Scheduled'],
+    ['published', 'Published'],
+];
+
 const todayISO = () => {
     const t = new Date();
     return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
@@ -460,6 +473,17 @@ function TasksPanel({ showToast }) {
         else showToast(res?.error || 'Failed', true);
     };
 
+    // Moving the piece itself, from the task. The task's own state follows on
+    // the server, so the card is reloaded rather than patched in place.
+    const setContentStage = async (id, content_status) => {
+        const res = await updateTask(id, { content_status });
+        if (res?.id) {
+            const label = (CONTENT_STAGES.find(([v]) => v === content_status) || [])[1];
+            showToast(`Content moved to ${label || content_status}`);
+            load();
+        } else showToast(res?.error || 'Failed', true);
+    };
+
     const rows = view === 'mine' ? tasks : given;
     const tab = (key, text, n) => (
         <button
@@ -496,7 +520,7 @@ function TasksPanel({ showToast }) {
                     {rows.map(t => (
                         <TaskCard
                             key={t.id} t={t}
-                            onStatus={setStatus} onSaved={load} showToast={showToast}
+                            onStatus={setStatus} onStage={setContentStage} onSaved={load} showToast={showToast}
                             // On work I handed out I am a reader: their update and
                             // progress are shown, but editing them is theirs to do.
                             readOnly={view === 'given'}
@@ -518,7 +542,7 @@ function TasksPanel({ showToast }) {
  * progress percent and a checklist, and the API already let the assignee write
  * them. Only the screen was missing.
  */
-function TaskCard({ t, onStatus, onSaved, showToast, readOnly = false }) {
+function TaskCard({ t, onStatus, onStage, onSaved, showToast, readOnly = false }) {
     const [open, setOpen] = useState(false);
     const [note, setNote] = useState(t.completion_note || '');
     const [pct, setPct] = useState(Number(t.progress) || 0);
@@ -608,6 +632,49 @@ function TaskCard({ t, onStatus, onSaved, showToast, readOnly = false }) {
                     </select>
                 )}
             </div>
+
+            {/* Content work moves the piece, not just the task.
+                Only on a task that came from the calendar — `content_item` is
+                null on every other task, so this row never appears there. */}
+            {t.content_item && (
+                <div style={{
+                    display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+                    marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--outline-variant)',
+                }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em',
+                                   textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                        Content stage
+                    </span>
+                    {readOnly ? (
+                        <span style={{
+                            fontSize: 11.5, fontWeight: 700, padding: '4px 10px', borderRadius: 20,
+                            textTransform: 'capitalize',
+                            background: 'var(--surface-container-high)', color: 'var(--text-muted)',
+                        }}>{t.content_item.status}</span>
+                    ) : (
+                        <select
+                            value={t.content_item.status}
+                            onChange={e => onStage(t.id, e.target.value)}
+                            style={{ ...input, flexShrink: 0, minWidth: 130 }}
+                        >
+                            {CONTENT_STAGES.map(([v, label]) => (
+                                <option key={v} value={v}>{label}</option>
+                            ))}
+                        </select>
+                    )}
+                    {/* The draft, one click away rather than hunted for on the board. */}
+                    {t.content_item.doc_url && (
+                        <a href={t.content_item.doc_url} target="_blank" rel="noreferrer"
+                           style={{ fontSize: 12, fontWeight: 600, color: 'var(--primary)', textDecoration: 'none' }}>
+                            Open draft ↗
+                        </a>
+                    )}
+                    <NavLink to={`/content/calendar?item=${t.content_item.id}`}
+                             style={{ fontSize: 12, fontWeight: 600, color: 'var(--primary)', textDecoration: 'none' }}>
+                        On the calendar →
+                    </NavLink>
+                </div>
+            )}
 
             {/* How far along, always visible: a lead reading the list should not
                 have to open anything to see it. */}
