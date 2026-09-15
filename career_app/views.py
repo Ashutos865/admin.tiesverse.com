@@ -3194,6 +3194,19 @@ class OnboardingPublicInfoView(APIView):
 # or an attempt to fill the bucket.
 _ONBOARDING_MAX_BYTES = 5 * 1024 * 1024
 _ONBOARDING_ALLOWED_EXT = {'pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'bmp'}
+
+# How an ID IMAGE is stored once accepted. The 5 MB above is what someone may
+# send; this is what we keep, and the two are deliberately different — nobody
+# should be told their Aadhaar photo is too big when we can simply store it
+# properly.
+#
+# 1600px on the longest side, and a 600 KB ceiling that in practice is never
+# reached (the largest real ID lands at 48 KB). Chosen by measuring the stored
+# documents rather than by taste: at 1600px a 2522px Aadhaar keeps 97.8% of its
+# text-edge sharpness, and most IDs arrive smaller than this and are not
+# resized at all.
+_ID_MAX_DIM = 1600
+_ID_TARGET_BYTES = 600 * 1024
 _DOC_LABELS = {'aadhaar': 'Aadhaar card', 'college_id': 'College ID', 'photo': 'Profile photo'}
 
 # A profile photo has no business being a PDF, and it is re-encoded to WebP
@@ -3246,17 +3259,30 @@ class OnboardingPublicUploadView(APIView):
                         'error': f'{label}: .{ext} files are not accepted. Upload {allowed}.',
                     }, status=400)
                 content_type = file_obj.content_type or 'application/octet-stream'
-                # The profile photo is always an image → re-encode it to WebP
-                # (smaller, consistent), which needs the bytes in memory.
-                # Everything else (aadhaar/college_id, often a scanned PDF) is
-                # stored exactly as uploaded, so the file object goes straight
-                # to R2 rather than being read into the process first.
+                # Any IMAGE is re-encoded to WebP; a PDF is stored as sent.
+                #
+                # Only the photo used to be compressed, so an ID photographed
+                # on a phone was kept exactly as the camera produced it — the
+                # largest on record was a 1.2 MB Aadhaar, against 54 KB for a
+                # profile photo of the same person. Measured across the real
+                # documents, converting them saves 86%.
+                #
+                # 1600px is a deliberate floor, not a guess: an Aadhaar number
+                # has to stay readable months later. Checked against the
+                # largest stored ID (2522px), a 1600px WebP keeps 97.8% of the
+                # text-edge sharpness of the original at 48 KB instead of
+                # 1265 KB. Most IDs arrive under 1600px anyway, so for them
+                # nothing is resized at all and the saving is WebP's alone.
+                #
+                # A scanned PDF is left untouched: it is often the more legible
+                # copy, and rasterising it would lose the text layer.
                 data = file_obj
-                if field_name == 'photo' and content_type.startswith('image/'):
+                if content_type.startswith('image/'):
                     try:
                         from tiesverse_app.media_views import to_webp
                         file_obj.seek(0)
-                        data = to_webp(file_obj).read()
+                        data = to_webp(file_obj, max_dim=_ID_MAX_DIM,
+                                       target_bytes=_ID_TARGET_BYTES).read()
                         content_type, ext = 'image/webp', 'webp'
                     except Exception:  # noqa: BLE001 — fall back to the original
                         file_obj.seek(0)
