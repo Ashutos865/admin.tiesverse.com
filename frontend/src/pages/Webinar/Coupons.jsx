@@ -114,15 +114,22 @@ export default function Coupons() {
         event_type: 'event',
         price: Number(item.price),
       }));
+    // A workshop is stamped 'workshop', not 'webinar'. It used to be listed as
+    // a webinar, and the public site sends 'workshop' when somebody enters the
+    // code — so the two never matched and every coupon made for a workshop was
+    // refused at checkout.
     const paidWebinars = (Array.isArray(webinarData) ? webinarData : [])
       .filter((item) => Number(item.price) > 0 && item.status !== 'past')
-      .map((item) => ({
-        key: `webinar::${slugify(item.title)}`,
-        event_id: slugify(item.title),
-        event_title: item.title,
-        event_type: 'webinar',
-        price: Number(item.price),
-      }));
+      .map((item) => {
+        const kind = item.kind === 'workshop' ? 'workshop' : 'webinar';
+        return {
+          key: `${kind}::${slugify(item.title)}`,
+          event_id: slugify(item.title),
+          event_title: item.title,
+          event_type: kind,
+          price: Number(item.price),
+        };
+      });
     setTargets([...paidEvents, ...paidWebinars]);
     setLoading(false);
   }, []);
@@ -174,7 +181,7 @@ export default function Coupons() {
     event.preventDefault();
     const target = targets.find((item) => item.key === form.target);
     if (!target) {
-      showNotice('Choose a paid event or webinar.', 'error');
+      showNotice('Choose a paid event, webinar or workshop.', 'error');
       return;
     }
     setSaving(true);
@@ -238,7 +245,7 @@ export default function Coupons() {
 
       {notice && <div className={`coupons-notice is-${notice.type}`}>{notice.message}</div>}
       {!loading && targets.length === 0 && (
-        <div className="coupons-warning">Create a paid event or set a webinar/workshop price above ₹0 before creating coupons.</div>
+        <div className="coupons-warning">Create a paid event, or set a webinar or workshop price above ₹0, before creating coupons.</div>
       )}
 
       <section className="coupon-metrics" aria-label="Coupon totals">
@@ -254,7 +261,7 @@ export default function Coupons() {
         <div className="coupon-empty">
           <TicketPercent size={38} />
           <strong>No coupon codes yet</strong>
-          <p>Create the first offer for one of your paid events or webinars.</p>
+          <p>Create the first offer for one of your paid events, webinars or workshops.</p>
         </div>
       ) : (
         <section className="coupon-grid">
@@ -310,7 +317,7 @@ export default function Coupons() {
             <form onSubmit={submitCoupon}>
               <div className="app-modal-body coupon-form-body">
                 <label className="app-field"><span>Coupon code</span><input value={form.code} onChange={(event) => setForm((value) => ({ ...value, code: event.target.value.toUpperCase() }))} placeholder="EARLY10" required /></label>
-                <label className="app-field"><span>Paid event or webinar</span><select value={form.target} onChange={(event) => setForm((value) => ({ ...value, target: event.target.value }))} required><option value="">Select a target</option>{targets.map((target) => <option value={target.key} key={target.key}>{target.event_type === 'webinar' ? 'Webinar' : 'Event'} · {target.event_title} · ₹{target.price.toLocaleString('en-IN')}</option>)}</select></label>
+                <label className="app-field"><span>Paid event, webinar or workshop</span><select value={form.target} onChange={(event) => setForm((value) => ({ ...value, target: event.target.value }))} required><option value="">Select a target</option>{targets.map((target) => <option value={target.key} key={target.key}>{target.event_type === 'workshop' ? 'Workshop' : target.event_type === 'webinar' ? 'Webinar' : 'Event'} · {target.event_title} · ₹{target.price.toLocaleString('en-IN')}</option>)}</select></label>
                 <div className="coupon-form-grid">
                   <label className="app-field"><span>Discount type</span><select value={form.discount_type} onChange={(event) => setForm((value) => ({ ...value, discount_type: event.target.value }))}><option value="percent">Percentage</option><option value="fixed">Fixed amount</option></select></label>
                   <label className="app-field"><span>{form.discount_type === 'percent' ? 'Discount percentage' : 'Discount amount (₹)'}</span><input type="number" min="0.01" max={form.discount_type === 'percent' ? '100' : undefined} step="0.01" value={form.discount_value} onChange={(event) => setForm((value) => ({ ...value, discount_value: event.target.value }))} required /></label>

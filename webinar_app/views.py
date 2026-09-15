@@ -102,6 +102,21 @@ def _resolve_hosted_price(event_id, event_title, event_type):
         return None
 
 
+# The hosted sessions table holds webinars and workshops side by side, and the
+# public site calls them by different names. For a coupon they are one family:
+# what actually pins a coupon to a session is its event_id.
+_SESSION_TYPES = {'webinar', 'workshop'}
+
+
+def _same_session_family(stored, requested):
+    """True when a stored coupon type may serve a requested one."""
+    a = str(stored or '').strip().lower()
+    b = str(requested or '').strip().lower()
+    if a == b:
+        return True
+    return a in _SESSION_TYPES and b in _SESSION_TYPES
+
+
 def _evaluate_coupon(code, event_id, event_title, event_type, base_amount):
     coupon = _coupon_by_code(code)
     if not coupon:
@@ -112,7 +127,13 @@ def _evaluate_coupon(code, event_id, event_title, event_type, base_amount):
         str(event_id or '').strip().lower(),
         slugify(str(event_title or '')).lower(),
     }
-    if str(coupon.get('event_type') or '').lower() != normalized_type \
+    # A webinar and a workshop are the same kind of thing here — both live in
+    # the hosted events table and are booked through the same checkout. The
+    # website sends 'workshop' for one, so an exact comparison rejected every
+    # coupon made for a workshop, whichever of the two words happened to be
+    # stored. The event_id still has to match, so this does not let a coupon
+    # cross to a different session.
+    if not _same_session_family(coupon.get('event_type'), normalized_type) \
             or str(coupon.get('event_id') or '').lower() not in request_keys:
         return None, 'This coupon is not valid for the selected event or webinar.'
 
@@ -195,8 +216,10 @@ def coupons(request):
     except (InvalidOperation, TypeError):
         return Response({'error': 'Enter a valid discount value.'}, status=400)
 
-    if not code or not event_id or not event_title or event_type not in ('event', 'webinar'):
-        return Response({'error': 'Code and a valid event/webinar target are required.'}, status=400)
+    if not code or not event_id or not event_title \
+            or event_type not in ('event', 'webinar', 'workshop'):
+        return Response({'error': 'Code and a valid event, webinar or workshop '
+                                  'target are required.'}, status=400)
     if discount_type not in ('percent', 'fixed') or discount_value <= 0:
         return Response({'error': 'Discount must be a positive percentage or fixed amount.'}, status=400)
     if discount_type == 'percent' and discount_value > 100:
