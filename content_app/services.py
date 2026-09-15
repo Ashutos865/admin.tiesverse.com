@@ -172,6 +172,80 @@ def sync_task_status(item, actor=None):
         pass
 
 
+def _first_doc_link(text):
+    """The first Google Docs/Drive link in some text, or ''.
+
+    People paste the draft they just wrote into 'What you did'. That link is the
+    single most useful thing on the whole card, and it was landing somewhere the
+    calendar never read.
+    """
+    if not text:
+        return ''
+    import re
+    m = re.search(r'https?://(?:docs|drive)\.google\.com/\S+', text)
+    return m.group(0).rstrip('.,;)') if m else ''
+
+
+def sync_progress_from_task(task, actor=None, note=None):
+    """Carry a task update onto the content item: the note, and the draft link.
+
+    `ensure_task` copies a piece of work OUT to each assignee, and
+    `sync_from_task` brings the decisive status moves back. Neither carried the
+    thing people actually write: the update note. Somebody finishes a script,
+    pastes the Google Doc into 'What you did', and whoever plans the content
+    never learns the draft exists — they see 0% and an untouched card.
+
+    So the note is written to the item's activity feed, where the rest of its
+    history already lives, and a Doc link inside it fills `doc_url` when the
+    item has none — the field was built for exactly that and was being filled by
+    hand, if at all.
+
+    Status is NOT handled here; `sync_from_task` owns that and is deliberately
+    conservative about it.
+    """
+    try:
+        note = (note if note is not None else (task.completion_note or '')).strip()
+        if not note:
+            return 0
+        from django.db.models import Q
+
+        changed = 0
+        items = ContentItem.objects.filter(
+            Q(tasks__id=task.id) | Q(task_id=task.id)).distinct()
+        who = actor_name(actor) or 'A member'
+        pct = task.progress if task.progress is not None else 0
+        line = f'{who} on task #{task.id} ({pct}%): {note}'[:2000]
+
+        for item in items:
+            # Don't write the same update twice — a task saved again for some
+            # other reason must not repost what it already said.
+            #
+            # Compared whole, and only against THIS task's own last note. A
+            # substring test looked equivalent and was not: posting "Draft:
+            # <link>" and later just "<link>" would have silently dropped the
+            # second one, because the shorter note sits inside the longer.
+            last = (item.activity.filter(verb='commented',
+                                         detail__contains=f'task #{task.id} ')
+                    .order_by('-created_at').first())
+            if last and (last.detail or '') == line:
+                continue
+
+            log(item, 'commented', line, actor)
+            changed += 1
+
+            # A draft link is worth more than a log line — put it where the
+            # calendar shows it. Never overwrite a doc somebody set by hand.
+            link = _first_doc_link(note)
+            if link and not (item.doc_url or '').strip():
+                item.doc_url = link[:1000]
+                item.save(update_fields=['doc_url', 'updated_at'])
+                log(item, 'updated', f'Draft link set from task #{task.id}.', actor)
+        return changed
+    except Exception as exc:  # noqa: BLE001 — never break the caller's task save
+        print(f'[content sync_progress_from_task] task={task.id}: {exc}')
+        return 0
+
+
 def sync_from_task(task, actor=None):
     """React to a task moved in the task tracker.
 

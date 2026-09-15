@@ -3115,6 +3115,15 @@ class TaskDetailView(APIView):
                 task.refresh_from_db()
                 from content_app import services as content_services
                 content_services.sync_from_task(task, request.user)
+                # The status was only ever half of it. What somebody writes in
+                # 'What you did' — usually the link to the draft they just
+                # finished — was staying on the task, so the calendar showed an
+                # untouched card for work that was done. Only when this request
+                # actually carried a note, so re-saving a task for some other
+                # reason does not repost the last one.
+                if 'completion_note' in data:
+                    content_services.sync_progress_from_task(
+                        task, request.user, note=data.get('completion_note'))
             except Exception as exc:  # noqa: BLE001
                 import logging
                 logging.getLogger(__name__).warning(
