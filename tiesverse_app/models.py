@@ -605,6 +605,12 @@ class DataStore(models.Model):
     # [{key,label,type,required}]; file columns may add
     # {kinds:[image|pdf|doc|sheet], max_mb, max_px, multiple}
     columns = models.JSONField(default=list, blank=True)
+    # An optional receipt sent to whoever submitted a record: which column holds
+    # their address, and the words of the mail. Empty means no mail, which is
+    # what every store did before this existed. Rendered through the same
+    # branded layout as every other transactional mail, so a form built on the
+    # Data API confirms in the house format instead of going silent.
+    notify = models.JSONField(default=dict, blank=True)
     is_active = models.BooleanField(default=True)
     created_by_user = models.ForeignKey(
         'auth.User', on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,

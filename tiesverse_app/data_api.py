@@ -7,6 +7,7 @@ security boundary (scope + origin + expiry + single-use); CORS is opened for
 these paths by DataApiCorsMiddleware.
 """
 import datetime
+import logging
 import re
 
 from django.core import signing
@@ -21,6 +22,8 @@ from rest_framework.response import Response
 
 from career_app import access
 from .models import DataStore, DataApiKey, DataRecord, DataSequence
+
+logger = logging.getLogger(__name__)
 
 HONEYPOT_FIELD = '_hp'
 WRITE_RATE_PER_MIN = 60
@@ -168,7 +171,9 @@ def _write(request, store):
 
     rec = DataRecord.objects.create(store=store, data=data, ip=_client_ip(request))
     DataApiKey.objects.filter(pk=key.id).update(records_count=(key.records_count or 0) + 1, last_used_at=timezone.now())
-    return Response({'ok': True, 'id': rec.id, 'created_at': rec.created_at.isoformat()}, status=201)
+    mailed = _send_receipt(store, rec)
+    return Response({'ok': True, 'id': rec.id, 'created_at': rec.created_at.isoformat(),
+                     'receipt_sent': mailed}, status=201)
 
 
 def _read(request, store):
@@ -178,6 +183,114 @@ def _read(request, store):
     key.last_used_at = timezone.now()
     key.save(update_fields=['last_used_at'])
     return Response(_paginate(store, request))
+
+
+# ── receipt mail ─────────────────────────────────────────────────────────────
+NOTIFY_MAX_PARAGRAPHS = 8
+NOTIFY_MAX_ROWS = 10
+
+
+def _clean_notify(raw):
+    """The store's receipt settings, reduced to what is understood.
+
+    Anything unrecognised is dropped rather than stored, so the mail can only
+    ever contain fields that are rendered on purpose.
+    """
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    text = lambda v, cap: str(v or '').strip()[:cap]
+    out = {
+        'enabled': bool(raw.get('enabled')),
+        'email_column': text(raw.get('email_column'), 60),
+        'name_column': text(raw.get('name_column'), 60),
+        'subject': text(raw.get('subject'), 200),
+        'heading': text(raw.get('heading'), 200),
+        'paragraphs': [text(x, 1200) for x in (raw.get('paragraphs') or [])
+                       if text(x, 1200)][:NOTIFY_MAX_PARAGRAPHS],
+        'info_rows': [[text(r[0], 60), text(r[1], 300)] for r in (raw.get('info_rows') or [])
+                      if isinstance(r, (list, tuple)) and len(r) == 2 and text(r[0], 60)][:NOTIFY_MAX_ROWS],
+        'footer_note': text(raw.get('footer_note'), 400),
+        'reply_to': text(raw.get('reply_to'), 200),
+    }
+    if out['reply_to'] and not _EMAIL.match(out['reply_to']):
+        out['reply_to'] = ''
+    return out
+
+
+def _fill(template, record, name):
+    """`{name}` and `{column_key}` in the store's wording, from this record.
+
+    Every substituted value is HTML-escaped: the record came from a public
+    form, and the mail is HTML. An unknown placeholder is left as written
+    rather than raising, so a typo in the wording cannot lose a receipt.
+    """
+    from html import escape
+
+    def sub(m):
+        k = m.group(1)
+        if k == 'name':
+            return escape(name)
+        v = record.get(k)
+        if v is None or isinstance(v, (dict, list)):
+            return m.group(0)
+        return escape(str(v))
+    return re.sub(r'\{([a-zA-Z][a-zA-Z0-9_]*)\}', sub, template)
+
+
+def _send_receipt(store, rec):
+    """Mail the person who submitted, in the house format. True if one went.
+
+    Never raises: the record is already saved, and a mail problem must not turn
+    a successful submission into an error on somebody's screen.
+
+    One receipt per address per store. A public form that mails whatever
+    address it is given is a way to make this server send mail to a stranger;
+    sending once per address keeps a repeated submission from becoming that.
+    """
+    try:
+        cfg = store.notify or {}
+        if not cfg.get('enabled'):
+            return False
+        col = cfg.get('email_column') or ''
+        to = str((rec.data or {}).get(col) or '').strip()
+        if not to or not _EMAIL.match(to):
+            return False
+        earlier = (DataRecord.objects.filter(store=store, **{f'data__{col}__iexact': to})
+                   .exclude(pk=rec.pk).exists())
+        if earlier:
+            return False
+
+        from html import escape
+        from config.email_utils import render_email, send_email
+        name = str((rec.data or {}).get(cfg.get('name_column') or '') or '').strip()
+        fill = lambda t: _fill(t, rec.data or {}, name)
+        html, text = render_email(
+            heading=fill(escape(cfg.get('heading') or 'We have received your submission')),
+            paragraphs=[fill(escape(x)) for x in (cfg.get('paragraphs') or [])],
+            info_rows=[(escape(a), fill(escape(b))) for a, b in (cfg.get('info_rows') or [])] or None,
+            footer_note=fill(escape(cfg.get('footer_note') or '')) or None,
+            preheader=fill(escape(cfg.get('heading') or '')) or None,
+        )
+        # A subject is a header: a line break in it, from a name typed into a
+        # public form, would let somebody add headers of their own.
+        subject = ' '.join(_fill_plain(cfg.get('subject') or store.name,
+                                       rec.data or {}, name).split())[:200]
+        return bool(send_email(to, subject, html, text_body=text,
+                               reply_to=cfg.get('reply_to') or None))
+    except Exception as exc:  # noqa: BLE001 - the write already succeeded
+        logger.warning('data api receipt failed for store %s: %s', store.pk, exc)
+        return False
+
+
+def _fill_plain(template, record, name):
+    """As _fill, but for a subject line: plain text, so nothing is escaped."""
+    def sub(m):
+        k = m.group(1)
+        if k == 'name':
+            return name
+        v = record.get(k)
+        return m.group(0) if v is None or isinstance(v, (dict, list)) else str(v)
+    return re.sub(r'\{([a-zA-Z][a-zA-Z0-9_]*)\}', sub, template)
 
 
 def sign_upload(store_id, name, ttl=UPLOAD_URL_TTL):
@@ -621,7 +734,8 @@ def _is_advisory(user):
 
 def _store_dict(s, with_counts=True):
     d = {'id': s.id, 'name': s.name, 'slug': s.slug, 'description': s.description,
-         'columns': s.columns or [], 'is_active': s.is_active, 'created_at': s.created_at.isoformat()}
+         'columns': s.columns or [], 'notify': s.notify or {},
+         'is_active': s.is_active, 'created_at': s.created_at.isoformat()}
     if with_counts:
         d['records'] = s.records.count()
         d['keys'] = s.api_keys.count()
@@ -683,6 +797,7 @@ def data_stores(request):
     store = DataStore.objects.create(
         name=d['name'].strip()[:200], description=(d.get('description') or '')[:2000],
         columns=_clean_columns(d.get('columns')),
+        notify=_clean_notify(d.get('notify')),
         created_by_user=request.user if request.user.is_authenticated else None,
     )
     return Response(_store_dict(store), status=201)
@@ -706,6 +821,8 @@ def data_store_detail(request, pk):
             store.description = (d['description'] or '')[:2000]
         if 'columns' in d:
             store.columns = _clean_columns(d['columns'])
+        if 'notify' in d:
+            store.notify = _clean_notify(d['notify'])
         if 'is_active' in d:
             store.is_active = bool(d['is_active'])
         store.save()
