@@ -191,6 +191,13 @@ export const downloadFile = async (path, filename) => {
 };
 
 // EVENTS 
+// RSVP guest list and the door. The pass image is a plain <img> src, so it is
+// built from API_URL rather than fetched here.
+export const getRsvpGuests = (store, q = '') =>
+  adminFetch(`/api/rsvp/guests/?store=${encodeURIComponent(store)}&q=${encodeURIComponent(q)}`);
+export const rsvpCheckIn = (pass, arrived = false) =>
+  adminFetch('/api/rsvp/check-in/', 'POST', { pass, arrived });
+
 export const getEvents = () => adminFetch('/api/landing/events');
 export const createEvent = (data) => adminFetch('/api/landing/events', 'POST', data);
 export const updateEvent = (id, data) => adminFetch(`/api/landing/events/${id}`, 'PATCH', data);

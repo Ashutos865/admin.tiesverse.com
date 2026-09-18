@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef, useContext } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
-  Award, BarChart3, Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, CheckSquare, ChevronDown, ChevronLeft, ClipboardCheck, ClipboardList, Database, File, FileSpreadsheet, FileText, Fingerprint, FolderKanban, Globe, GraduationCap, History, Home, Image, Image as ImageIcon, Inbox, LayoutDashboard, LayoutGrid, ListTree, LogOut, Mail, Megaphone, MessageSquare, Mic, MonitorSmartphone, Moon, PackageOpen, Radar, Search, Server, Shield, ShieldCheck, Sun, Tag, TicketPercent, UserCheck, Users, Video, Wallet, X,
-} from 'lucide-react';
+  Award, BarChart3, Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, CheckSquare, ChevronDown, ChevronLeft, ClipboardCheck, ClipboardList, Database, File, FileSpreadsheet, FileText, Fingerprint, FolderKanban, Globe, GraduationCap, History, Home, Image, Image as ImageIcon, Inbox, LayoutDashboard, LayoutGrid, ListTree, LogOut, Mail, Megaphone, MessageSquare, Mic, MonitorSmartphone, Moon, PackageOpen, Radar, Search, Server, Shield, ShieldCheck, Sun, Tag, TicketPercent, UserCheck, Users, Video, Wallet, X, QrCode,} from 'lucide-react';
 import { usePermissions } from '../../context/PermissionContext';
 import { useMe } from '../../context/MeContext';
 import { AuthContext } from '../../context/AuthContext';
@@ -83,6 +82,7 @@ export const portals = [
       { name: 'Subscribers',        path: '/tiesverse/subscribers',    icon: Users,         perms: [] },
       { name: 'Talent Pool',        path: '/tiesverse/talent-pool',    icon: GraduationCap, perms: [] },
       { name: 'Data API',           path: '/tiesverse/data-api',     icon: Database,        perms: [], advisoryOnly: true },
+      { name: 'RSVP Guest List',   path: '/tiesverse/rsvp-guests',  icon: QrCode,          perms: [], advisoryOnly: true },
     ],
   },
   {

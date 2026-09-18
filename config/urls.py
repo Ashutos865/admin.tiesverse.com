@@ -55,6 +55,7 @@ from tiesverse_app.podcast_views import public_podcasts, public_podcast_audio
 from tiesverse_app.contact_views import contact_submit
 from tiesverse_app.talent_views import public_talent_pool, public_talent_logo
 from tiesverse_app.otp_views import otp_send, otp_verify, otp_verify_token
+from tiesverse_app.rsvp_pass import rsvp_pass_qr, rsvp_check_in, rsvp_guest_list
 from tiesverse_app.blog_views import public_blog_list, public_blog_detail
 from tiesverse_app.data_api import (
     data_schema, data_records, data_record_detail, data_sequence, data_upload,
@@ -85,6 +86,9 @@ urlpatterns = [
     path('api/public/verify-certificate/photo/', verify_certificate_photo, name='verify-certificate-photo'),
     path('api/public/site-images/', public_site_images, name='public-site-images'),
     path('api/public/contact/', contact_submit, name='public-contact'),
+    path('api/public/rsvp-pass.png', rsvp_pass_qr, name='rsvp-pass-qr'),
+    path('api/rsvp/check-in/', rsvp_check_in, name='rsvp-check-in'),
+    path('api/rsvp/guests/', rsvp_guest_list, name='rsvp-guests'),
     path('api/public/otp/send/', otp_send, name='public-otp-send'),
     path('api/public/otp/verify/', otp_verify, name='public-otp-verify'),
     path('api/public/otp/verify-token/', otp_verify_token, name='public-otp-verify-token'),

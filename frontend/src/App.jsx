@@ -55,6 +55,7 @@ const Podcasts = lazy(() => import('./pages/Tiesverse/Podcasts.jsx'));
 const ContactMessages = lazy(() => import('./pages/Tiesverse/ContactMessages.jsx'));
 const TalentPool = lazy(() => import('./pages/Tiesverse/TalentPool.jsx'));
 const DataApi = lazy(() => import('./pages/Tiesverse/DataApi.jsx'));
+const RsvpGuests = lazy(() => import('./pages/Tiesverse/RsvpGuests.jsx'));
 
 // Career
 const CareerAdmin = lazy(() => import('./pages/Career/Admin.jsx'));
@@ -231,6 +232,7 @@ function App() {
               <Route path="/tiesverse/messages" element={<ContactMessages />} />
               <Route path="/tiesverse/talent-pool" element={<TalentPool />} />
               <Route path="/tiesverse/data-api" element={<DataApi />} />
+              <Route path="/tiesverse/rsvp-guests" element={<RsvpGuests />} />
 
               {/* Career Routes */}
               <Route path="/career/positions" element={<CareerAdmin tab="positions" />} />

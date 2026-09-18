@@ -169,11 +169,34 @@ def _write(request, store):
     if errors:
         return _err('Validation failed.', 422, fields=errors)
 
+    cfg = store.notify or {}
+
+    # One registration per person. Checked before the write, so a duplicate
+    # never becomes a record that somebody has to find and delete later, and
+    # never triggers a second confirmation mail.
+    uniq = cfg.get('unique_column') or ''
+    if uniq:
+        val = str(data.get(uniq) or '').strip()
+        if val and DataRecord.objects.filter(store=store, **{f'data__{uniq}__iexact': val}).exists():
+            return _err('This email address has already been registered.', 409, field=uniq)
+
+    # An address the store insists on having verified. Checked here, before the
+    # record exists, so an unverified submission is refused rather than stored
+    # and cleaned up later.
+    if cfg.get('require_otp'):
+        col = cfg.get('email_column') or ''
+        addr = str(data.get(col) or '').strip()
+        from tiesverse_app.otp_views import verify_token
+        if not verify_token(str(request.data.get('otp_token') or ''), 'email', addr, purpose='verify'):
+            return _err('Please verify your email address first.', 403, field=col)
+        data.pop('otp_token', None)
+
     rec = DataRecord.objects.create(store=store, data=data, ip=_client_ip(request))
     DataApiKey.objects.filter(pk=key.id).update(records_count=(key.records_count or 0) + 1, last_used_at=timezone.now())
     mailed = _send_receipt(store, rec)
+    guest_mailed = _send_guest_note(store, rec)
     return Response({'ok': True, 'id': rec.id, 'created_at': rec.created_at.isoformat(),
-                     'receipt_sent': mailed}, status=201)
+                     'receipt_sent': mailed, 'guest_notified': guest_mailed}, status=201)
 
 
 def _read(request, store):
@@ -211,6 +234,24 @@ def _clean_notify(raw):
                       if isinstance(r, (list, tuple)) and len(r) == 2 and text(r[0], 60)][:NOTIFY_MAX_ROWS],
         'footer_note': text(raw.get('footer_note'), 400),
         'reply_to': text(raw.get('reply_to'), 200),
+        # Require a verified email before a record is accepted. The browser
+        # sends the signed token the OTP endpoint issued; a "verified: true"
+        # flag would be worth nothing, since the browser could invent it.
+        'require_otp': bool(raw.get('require_otp')),
+        # Attach an entry pass (a QR) to the receipt, so the guest arrives with
+        # their invitation already in their inbox.
+        'entry_pass': bool(raw.get('entry_pass')),
+        # One record per person. Which column identifies them, so a second
+        # submission is refused rather than quietly becoming a second seat.
+        'unique_column': text(raw.get('unique_column'), 60),
+        # A second person named on the record (a plus one) is told they are
+        # registered. They are NOT asked to verify, so this address is
+        # whatever the first person typed.
+        'guest_email_column': text(raw.get('guest_email_column'), 60),
+        'guest_name_column': text(raw.get('guest_name_column'), 60),
+        'guest_heading': text(raw.get('guest_heading'), 200),
+        'guest_paragraphs': [text(x, 1200) for x in (raw.get('guest_paragraphs') or [])
+                             if text(x, 1200)][:NOTIFY_MAX_PARAGRAPHS],
     }
     if out['reply_to'] and not _EMAIL.match(out['reply_to']):
         out['reply_to'] = ''
@@ -275,10 +316,59 @@ def _send_receipt(store, rec):
         # public form, would let somebody add headers of their own.
         subject = ' '.join(_fill_plain(cfg.get('subject') or store.name,
                                        rec.data or {}, name).split())[:200]
+
+        # The entry pass travels with the confirmation: one mail to keep, and
+        # nothing to fetch later from a link that may have expired.
+        attach = None
+        if cfg.get('entry_pass'):
+            try:
+                from .rsvp_pass import make_pass, pass_png
+                attach = [('entry-pass.png', pass_png(make_pass(rec), box=8), 'png')]
+            except Exception as exc:  # noqa: BLE001 - a receipt still beats nothing
+                logger.warning('entry pass render failed for record %s: %s', rec.pk, exc)
+
         return bool(send_email(to, subject, html, text_body=text,
+                               attachments=attach,
                                reply_to=cfg.get('reply_to') or None))
     except Exception as exc:  # noqa: BLE001 - the write already succeeded
         logger.warning('data api receipt failed for store %s: %s', store.pk, exc)
+        return False
+
+
+def _send_guest_note(store, rec):
+    """Tell a named plus one that they are registered. True if one went.
+
+    This address was typed by somebody else and never verified, so it is held
+    to the same one-mail-per-address rule as the receipt: a form that mails
+    whoever it is given, repeatedly, is a way to aim this server at a stranger.
+    """
+    try:
+        cfg = store.notify or {}
+        col = cfg.get('guest_email_column') or ''
+        if not col or not cfg.get('guest_heading'):
+            return False
+        to = str((rec.data or {}).get(col) or '').strip()
+        if not to or not _EMAIL.match(to):
+            return False
+        if (DataRecord.objects.filter(store=store, **{f'data__{col}__iexact': to})
+                .exclude(pk=rec.pk).exists()):
+            return False
+
+        from html import escape
+        from config.email_utils import render_email, send_email
+        name = str((rec.data or {}).get(cfg.get('guest_name_column') or '') or '').strip()
+        fill = lambda t: _fill(t, rec.data or {}, name)
+        html, text = render_email(
+            heading=fill(escape(cfg['guest_heading'])),
+            paragraphs=[fill(escape(x)) for x in (cfg.get('guest_paragraphs') or [])],
+            info_rows=[(escape(a), fill(escape(b))) for a, b in (cfg.get('info_rows') or [])] or None,
+            footer_note=fill(escape(cfg.get('footer_note') or '')) or None,
+        )
+        subject = ' '.join(_fill_plain(cfg['guest_heading'], rec.data or {}, name).split())[:200]
+        return bool(send_email(to, subject, html, text_body=text,
+                               reply_to=cfg.get('reply_to') or None))
+    except Exception as exc:  # noqa: BLE001 - the write already succeeded
+        logger.warning('data api guest note failed for store %s: %s', store.pk, exc)
         return False
 
 
