@@ -5,7 +5,9 @@ from .app_download import app_download, app_info
 from .broadcast import PushBroadcastView, PushRecipientsView
 from .push_diag import PushDiagView
 from .views import (
-    ContentActivityView, ContentArchiveView, ContentBoardView, ContentCategoryViewSet,
+    ContentAccessAdminView, ContentMyAccessView,
+    ContentActivityView, ContentArchiveView, ContentBoardView,
+    ContentWorkloadView, ContentCategoryViewSet,
     ContentItemViewSet, ContentPublishMediaView,
     ContentMoveView, ContentRescheduleView,
     PushDeviceView,
@@ -19,6 +21,12 @@ router.register(r'categories', ContentCategoryViewSet, basename='content-categor
 
 urlpatterns = [
     path('board/', ContentBoardView.as_view(), name='content-board'),
+    # Who is assigned how much, by track. Read-only.
+    path('workload/', ContentWorkloadView.as_view(), name='content-workload'),
+    # Who may do what on the board. my-access/ is what the page reads to decide
+    # which controls to show; access/ is the grant screen (leads + admins).
+    path('my-access/', ContentMyAccessView.as_view(), name='content-my-access'),
+    path('access/', ContentAccessAdminView.as_view(), name='content-access'),
     # The phone app registering itself for notifications. Nothing on the
     # website calls this.
     path('push/device/', PushDeviceView.as_view(), name='content-push-device'),

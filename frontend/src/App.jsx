@@ -114,6 +114,7 @@ const FormResponsesPage = lazy(() => import('./pages/Forms/FormResponsesPage.jsx
 
 // Certificate Generator
 const PushNotifications = lazy(() => import('./pages/Content/PushNotifications.jsx'));
+const ContentPortalAccess = lazy(() => import('./pages/Content/PortalAccess.jsx'));
 const CertificateTemplates = lazy(() => import('./pages/Certificates/CertificateTemplates.jsx'));
 const CertificateEditor = lazy(() => import('./pages/Certificates/CertificateEditor.jsx'));
 const CertificateGenerate = lazy(() => import('./pages/Certificates/CertificateGenerate.jsx'));
@@ -288,6 +289,7 @@ function App() {
 
               {/* Certificate Generator Routes */}
               <Route path="/content/notifications" element={<PushNotifications />} />
+              <Route path="/content/access" element={<ContentPortalAccess />} />
               <Route path="/certificates/templates" element={<CertificateTemplates />} />
               <Route path="/certificates/templates/:id/editor" element={<CertificateEditor />} />
               <Route path="/certificates/templates/:id/generate" element={<CertificateGenerate />} />

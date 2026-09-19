@@ -34,6 +34,16 @@ def _tier(user):
     return access.get_content_calendar_access(user)
 
 
+def _caps(user):
+    """Granted Content capabilities. Isolated import and never fatal: a problem
+    here must not lock out people whose access does not depend on a grant."""
+    try:
+        from .content_access import member_capabilities
+        return member_capabilities(user)
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 class ContentPermission(permissions.BasePermission):
     message = 'You do not have access to the Content Calendar.'
 
@@ -41,18 +51,33 @@ class ContentPermission(permissions.BasePermission):
         if not (request.user and request.user.is_authenticated):
             return False
         tier, _ = _tier(request.user)
+        caps = _caps(request.user)
         # 'assignee' (a Social Media / Graphic person on >=1 item) may enter,
         # scoped to their own items by the views - but may not CREATE items:
-        # planning the board stays with the Content team.
+        # planning the board stays with the Content team. An explicitly
+        # granted 'create' capability is the deliberate exception.
         if tier == 'assignee':
-            return getattr(view, 'action', None) != 'create'
-        return tier in ('full', 'member')
+            if getattr(view, 'action', None) == 'create':
+                return 'create' in caps
+            return True
+        if tier in ('full', 'member'):
+            return True
+        # Not in the department at all, but explicitly granted: let them in.
+        return bool(caps)
 
     def has_object_permission(self, request, view, obj):
         tier, member = _tier(request.user)
         if tier == 'full':
             return True
         if request.method in permissions.SAFE_METHODS:
+            return True
+        caps = _caps(request.user)
+        # An explicit grant is what lets somebody edit the whole board; without
+        # one a Content member may still edit only the items they are on.
+        if request.method == 'DELETE':
+            if 'delete' in caps:
+                return True
+        elif 'edit_all' in caps:
             return True
         # A Content member may edit items they are actually on — not everyone's.
         if member is None:
@@ -176,9 +201,12 @@ class ContentItemViewSet(viewsets.ModelViewSet):
               .select_related('category')
               .all())
         # An assignee-tier visitor sees ONLY the items they are on - not the
-        # board, not other teams' work (user's ruling, 29 Aug).
+        # board, not other teams' work (user's ruling, 29 Aug). An explicit
+        # 'edit_all' grant is the way to widen that without changing anyone's
+        # department, so it lifts the scoping too: editing a board you cannot
+        # see would be useless.
         tier, member = _tier(self.request.user)
-        if tier == 'assignee' and member:
+        if tier == 'assignee' and member and 'edit_all' not in _caps(self.request.user):
             qs = qs.filter(Q(content_assignees__id=member.id)
                            | Q(editor_assignees__id=member.id)
                            | Q(graphics_assignees__id=member.id)).distinct()
@@ -554,8 +582,9 @@ class ContentBoardView(APIView):
             qs = qs.filter(archived_at__isnull=False)
         else:
             qs = qs.filter(archived_at__isnull=True)
+        caps = _caps(request.user)
         if (request.query_params.get('mine') in ('1', 'true', 'yes')
-                or tier == 'assignee') and member:
+                or (tier == 'assignee' and 'edit_all' not in caps)) and member:
             qs = qs.filter(Q(content_assignees__id=member.id)
                            | Q(editor_assignees__id=member.id)
                            | Q(graphics_assignees__id=member.id)).distinct()
@@ -588,6 +617,9 @@ class ContentBoardView(APIView):
             'categories': categories,
             'archived_count': ContentItem.objects.filter(archived_at__isnull=False).count(),
             'tier': tier,
+            # What this person may actually do, so the page can show the same
+            # controls the server will accept instead of guessing from `tier`.
+            'capabilities': sorted(caps),
             'me': _member_chip(member) if member else None,
             'choices': {
                 'statuses': [{'value': v, 'label': l} for v, l in STATUS_CHOICES],
@@ -625,10 +657,11 @@ class ContentArchiveView(APIView):
 
     def post(self, request, pk):
         from django.utils import timezone
-        # Archiving is board management: full tier only. (Found during the
-        # 29 Aug content audit: this view accepted ANY authenticated user.)
+        # Archiving is board management: full tier, or an explicit 'delete'
+        # grant. (Found during the 29 Aug content audit: this view accepted
+        # ANY authenticated user.)
         tier, _member = _tier(request.user)
-        if tier != 'full':
+        if tier != 'full' and 'delete' not in _caps(request.user):
             return Response({'error': 'Only the Content team leads can archive items.'},
                             status=403)
         item = ContentItem.objects.filter(pk=pk).first()
@@ -791,3 +824,260 @@ class PushDeviceView(APIView):
         if token:
             PushDevice.objects.filter(token=token).update(is_active=False)
         return Response(status=204)
+
+
+class ContentWorkloadView(APIView):
+    """Who is assigned how much, split by track.
+
+    One unit per ASSIGNMENT, not per item: a piece with two writers counts as
+    two writing assignments, because two people each did the work. Counting
+    per item would hide exactly the overload this view exists to show.
+
+    ?range=30|90|year|all  (default all)
+    Filtering uses release_date when the item has one and created_at when it
+    does not, so an unscheduled idea still lands in a sensible bucket.
+    """
+    permission_classes = [IsAuthenticated, ContentPermission]
+
+    TRACKS = (
+        ('writing', 'content_assignees'),
+        ('editing', 'editor_assignees'),
+        ('graphics', 'graphics_assignees'),
+    )
+
+    def get(self, request):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        rng = (request.query_params.get('range') or 'all').lower()
+        qs = (ContentItem.objects
+              .prefetch_related(*[f for _, f in self.TRACKS])
+              .filter(archived_at__isnull=True))
+
+        since = None
+        today = timezone.now().date()
+        if rng == '30':
+            since = today - timedelta(days=30)
+        elif rng == '90':
+            since = today - timedelta(days=90)
+        elif rng == 'year':
+            since = today.replace(month=1, day=1)
+
+        if since is not None:
+            # An item with no release date is placed by when it was created,
+            # so unscheduled work is not silently dropped from the totals.
+            qs = qs.filter(
+                Q(release_date__gte=since)
+                | Q(release_date__isnull=True, created_at__date__gte=since)
+            )
+
+        # person id -> {name, avatar, role, writing, editing, graphics, ...}
+        people = {}
+        # status -> count, so the page can show what state the work is in
+        by_status = {}
+        items_seen = set()
+        touched = {}          # person id -> {item ids}
+        pieces = {}           # (person id, item id) -> piece dict
+        unassigned = 0
+
+        # One pass over the prefetched rows: counts, distinct items and the
+        # unassigned tally all come from the same read.
+        for item in qs:
+            counted_here = False
+            for track, field in self.TRACKS:
+                for m in getattr(item, field).all():
+                    row = people.setdefault(m.id, {
+                        'id': m.id,
+                        'name': (m.candidate_name or '').strip() or 'Unnamed',
+                        # role_offered is blank for most members; the
+                        # departments and crew ID are what is actually filled
+                        # in, and they are more useful beside a name anyway.
+                        'role': ', '.join(
+                            str(d).title() for d in (getattr(m, 'assigned_departments', None) or [])
+                        ) or (getattr(m, 'role_offered', '') or '').strip(),
+                        'crew_id': (getattr(m, 'crew_id', '') or '').strip(),
+                        'avatar': '',
+                        'writing': 0, 'editing': 0, 'graphics': 0,
+                        'total': 0, 'items': 0,
+                        'pieces': [],
+                    })
+                    row[track] += 1
+                    row['total'] += 1
+                    touched.setdefault(m.id, set()).add(item.id)
+                    # What the number is made of, so a person can be opened
+                    # and read rather than taken on trust.
+                    piece = pieces.setdefault((m.id, item.id), {
+                        'id': item.id,
+                        'title': item.title or '(untitled)',
+                        'status': item.status or '',
+                        'content_type': item.content_type or '',
+                        'release_date': item.release_date.isoformat() if item.release_date else None,
+                        'due_date': item.due_date.isoformat() if item.due_date else None,
+                        'roles': [],
+                    })
+                    if track not in piece['roles']:
+                        piece['roles'].append(track)
+                    counted_here = True
+            if counted_here:
+                items_seen.add(item.id)
+                s = item.status or 'unknown'
+                by_status[s] = by_status.get(s, 0) + 1
+            else:
+                # Work nobody is on at all: the gap the totals cannot show.
+                unassigned += 1
+
+        # avatar_map does the member -> user -> profile hop in two queries for
+        # everyone at once. A member with no picture simply has no entry, and
+        # the page falls back to initials.
+        avatars = avatar_map(people.keys())
+        for pid, row in people.items():
+            row['avatar'] = avatars.get(pid, '')
+
+        # Newest first inside each person, so opening someone shows recent work.
+        for (pid, _iid), piece in pieces.items():
+            people[pid]['pieces'].append(piece)
+        for row in people.values():
+            row['pieces'].sort(
+                key=lambda x: (x['release_date'] or '', x['id']), reverse=True)
+
+        rows = sorted(people.values(), key=lambda r: (-r['total'], r['name'].lower()))
+
+        # Distinct items per person, which is NOT their assignment count: one
+        # piece can give the same person two roles, and someone on ten pieces
+        # once each is carrying more than someone on two pieces five ways.
+        # Built in the same pass as the counts above, from the prefetched rows.
+        for r in rows:
+            r['items'] = len(touched.get(r['id'], ()))
+
+        totals = {
+            'writing': sum(r['writing'] for r in rows),
+            'editing': sum(r['editing'] for r in rows),
+            'graphics': sum(r['graphics'] for r in rows),
+            'people': len(rows),
+            'items': len(items_seen),
+        }
+        totals['assignments'] = totals['writing'] + totals['editing'] + totals['graphics']
+
+        return Response({
+            'range': rng,
+            'rows': rows,
+            'totals': totals,
+            'by_status': by_status,
+            'unassigned': unassigned,
+        })
+
+
+# ── Portal Access ────────────────────────────────────────────────────────────
+class ContentMyAccessView(APIView):
+    """What the signed-in person may do, and whether they may grant to others.
+
+    The page calls this first so it can show the right controls without
+    guessing, exactly like the Career portal's /my-access/.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from . import content_access
+        tier, member = _tier(request.user)
+        return Response({
+            'tier': tier,
+            'capabilities': sorted(content_access.member_capabilities(request.user)),
+            'can_grant': content_access.can_grant(request.user),
+            'member_id': getattr(member, 'id', None),
+        })
+
+
+class ContentAccessAdminView(APIView):
+    """GET: every verified member with their Content capabilities (granters
+    only). POST {member_id, capabilities:[...]}: set them (empty = revoke)."""
+    permission_classes = [IsAuthenticated]
+
+    def _denied(self, request):
+        from . import content_access
+        if content_access.can_grant(request.user):
+            return None
+        return Response(
+            {'error': 'Only a superadmin or the Content lead can manage Content Calendar access.'},
+            status=403)
+
+    def get(self, request):
+        from career_app import access as career_access_mod
+        from career_app.models import ContentAccess, MemberAccount, OnboardingSubmission
+        from . import content_access
+        denied = self._denied(request)
+        if denied:
+            return denied
+        rows = {ca.member_id: (ca.capabilities or []) for ca in ContentAccess.objects.all()}
+        linked = set(MemberAccount.objects.exclude(user_id=None)
+                     .values_list('submission_id', flat=True))
+        members = []
+        for m in OnboardingSubmission.objects.filter(status='verified').order_by('candidate_name'):
+            in_dept = career_access_mod._in_content_department(m)
+            leads = career_access_mod._leads_content(m)
+            implied = leads or (m.portal_role or '') in career_access_mod.ORG_WIDE_ROLES
+            # Everyone in the department, anyone already granted, and anyone
+            # whose role implies access. Not the whole org.
+            if not (in_dept or implied or m.id in rows):
+                continue
+            members.append({
+                'id': m.id,
+                'name': m.candidate_name or m.candidate_email or f'Member {m.id}',
+                'email': m.candidate_email or '',
+                'departments': m.assigned_departments or [],
+                'role': m.portal_role or '',
+                'crew_id': getattr(m, 'crew_id', '') or '',
+                'in_content_dept': in_dept,
+                # Roles that already hold everything: the switches are shown
+                # locked rather than hidden, so it is obvious why.
+                'implied': implied,
+                'has_login': m.id in linked,
+                'capabilities': rows.get(m.id, []),
+            })
+        needed = {r['id'] for r in members}
+        try:
+            avatars = avatar_map(needed)
+        except Exception:  # noqa: BLE001
+            avatars = {}
+        for r in members:
+            r['avatar_url'] = avatars.get(r['id'], '')
+        return Response({
+            'members': members,
+            'granted_ids': sorted(rows),
+            'all_capabilities': [{'key': k, 'label': label}
+                                 for k, label in content_access.CAPABILITIES],
+        })
+
+    def post(self, request):
+        from career_app.models import ContentAccess, DocumentAuditLog, OnboardingSubmission
+        from . import content_access
+        denied = self._denied(request)
+        if denied:
+            return denied
+        mid = request.data.get('member_id') or request.data.get('member')
+        caps = [c for c in (request.data.get('capabilities') or [])
+                if c in content_access.CAP_KEYS]
+        member = OnboardingSubmission.objects.filter(pk=mid, status='verified').first()
+        if not member:
+            return Response({'error': 'Member not found.'}, status=404)
+
+        actor = _actor_display(request.user) or 'a lead'
+        if caps:
+            row, _ = ContentAccess.objects.update_or_create(
+                member=member,
+                defaults={'capabilities': caps, 'granted_by_user': request.user})
+            note = f'Content Calendar access: {", ".join(caps)}'
+            result = row.capabilities
+        else:
+            ContentAccess.objects.filter(member=member).delete()
+            note = 'Content Calendar access removed'
+            result = []
+        # Same audit trail the Career and HR grant pages write, so every
+        # access change in the org is readable from one place.
+        try:
+            DocumentAuditLog.objects.create(
+                submission=member, doc_type=DocumentAuditLog.DOC_ACCOUNT_STATUS,
+                action=DocumentAuditLog.ACTION_CHANGED,
+                performed_by_name=actor, note=note)
+        except Exception:  # noqa: BLE001 — the grant must not fail over its log
+            pass
+        return Response({'member_id': member.id, 'capabilities': result})

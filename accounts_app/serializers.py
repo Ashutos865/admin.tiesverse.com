@@ -242,6 +242,21 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                     'HR capability → permission mapping failed for %s', user,
                 )
 
+            # The Content Calendar, same bridge again. Its codenames are
+            # pseudo names (content_edit_all, …) so a calendar grant can never
+            # reveal the Articles portal, which gates on the real
+            # accounts_app.can_publish_articles.
+            try:
+                from content_app.content_access import (
+                    member_capabilities as _content_caps, TOKEN_PERMS as _content_perms,
+                )
+                for cap in _content_caps(user):
+                    codenames.update(_content_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception(
+                    'Content capability → permission mapping failed for %s', user,
+                )
+
             token['permissions'] = list(codenames)
 
         return token

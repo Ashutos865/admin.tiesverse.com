@@ -1025,7 +1025,19 @@ export const fetchNotificationTone = () => fetchDocBlobUrl('/api/content/push/to
 
 export const getContentBoard = (mine = false, archived = false) =>
     adminFetch('/api/content/board/?' + new URLSearchParams({ ...(mine ? { mine: '1' } : {}), ...(archived ? { archived: 'true' } : {}) }));
+export const getContentWorkload = (range = 'all') =>
+    adminFetch('/api/content/workload/?' + new URLSearchParams({ range }));
 export const listContentItems      = (params = '') => adminFetch(`/api/content/items${params ? `?${params}` : ''}`);
+
+// CONTENT CALENDAR ACCESS — who may edit the board. my-access/ is what the
+// board itself reads; the other two drive the Content Portal Access page.
+export const getContentMyAccess = () =>
+    adminFetch('/api/content/my-access/').catch(() => ({ tier: 'none', capabilities: [], can_grant: false }));
+export const getContentAccessGrants = () =>
+    adminFetch('/api/content/access/').catch(() => ({ members: [], all_capabilities: [] }));
+export const setContentAccess = (member_id, capabilities) =>
+    adminFetch('/api/content/access/', 'POST', { member_id, capabilities })
+        .catch((e) => ({ error: e?.message || 'Failed.' }));
 
 // CONTENT CATEGORIES (brands / projects) + archive + publish-to-media
 export const getContentCategories  = ()         => adminFetch('/api/content/categories');

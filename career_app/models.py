@@ -1235,6 +1235,32 @@ class CareerAccess(models.Model):
         return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"
 
 
+class ContentAccess(models.Model):
+    """Per-member access to the Content Calendar, granted on its Portal Access
+    page by a superadmin or the Content lead - the Content twin of
+    CareerAccess / WebinarAccess.
+
+    Before this existed, a Content-department member could open the calendar
+    but could only edit items they were personally assigned to, with no way to
+    widen that short of making them the lead. See content_app/content_access.py.
+    """
+    member = models.OneToOneField(
+        OnboardingSubmission, on_delete=models.CASCADE, related_name='content_access',
+    )
+    capabilities = models.JSONField(default=list, blank=True)
+    granted_by_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,
+        related_name='content_access_grants',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_access'
+
+    def __str__(self):
+        return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"
+
+
 class WebinarAccess(models.Model):
     """Per-member granular access to the Webinar portal, granted by the Webinar
     lead (or admin). Webinar-department members get 'view' by default; explicit

@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   CalendarDays, Table2, LayoutGrid, Plus, RefreshCw, Search, X, Loader2,
   ChevronLeft, ChevronRight, ExternalLink, Trash2, Filter, User, Archive, RotateCcw,
-  Download,
+  Download, BarChart3,
 } from 'lucide-react';
 import {
   getContentBoard, createContentItem, updateContentItem, deleteContentItem,
@@ -13,13 +13,15 @@ import {
   getAppInfo, downloadApp,
 } from '../../apiClient';
 import ContentPanel from './ContentPanel.jsx';
+import WorkloadView from './WorkloadView.jsx';
 
 /* Content Calendar — the Content department's planning workspace.
 
-   One dataset, three ways to look at it:
+   One dataset, four ways to look at it:
      Table    — every field, for scanning and editing
      Board    — Kanban by production stage; dragging a card moves the stage
      Calendar — month grid keyed on release date; dragging a chip reschedules
+     Workload — who is assigned how much, split by writing/editing/graphics
 
    Clicking anything opens the side panel, which is the single place an item is
    edited. Items optionally own a real Task, so assigned work shows up in the
@@ -113,7 +115,18 @@ export default function ContentCalendar() {
   // ?item=<id> opens that piece straight away, so a task in the tracker can
   // link to the work it belongs to instead of leaving somebody to find it.
   const [params, setParams] = useSearchParams();
-  const [view, setView] = useState('table');
+  // The sidebar links straight to a view (?view=workload), so the URL is
+  // the source of truth and a link lands on the right tab.
+  const [view, setViewState] = useState(() => {
+    const v = params.get('view');
+    return ['table', 'board', 'calendar', 'workload'].includes(v) ? v : 'table';
+  });
+  const setView = (v) => {
+    setViewState(v);
+    const next = new URLSearchParams(params);
+    if (v === 'table') next.delete('view'); else next.set('view', v);
+    setParams(next, { replace: true });
+  };
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState(null);
@@ -161,10 +174,17 @@ export default function ContentCalendar() {
   }, [params, data, setParams]);
 
   const choices = data?.choices || {};
-  const canEdit = data?.tier === 'full' || data?.tier === 'member' || data?.tier === 'assignee';
+  // What the server says this person may do, granted on the Content Portal
+  // Access page. Kept separate from `tier` so a grant widens access without
+  // anybody's department or role being changed.
+  const caps = useMemo(() => new Set(data?.capabilities || []), [data]);
+  const canEdit = data?.tier === 'full' || data?.tier === 'member' || data?.tier === 'assignee'
+    || caps.has('edit_all');
   // Assignees update their own cards but never plan the board: no New
-  // button, no archive. The server enforces both regardless.
-  const canPlan = data?.tier === 'full' || data?.tier === 'member';
+  // button, no archive — unless they have been granted it explicitly.
+  // The server enforces all of this regardless.
+  const canPlan = data?.tier === 'full' || data?.tier === 'member'
+    || caps.has('create') || caps.has('delete');
   // Everyone who can reach the calendar can edit anything on it. Roles here
   // move around — the same person writes, edits and assigns — so the panel does
   // not try to decide which of those someone is. The server agrees.
@@ -276,7 +296,8 @@ export default function ContentCalendar() {
         </div>
         <div style={{ flex: 1 }} />
         <div style={{ display: 'flex', gap: 3, background: 'var(--surface-container-low)', padding: 3, borderRadius: 9 }}>
-          {[['table', 'Table', Table2], ['board', 'Board', LayoutGrid], ['calendar', 'Calendar', CalendarDays]]
+          {[['table', 'Table', Table2], ['board', 'Board', LayoutGrid],
+            ['calendar', 'Calendar', CalendarDays], ['workload', 'Workload', BarChart3]]
             .map(([k, label, I]) => (
               <button key={k} onClick={() => setView(k)} style={{
                 display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px',
@@ -309,7 +330,7 @@ export default function ContentCalendar() {
       {/* Categories — brands and projects, as pills across the top of the
           board. This is the "group by project" row: one tap narrows every
           view, and the counts say how much work each project is carrying. */}
-      {(categories.length > 0 || (data?.archived_count || 0) > 0) && (
+      {view !== 'workload' && (categories.length > 0 || (data?.archived_count || 0) > 0) && (
         <div className="cc-pills" style={{
           display: 'flex', gap: 8, marginBottom: 12, overflowX: 'auto', paddingBottom: 4,
         }}>
@@ -352,7 +373,9 @@ export default function ContentCalendar() {
         </div>
       )}
 
-      {/* filters */}
+      {/* filters — item views only: the workload figures come from the server
+          with their own date range, so these controls would do nothing there. */}
+      {view !== 'workload' && (
       <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
         <div style={{ position: 'relative', flex: 1, minWidth: 200, maxWidth: 340 }}>
           <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--text-muted)' }} />
@@ -383,6 +406,7 @@ export default function ContentCalendar() {
           {loading ? '…' : `${items.length} item${items.length === 1 ? '' : 's'}`}
         </span>
       </div>
+      )}
 
       {loading && !data ? (
         <div style={{ ...card, padding: 50, textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -393,6 +417,11 @@ export default function ContentCalendar() {
           archived={showArchived} canEdit={canEdit} />
       ) : view === 'board' ? (
         <BoardView items={visibleItems} choices={choices} onOpen={setSelected} onMove={onMove} canEdit={canEdit} />
+      ) : view === 'workload' ? (
+        <WorkloadView onOpenItem={(id) => {
+          const it = items.find((x) => x.id === id);
+          if (it) setSelected(it);
+        }} />
       ) : (
         <MonthView items={items} month={month} setMonth={setMonth}
           onOpen={setSelected} onReschedule={onReschedule} canEdit={canEdit} />
