@@ -68,7 +68,7 @@ def build(person_name, event, date, venue, blocks, note=''):
         heading=f'Your entry pass, {escape(first)}',
         paragraphs=[
             f'Your seat at <strong>{escape(event)}</strong> is confirmed.',
-            'Please have the QR code below ready at the entrance &mdash; on your '
+            'Please have the QR code below ready at the entrance. On your '
             'phone is fine. It is scanned once on arrival.',
         ] + ([note] if note else []),
         info_rows=[('Event', escape(event)), ('Date', escape(date)),
@@ -178,7 +178,7 @@ class Command(BaseCommand):
                 # from an event they never signed up for reads as a mistake.
                 note = ('You were registered for this dialogue by '
                         '<strong>%s</strong>, who booked you as their guest. '
-                        'This is the same pass they hold &mdash; the desk '
+                        'This is the same pass they hold: the desk '
                         'admits you each in turn from it, so either of you may '
                         'present it.' % _esc(p.get('host') or ''))
             elif p['guest_name']:
@@ -189,7 +189,11 @@ class Command(BaseCommand):
                         % _esc(p['guest_name']))
 
             html, text = build(p['name'], event, date, venue, blocks, note)
-            res = send_email(p['to'], 'Your entry pass — %s' % event, html,
+            # The event title already carries a colon, so repeating the pattern
+            # read badly and ran past what a phone shows. The short form says
+            # what the mail is; the title is in the first line anyway.
+            res = send_email(p['to'], 'Your entry pass for the BRICS Policy Dialogue',
+                             html,
                              text_body=text, attachments=attach,
                              reply_to=cfg.get('reply_to') or None, detailed=True)
             good = bool(res.get('ok')) if isinstance(res, dict) else bool(res)
