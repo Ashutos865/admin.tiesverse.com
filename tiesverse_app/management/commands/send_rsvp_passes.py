@@ -1,13 +1,14 @@
-"""Mail every confirmed guest their entry pass.
+"""Mail every confirmed registrant their entry pass.
 
-One mail per PERSON, not per record: a registrant and their plus one each get
-their own QR, because the door now admits them separately and two people
-sharing one code cannot be counted.
+ONE QR per record - but BOTH people are mailed it.
 
-The plus one's mail goes to the address the registrant typed for them, which is
-never verified, so it is only sent when that address looks real. If it does
-not, the registrant's own mail carries both passes instead and says so - the
-guest is never left without a way in.
+The registrant and their plus one receive the same code, because the door
+admits them one at a time off that single pass. The guest's copy says plainly
+that they were registered by the person who booked them, so a mail arriving
+out of the blue makes sense.
+
+If the guest's address is missing or unusable, only the registrant is mailed
+and their copy says the pass covers them both.
 
 DRY RUN BY DEFAULT. Nothing is sent unless --send is passed, and --limit or
 --only exist so a real send can be proved on one address first.
@@ -123,19 +124,18 @@ class Command(BaseCommand):
                 skipped.append((r.id, main_to, 'registrant address is not usable'))
                 continue
 
-            # A guest whose address is unusable is not left out: their pass
-            # rides along in the registrant's mail.
-            guest_ok = bool(gname) and bool(EMAIL_RE.match(gmail)) and gmail.lower() != main_to.lower()
-            carry = bool(gname) and not guest_ok
-
             planned.append({
                 'rec': r, 'to': main_to, 'name': str(d.get('full_name') or ''),
-                'who': 'main', 'carries_guest': carry, 'guest_name': gname,
+                'role': 'main', 'guest_name': gname,
             })
-            if guest_ok:
+            # The plus one gets the SAME code, in their own mail, told who
+            # booked them. Skipped when the address is unusable or is simply
+            # the registrant's again - that would just be a duplicate.
+            if gname and EMAIL_RE.match(gmail) and gmail.lower() != main_to.lower():
                 planned.append({
-                    'rec': r, 'to': gmail, 'name': gname, 'who': 'guest',
-                    'carries_guest': False, 'host': str(d.get('full_name') or ''),
+                    'rec': r, 'to': gmail, 'name': gname,
+                    'role': 'guest', 'guest_name': '',
+                    'host': str(d.get('full_name') or ''),
                 })
 
         if only:
@@ -145,11 +145,11 @@ class Command(BaseCommand):
 
         self.stdout.write('store          : %s' % store.slug)
         self.stdout.write('records        : %d' % len(recs))
-        self.stdout.write('mails planned  : %d  (%d registrants, %d plus ones)' % (
-            len(planned), sum(1 for p in planned if p['who'] == 'main'),
-            sum(1 for p in planned if p['who'] == 'guest')))
-        self.stdout.write('carried passes : %d  (guest address unusable)' %
-                          sum(1 for p in planned if p.get('carries_guest')))
+        self.stdout.write('mails planned  : %d  (%d registrants + %d plus ones)' % (
+            len(planned), sum(1 for p in planned if p['role'] == 'main'),
+            sum(1 for p in planned if p['role'] == 'guest')))
+        self.stdout.write('  same QR to both; %d records carry a plus one' %
+                          sum(1 for p in planned if p.get('guest_name')))
         if skipped:
             self.stdout.write('SKIPPED        : %d' % len(skipped))
             for rid, addr, why in skipped[:10]:
@@ -158,32 +158,35 @@ class Command(BaseCommand):
             self.stdout.write('')
             self.stdout.write('DRY RUN - nothing sent. Add --send to actually mail.')
             for p in planned[:12]:
-                self.stdout.write('   would mail %-34s %-6s %s' % (
-                    p['to'][:33], p['who'], p['name'][:28]))
+                self.stdout.write('   would mail %-34s %-7s %-26s %s' % (
+                    p['to'][:33], p['role'], p['name'][:25],
+                    ('(+1 %s)' % p['guest_name'][:18]) if p['guest_name']
+                    else ('(guest of %s)' % p.get('host','')[:18] if p['role']=='guest' else '')))
             return
 
         from config.email_utils import send_email
         ok = fail = 0
         for p in planned:
+            from html import escape as _esc
             r = p['rec']
-            if p['who'] == 'guest':
-                blocks = qr_block(make_pass(r, 'guest'), 'Your pass')
-                note = ('You are booked as the guest of <strong>%s</strong>. '
-                        'This pass is yours &mdash; please bring it with you.'
-                        % __import__('html').escape(p.get('host') or ''))
-                attach = [('entry-pass.png', pass_png(make_pass(r, 'guest'), box=8), 'png')]
-            else:
-                blocks = qr_block(make_pass(r), 'Your pass')
-                note = ''
-                attach = [('entry-pass.png', pass_png(make_pass(r), box=8), 'png')]
-                if p['carries_guest']:
-                    blocks += qr_block(make_pass(r, 'guest'),
-                                       'Pass for %s' % __import__('html').escape(p['guest_name']))
-                    note = ('Both passes are below: one for you and one for '
-                            '<strong>%s</strong>. Each is scanned separately at the door.'
-                            % __import__('html').escape(p['guest_name']))
-                    attach.append(('entry-pass-guest.png',
-                                   pass_png(make_pass(r, 'guest'), box=8), 'png'))
+            token = make_pass(r)
+            blocks = qr_block(token, 'Your pass')
+            attach = [('entry-pass.png', pass_png(token, box=8), 'png')]
+            note = ''
+            if p['role'] == 'guest':
+                # Why this mail has arrived at all. Without saying it, a pass
+                # from an event they never signed up for reads as a mistake.
+                note = ('You were registered for this dialogue by '
+                        '<strong>%s</strong>, who booked you as their guest. '
+                        'This is the same pass they hold &mdash; the desk '
+                        'admits you each in turn from it, so either of you may '
+                        'present it.' % _esc(p.get('host') or ''))
+            elif p['guest_name']:
+                # One code for the pair; the guest has been sent it too.
+                note = ('This pass covers both you and your guest, '
+                        '<strong>%s</strong>, who has been sent the same code. '
+                        'The desk admits you each in turn from it.'
+                        % _esc(p['guest_name']))
 
             html, text = build(p['name'], event, date, venue, blocks, note)
             res = send_email(p['to'], 'Your entry pass — %s' % event, html,
@@ -191,8 +194,9 @@ class Command(BaseCommand):
                              reply_to=cfg.get('reply_to') or None, detailed=True)
             good = bool(res.get('ok')) if isinstance(res, dict) else bool(res)
             ok, fail = ok + (1 if good else 0), fail + (0 if good else 1)
-            self.stdout.write('  %-34s %-6s %s' % (
-                p['to'][:33], p['who'], 'sent' if good else 'FAILED: %s' % res))
+            self.stdout.write('  %-34s %-10s %s' % (
+                p['to'][:33], ('(+1)' if p['guest_name'] else ''),
+                'sent' if good else 'FAILED: %s' % res))
             time.sleep(max(0.0, o['sleep']))
         self.stdout.write('')
         self.stdout.write('sent: %d   failed: %d' % (ok, fail))

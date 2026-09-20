@@ -180,6 +180,20 @@ def _write(request, store):
         if val and DataRecord.objects.filter(store=store, **{f'data__{uniq}__iexact': val}).exists():
             return _err('This email address has already been registered.', 409, field=uniq)
 
+        # ...and the other direction: somebody already named as a guest must
+        # not then register on their own. This was the open half of the rule -
+        # the check above only looked at other people's OWN addresses - and it
+        # is how three people ended up holding two seats each: added as a plus
+        # one, then registering themselves minutes later.
+        gcol_pre = cfg.get('guest_email_column') or ''
+        if val and gcol_pre and DataRecord.objects.filter(
+                store=store, **{f'data__{gcol_pre}__iexact': val}).exists():
+            return _err(
+                'You have already been registered as a guest by someone else, '
+                'so your seat is confirmed. Please check your email for the '
+                'entry pass — there is no need to register again.',
+                409, field=uniq)
+
     # A plus one has to be a SECOND person. Without these checks the same
     # address could take two seats: register yourself, then name yourself
     # again as your own guest. The guest address is never OTP-verified (the
