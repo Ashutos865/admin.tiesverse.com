@@ -28,19 +28,38 @@ PASS_SALT = 'tiesverse.rsvp.pass'
 PASS_MAX_AGE = 60 * 60 * 24 * 400
 
 
-def make_pass(record):
-    """The signed pass string for a record."""
-    return signing.dumps({'s': record.store_id, 'r': record.id}, salt=PASS_SALT)
+def make_pass(record, who='main'):
+    """The signed pass string for ONE PERSON on a record.
+
+    `who` is 'main' for the registrant and 'guest' for their plus one. Two
+    people on one record need two passes: with a single shared pass the door
+    could only ever record that "the record arrived", never whether one person
+    came or two, so the arrival count was wrong for every record with a guest.
+
+    'main' is left out of the payload, so a pass made today for a registrant is
+    byte-identical to one made before this field existed. Every pass already
+    emailed, printed or saved to a phone keeps working.
+    """
+    payload = {'s': record.store_id, 'r': record.id}
+    if who == 'guest':
+        payload['w'] = 'g'
+    return signing.dumps(payload, salt=PASS_SALT)
 
 
 def read_pass(token):
-    """The record a pass belongs to, or None if it is not a real pass."""
+    """(record, who) for a pass, or (None, '') if it is not a real one.
+
+    An old pass carries no 'w' and reads as the registrant, which is exactly
+    what it was issued for.
+    """
     try:
         data = signing.loads(str(token or ''), salt=PASS_SALT, max_age=PASS_MAX_AGE)
     except Exception:  # noqa: BLE001 - a bad pass is a normal event at a door
-        return None
+        return None, ''
     rec = DataRecord.objects.filter(pk=data.get('r'), store_id=data.get('s')).first()
-    return rec
+    if rec is None:
+        return None, ''
+    return rec, ('guest' if data.get('w') == 'g' else 'main')
 
 
 def pass_png(token, box=10, border=2):
@@ -83,7 +102,7 @@ def rsvp_pass_qr(request):
     same reasoning as a boarding pass link.
     """
     token = request.query_params.get('p') or ''
-    if read_pass(token) is None:
+    if read_pass(token)[0] is None:
         return HttpResponseNotFound('{"error": "Unknown pass."}')
     try:
         box = int(request.query_params.get('size') or 10)
@@ -106,29 +125,63 @@ def rsvp_check_in(request):
     if not _is_staff(request.user):
         return Response({'error': 'Not permitted.'}, status=403)
 
-    rec = read_pass(request.data.get('pass'))
+    rec, who = read_pass(request.data.get('pass'))
     if rec is None:
         return Response({'ok': False, 'error': 'This pass is not valid.'}, status=404)
 
     d = dict(rec.data or {})
-    already = bool(d.get('arrived_at'))
+    has_guest = bool(str(d.get('guest_name') or '').strip())
+
+    # WHICH person this call admits. The door may name one explicitly, because
+    # a plus one usually arrives separately and has to be let in from whichever
+    # pass is to hand; without that, the second person could only be admitted
+    # by finding their own code. Defaults to whoever the pass belongs to.
+    target = str(request.data.get('who') or '').strip().lower()
+    if target not in ('main', 'guest'):
+        target = who
+    if target == 'guest' and not has_guest:
+        target = 'main'
+
+    # The registrant's arrival and their guest's are two separate facts, so
+    # they are stored separately: one shared flag could never say whether one
+    # person walked in or two.
+    field = 'guest_arrived_at' if target == 'guest' else 'arrived_at'
+    by_field = 'guest_arrived_by' if target == 'guest' else 'arrived_by'
+
+    already = bool(d.get(field))
     if request.data.get('arrived') and not already:
-        d['arrived_at'] = timezone.now().isoformat()
-        d['arrived_by'] = (request.user.get_full_name() or request.user.username)[:120]
+        d[field] = timezone.now().isoformat()
+        d[by_field] = (request.user.get_full_name() or request.user.username)[:120]
         rec.data = d
         rec.save(update_fields=['data'])
 
+    # Whichever pass was scanned, the door is told about BOTH people on the
+    # record and which one this pass admits, so one scan shows the whole party
+    # and the other person's state is visible without a second search.
     return Response({
         'ok': True,
         'record_id': rec.id,
+        'who': who,                       # 'main' or 'guest' - who this pass is for
+        'admitted': target,               # ...and who this call actually admitted
+        'scanned_name': (d.get('guest_name') if who == 'guest' else d.get('full_name')) or '',
+        'admitted_name': (d.get('guest_name') if target == 'guest' else d.get('full_name')) or '',
         'already_arrived': already,
-        'arrived_at': d.get('arrived_at'),
+        'arrived_at': d.get(field),
+
         'name': d.get('full_name') or '',
         'designation': d.get('designation') or '',
         'organisation': d.get('organisation') or '',
         'email': d.get('email') or '',
+        'main_arrived_at': d.get('arrived_at') or '',
+
+        'has_plus_one': has_guest,
         'plus_one': d.get('guest_name') or '',
         'plus_one_email': d.get('guest_email') or '',
+        'guest_arrived_at': d.get('guest_arrived_at') or '',
+
+        # How many of this record's party are now inside, out of how many.
+        'party_in': (1 if d.get('arrived_at') else 0) + (1 if d.get('guest_arrived_at') else 0),
+        'party_size': 2 if has_guest else 1,
     })
 
 
@@ -151,8 +204,13 @@ def rsvp_guest_list(request):
                        ('full_name', 'email', 'organisation', 'guest_name', 'guest_email')).lower()
         if q and q not in hay:
             continue
-        has_plus = bool(d.get('guest_name'))
+        has_plus = bool(str(d.get('guest_name') or '').strip())
+        # Arrivals are counted in PEOPLE, not records: a record with a guest
+        # can be half-arrived, and a head count that ignored that was wrong by
+        # up to one person for every record with a plus one.
         if d.get('arrived_at'):
+            arrived += 1
+        if has_plus and d.get('guest_arrived_at'):
             arrived += 1
         if has_plus:
             plus_ones += 1
@@ -169,7 +227,12 @@ def rsvp_guest_list(request):
             'plus_one_email': d.get('guest_email') or '',
             'arrived_at': d.get('arrived_at') or '',
             'arrived_by': d.get('arrived_by') or '',
+            'guest_arrived_at': d.get('guest_arrived_at') or '',
+            'guest_arrived_by': d.get('guest_arrived_by') or '',
             'pass': make_pass(r),
+            # The guest's own pass, so the door can show or print the second
+            # person's QR instead of the party sharing one code.
+            'guest_pass': make_pass(r, 'guest') if has_plus else '',
         })
     return Response({
         'store': store.slug, 'name': store.name,
