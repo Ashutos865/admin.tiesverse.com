@@ -180,6 +180,50 @@ def _write(request, store):
         if val and DataRecord.objects.filter(store=store, **{f'data__{uniq}__iexact': val}).exists():
             return _err('This email address has already been registered.', 409, field=uniq)
 
+    # A plus one has to be a SECOND person. Without these checks the same
+    # address could take two seats: register yourself, then name yourself
+    # again as your own guest. The guest address is never OTP-verified (the
+    # guest is not the one filling the form), so it is the only thing standing
+    # between one person and two invitations.
+    gcol = cfg.get('guest_email_column') or ''
+    gname_col = cfg.get('guest_name_column') or ''
+    if gcol:
+        gval = str(data.get(gcol) or '').strip()
+        gname = str(data.get(gname_col) or '').strip() if gname_col else ''
+
+        if gval:
+            # Same address as the person registering.
+            own = str(data.get(uniq) or '').strip() if uniq else ''
+            if own and gval.lower() == own.lower():
+                return _err('Your guest must have a different email address from your own.',
+                            409, field=gcol)
+
+            # Already registered in their own right.
+            if uniq and DataRecord.objects.filter(
+                    store=store, **{f'data__{uniq}__iexact': gval}).exists():
+                return _err('That guest has already registered separately.', 409, field=gcol)
+
+            # Already named as somebody else's guest.
+            if DataRecord.objects.filter(
+                    store=store, **{f'data__{gcol}__iexact': gval}).exists():
+                return _err('That guest has already been added by another attendee.',
+                            409, field=gcol)
+
+        # A named guest with no address cannot be sent a pass, and would arrive
+        # at the door as a seat nobody can identify.
+        elif gname:
+            return _err('Please give your guest\'s email address.', 422, field=gcol)
+
+    # The seat limit. Checked on the server because a limit enforced only in
+    # the page is not a limit: the endpoint can be posted to directly. The
+    # incoming submission is counted for the seats it would take, so the last
+    # place cannot be taken by someone bringing a guest.
+    cap = int(cfg.get('capacity') or 0)
+    if cap:
+        wants = 2 if (gname_col and str(data.get(gname_col) or '').strip()) else 1
+        if _seats_taken(store, cfg) + wants > cap:
+            return _err('Registrations are closed: the event is now full.', 409)
+
     # An address the store insists on having verified. Checked here, before the
     # record exists, so an unverified submission is refused rather than stored
     # and cleaned up later.
@@ -249,6 +293,20 @@ def _clean_notify(raw):
         # whatever the first person typed.
         'guest_email_column': text(raw.get('guest_email_column'), 60),
         'guest_name_column': text(raw.get('guest_name_column'), 60),
+        # A hard seat limit. 0 (the default) means no limit, so every store
+        # that does not ask for one behaves exactly as before. A plus one
+        # takes a seat, so the count is records + named guests.
+        'capacity': max(0, int(raw.get('capacity') or 0)),
+        # The hall's advertised size, which can be larger than the seats we
+        # actually sell: BRICS shows "out of 250" while booking stops at 210,
+        # keeping a reserve for guests who arrive without registering. 0 means
+        # "say nothing about a total", which is how every other store behaves.
+        # It is a LABEL only - nothing is ever counted against it.
+        'capacity_display': max(0, int(raw.get('capacity_display') or 0)),
+        # The seat count at which the public count starts being published.
+        # Below it the endpoint reports that the number is not being shown,
+        # so the page cannot leak how quiet an event is.
+        'capacity_notice': max(0, int(raw.get('capacity_notice') or 0)),
         'guest_heading': text(raw.get('guest_heading'), 200),
         'guest_paragraphs': [text(x, 1200) for x in (raw.get('guest_paragraphs') or [])
                              if text(x, 1200)][:NOTIFY_MAX_PARAGRAPHS],
@@ -256,6 +314,23 @@ def _clean_notify(raw):
     if out['reply_to'] and not _EMAIL.match(out['reply_to']):
         out['reply_to'] = ''
     return out
+
+
+def _seats_taken(store, cfg=None):
+    """Seats used: one per record, plus one for each named plus one.
+
+    The door counts a plus one as a seat because they occupy a chair, so the
+    website has to count the same way or the two will disagree about a full
+    room.
+    """
+    cfg = cfg if cfg is not None else (store.notify or {})
+    gname = cfg.get('guest_name_column') or ''
+    total = 0
+    for d in store.records.values_list('data', flat=True):
+        total += 1
+        if gname and str((d or {}).get(gname) or '').strip():
+            total += 1
+    return total
 
 
 def _fill(template, record, name):
@@ -405,6 +480,47 @@ _CTYPES = {
     'webp': 'image/webp', 'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
     'gif': 'image/gif', 'pdf': 'application/pdf', 'txt': 'text/plain', 'csv': 'text/csv',
 }
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def data_capacity(request, slug):
+    """How many seats are left. Public, and deliberately says very little.
+
+    Below the notice threshold it reports show=False and no numbers at all, so
+    a quiet event cannot be read off the website. At or above it, the page is
+    told how many seats remain and nothing else: never who registered, never
+    how many records exist.
+    """
+    store = _get_store(slug)
+    if store is None:
+        return _err('Data store not found.', 404)
+
+    cfg = store.notify or {}
+    cap = int(cfg.get('capacity') or 0)
+    if not cap:
+        return Response({'show': False, 'full': False})
+
+    taken = _seats_taken(store, cfg)
+    # Seats left is always counted against the REAL cap, never the advertised
+    # one: the number has to reach zero at the same moment the form closes, or
+    # the page would still be offering seats nobody can book.
+    left = max(0, cap - taken)
+    notice = int(cfg.get('capacity_notice') or 0)
+    show = bool(notice and taken >= notice)
+    out = {'show': show, 'full': left <= 0}
+    if show or left <= 0:
+        out['left'] = left
+        # The advertised total, for "N seats left out of 250". Omitted when
+        # unset, so pages that never asked for one are unaffected.
+        display = int(cfg.get('capacity_display') or 0)
+        if display:
+            out['of'] = display
+    res = Response(out)
+    # A short cache: the number moves slowly and the endpoint is public, so
+    # this keeps a burst of page loads off the database.
+    res['Cache-Control'] = 'public, max-age=30'
+    return res
 
 
 @api_view(['POST'])
