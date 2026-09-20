@@ -232,11 +232,19 @@ def _write(request, store):
     # the page is not a limit: the endpoint can be posted to directly. The
     # incoming submission is counted for the seats it would take, so the last
     # place cannot be taken by someone bringing a guest.
+    # Past the cap the booking is still TAKEN, but as a waiting list entry:
+    # the details are kept, no seat is held, and the record is marked so that
+    # nothing downstream treats it as confirmed. Turning people away at the
+    # form loses the one thing worth having from a full event - a list of the
+    # people who wanted in.
+    waitlisted = False
     cap = int(cfg.get('capacity') or 0)
     if cap:
         wants = 2 if (gname_col and str(data.get(gname_col) or '').strip()) else 1
         if _seats_taken(store, cfg) + wants > cap:
-            return _err('Registrations are closed: the event is now full.', 409)
+            if not cfg.get('waitlist'):
+                return _err('Registrations are closed: the event is now full.', 409)
+            waitlisted = True
 
     # An address the store insists on having verified. Checked here, before the
     # record exists, so an unverified submission is refused rather than stored
@@ -249,12 +257,31 @@ def _write(request, store):
             return _err('Please verify your email address first.', 403, field=col)
         data.pop('otp_token', None)
 
+    if waitlisted:
+        # Stamped on the record itself, so the door list, any export and every
+        # later query can tell a held seat from a hopeful one without having
+        # to recompute who was inside the cap at the time.
+        data['waitlisted'] = True
+        data['waitlist_note'] = 'Booked after the hall was full. No seat held, no pass issued.'
+
     rec = DataRecord.objects.create(store=store, data=data, ip=_client_ip(request))
     DataApiKey.objects.filter(pk=key.id).update(records_count=(key.records_count or 0) + 1, last_used_at=timezone.now())
-    mailed = _send_receipt(store, rec)
-    guest_mailed = _send_guest_note(store, rec)
+    # A waiting list entry gets NO confirmation and NO entry pass: both say
+    # "you are coming", and they are not. They are told on the page instead,
+    # where the message can be honest about what has and has not happened.
+    if waitlisted:
+        # Not the confirmation and not a pass - a note saying the details are
+        # held and no seat is. Silence here is what makes somebody travel to a
+        # hall that cannot take them.
+        from .rsvp_pass import send_waitlist_note
+        mailed = send_waitlist_note(store, rec)
+        guest_mailed = False
+    else:
+        mailed = _send_receipt(store, rec)
+        guest_mailed = _send_guest_note(store, rec)
     return Response({'ok': True, 'id': rec.id, 'created_at': rec.created_at.isoformat(),
-                     'receipt_sent': mailed, 'guest_notified': guest_mailed}, status=201)
+                     'receipt_sent': mailed, 'guest_notified': guest_mailed,
+                     'waitlisted': waitlisted}, status=201)
 
 
 def _read(request, store):
@@ -321,6 +348,10 @@ def _clean_notify(raw):
         # Below it the endpoint reports that the number is not being shown,
         # so the page cannot leak how quiet an event is.
         'capacity_notice': max(0, int(raw.get('capacity_notice') or 0)),
+        # Keep taking bookings past the cap as a waiting list instead of
+        # refusing them. Off by default, so every other store still closes
+        # its form when it is full.
+        'waitlist': bool(raw.get('waitlist')),
         'guest_heading': text(raw.get('guest_heading'), 200),
         'guest_paragraphs': [text(x, 1200) for x in (raw.get('guest_paragraphs') or [])
                              if text(x, 1200)][:NOTIFY_MAX_PARAGRAPHS],
@@ -341,8 +372,15 @@ def _seats_taken(store, cfg=None):
     gname = cfg.get('guest_name_column') or ''
     total = 0
     for d in store.records.values_list('data', flat=True):
+        d = d or {}
+        # A waiting list entry is a record but NOT a seat. Counting them would
+        # push the total past the cap for ever, so the page would report
+        # nothing left however many people cancelled, and every later booking
+        # would be waitlisted even if the hall emptied.
+        if d.get('waitlisted'):
+            continue
         total += 1
-        if gname and str((d or {}).get(gname) or '').strip():
+        if gname and str(d.get(gname) or '').strip():
             total += 1
     return total
 

@@ -143,6 +143,26 @@ def rsvp_check_in(request):
         return Response({'ok': False, 'error': 'This pass is not valid.'}, status=404)
 
     d = dict(rec.data or {})
+    # A waiting list booking holds no seat, so it cannot be admitted by a
+    # scan. The door is told plainly rather than shown a normal pass, and may
+    # still let them in by hand if there is room.
+    if d.get('waitlist_rejected'):
+        return Response({
+            'ok': False, 'rejected': True, 'record_id': rec.id,
+            'name': d.get('full_name') or '',
+            'error': 'This booking was declined. Not admitted.',
+        }, status=200)
+    if d.get('waitlisted'):
+        return Response({
+            'ok': False, 'waitlisted': True,
+            'record_id': rec.id,
+            'name': d.get('full_name') or '',
+            'email': d.get('email') or '',
+            'organisation': d.get('organisation') or '',
+            'error': 'On the waiting list, not a confirmed seat. '
+                     'Admit by hand only if there is room.',
+        }, status=200)
+
     has_guest = bool(str(d.get('guest_name') or '').strip())
 
     # WHICH person on this record the call admits. One pass covers the whole
@@ -228,12 +248,31 @@ def rsvp_guest_list(request):
         return HttpResponseNotFound('{"error": "Data store not found."}')
 
     q = (request.query_params.get('q') or '').strip().lower()
-    rows, arrived, plus_ones = [], 0, 0
+    rows, arrived, plus_ones, waiting = [], 0, 0, 0
     for r in store.records.all().order_by('-created_at'):
         d = r.data or {}
         hay = ' '.join(str(d.get(k) or '') for k in
                        ('full_name', 'email', 'organisation', 'guest_name', 'guest_email')).lower()
         if q and q not in hay:
+            continue
+        # A waiting list booking is shown but never counted as a seat, an
+        # arrival or a plus one - it is a person who asked, not a person
+        # expected.
+        if d.get('waitlisted'):
+            waiting += 1
+            rows.append({
+                'id': r.id, 'created_at': r.created_at.isoformat(),
+                'full_name': d.get('full_name') or '',
+                'designation': d.get('designation') or '',
+                'organisation': d.get('organisation') or '',
+                'email': d.get('email') or '', 'mobile': d.get('mobile') or '',
+                'linkedin': d.get('linkedin') or '',
+                'plus_one': d.get('guest_name') or '',
+                'plus_one_email': d.get('guest_email') or '',
+                'arrived_at': '', 'arrived_by': '',
+                'guest_arrived_at': '', 'guest_arrived_by': '',
+                'waitlisted': True, 'pass': '',
+            })
             continue
         has_plus = bool(str(d.get('guest_name') or '').strip())
         # Arrivals are counted in PEOPLE, not records: a record with a guest
@@ -260,12 +299,168 @@ def rsvp_guest_list(request):
             'arrived_by': d.get('arrived_by') or '',
             'guest_arrived_at': d.get('guest_arrived_at') or '',
             'guest_arrived_by': d.get('guest_arrived_by') or '',
+            'waitlisted': False,
             # ONE pass for the record; it admits either person on it.
             'pass': make_pass(r),
         })
     return Response({
         'store': store.slug, 'name': store.name,
-        'total': len(rows), 'arrived': arrived, 'plus_ones': plus_ones,
-        'expected': len(rows) + plus_ones,      # a plus one is a seat too
+        'total': len(rows) - waiting, 'arrived': arrived, 'plus_ones': plus_ones,
+        'expected': len(rows) - waiting + plus_ones,   # a plus one is a seat too
+        'waiting': waiting,                            # asked after the hall filled
         'rows': rows,
+    })
+
+
+# -- the waiting list -----------------------------------------------------
+WAITLIST_NOTE = (
+    'All {cap} seats were taken by the time your details reached us, so a '
+    'seat is not yet confirmed for you. We are keeping your name on the list '
+    'and will write again before the event if a place opens. '
+    '<strong>Please do not travel to the venue until you hear from us.</strong>'
+)
+
+
+def _event_facts(store):
+    """Title, date and venue as the mails and the page state them."""
+    first = store.records.order_by('id').first()
+    d = (first.data if first else {}) or {}
+    return (str(d.get('event') or store.name),
+            'Tuesday, 22 September 2026, 4:00 PM',
+            'Constitution Club of India, New Delhi')
+
+
+def send_waitlist_note(store, rec):
+    """Tell somebody their details are held but no seat is.
+
+    Deliberately NOT the confirmation and NOT a pass: those say "you are
+    coming". Silence would be worse still, because a person who fills in a
+    form and hears nothing assumes they have a seat, and travels to the venue.
+    """
+    from html import escape
+    from config.email_utils import render_email, send_email
+    d = rec.data or {}
+    to = str(d.get('email') or '').strip()
+    if not to:
+        return False
+    cfg = store.notify or {}
+    event, date, venue = _event_facts(store)
+    first = (str(d.get('full_name') or 'there').strip().split(' ') or ['there'])[0]
+    html, text = render_email(
+        heading='You are on the list, %s' % escape(first),
+        paragraphs=[
+            'Thank you for your interest in <strong>%s</strong>.' % escape(event),
+            WAITLIST_NOTE.format(cap=int(cfg.get('capacity') or 0) or 250),
+        ],
+        info_rows=[('Event', escape(event)), ('Date', escape(date)),
+                   ('Venue', escape(venue)), ('Status', 'On the waiting list')],
+        footer_note='We are sorry we could not hold a seat this time. The '
+                    'response has been far beyond what the hall can take.',
+        preheader='Your details are held: no seat is confirmed yet',
+    )
+    return bool(send_email(to, 'Your details are on the list: %s' % event,
+                           html, text_body=text,
+                           reply_to=cfg.get('reply_to') or None))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def rsvp_waitlist_decide(request):
+    """Approve or reject one waiting list booking.
+
+    POST {record_id, decision: approve|reject, note?}
+
+    Approving clears the waitlist mark, which turns the row into an ordinary
+    booking: it takes a seat, it scans at the door, and the usual confirmation
+    with the entry pass goes out. Rejecting keeps the record, because the
+    person asked and that is worth knowing, but marks it declined so it never
+    counts and never scans.
+    """
+    if not _is_staff(request.user):
+        return Response({'error': 'Not permitted.'}, status=403)
+
+    rec = DataRecord.objects.filter(pk=request.data.get('record_id')).first()
+    if rec is None:
+        return Response({'error': 'Booking not found.'}, status=404)
+    d = dict(rec.data or {})
+    if not d.get('waitlisted'):
+        return Response({'error': 'That booking is not on the waiting list.'}, status=409)
+
+    decision = str(request.data.get('decision') or '').strip().lower()
+    who = (request.user.get_full_name() or request.user.username)[:120]
+    note = str(request.data.get('note') or '').strip()[:300]
+
+    if decision == 'approve':
+        # Only when a seat is genuinely free: approving past the cap would put
+        # the room over the limit the cap exists to hold.
+        from .data_api import _seats_taken
+        cfg = rec.store.notify or {}
+        cap = int(cfg.get('capacity') or 0)
+        wants = 2 if str(d.get('guest_name') or '').strip() else 1
+        if cap and _seats_taken(rec.store, cfg) + wants > cap:
+            return Response({'error': 'No seat is free. Reject somebody or raise '
+                                      'the capacity first.'}, status=409)
+        d.pop('waitlisted', None)
+        d.pop('waitlist_note', None)
+        d.pop('waitlist_rejected', None)
+        d['approved_at'] = timezone.now().isoformat()
+        d['approved_by'] = who
+        if note:
+            d['approval_note'] = note
+        rec.data = d
+        rec.save(update_fields=['data'])
+        # An ordinary booking now, so it gets what one gets: the confirmation
+        # and the pass it went without while it waited.
+        from .data_api import _send_receipt, _send_guest_note
+        mailed = _send_receipt(rec.store, rec)
+        _send_guest_note(rec.store, rec)
+        return Response({'ok': True, 'decision': 'approve', 'record_id': rec.id,
+                         'mailed': bool(mailed)})
+
+    if decision == 'reject':
+        d['waitlist_rejected'] = True
+        d['rejected_at'] = timezone.now().isoformat()
+        d['rejected_by'] = who
+        if note:
+            d['rejection_note'] = note
+        rec.data = d
+        rec.save(update_fields=['data'])
+        return Response({'ok': True, 'decision': 'reject', 'record_id': rec.id})
+
+    return Response({'error': 'decision must be approve or reject.'}, status=400)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def rsvp_record(request, pk):
+    """Everything one person actually filled in, for the detail view.
+
+    The guest list carries the handful of columns a door needs; this is the
+    whole submission, so a lead can answer "what did they say?" without
+    opening the database.
+    """
+    if not _is_staff(request.user):
+        return Response({'error': 'Not permitted.'}, status=403)
+    rec = DataRecord.objects.filter(pk=pk).first()
+    if rec is None:
+        return Response({'error': 'Booking not found.'}, status=404)
+    d = dict(rec.data or {})
+    # What the person typed is kept apart from our own bookkeeping, so the
+    # two are never read as the same thing.
+    INTERNAL = {'waitlisted', 'waitlist_note', 'waitlist_rejected', 'arrived_at',
+                'arrived_by', 'guest_arrived_at', 'guest_arrived_by',
+                'approved_at', 'approved_by', 'approval_note', 'rejected_at',
+                'rejected_by', 'rejection_note', 'linked_arrival_from',
+                'promoted_from', 'promoted_note', 'dedupe_note', 'zz_test_row'}
+    fields = [{'key': k, 'label': k.replace('_', ' ').strip().title(), 'value': str(v)}
+              for k, v in d.items() if k not in INTERNAL and str(v).strip()]
+    status = ('rejected' if d.get('waitlist_rejected')
+              else 'waiting' if d.get('waitlisted') else 'confirmed')
+    return Response({
+        'id': rec.id,
+        'created_at': rec.created_at.isoformat(),
+        'status': status,
+        'fields': fields,
+        'internal': {k: d[k] for k in INTERNAL if k in d},
+        'pass': make_pass(rec) if status == 'confirmed' else '',
     })

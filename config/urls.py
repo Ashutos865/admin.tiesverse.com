@@ -55,10 +55,12 @@ from tiesverse_app.podcast_views import public_podcasts, public_podcast_audio
 from tiesverse_app.contact_views import contact_submit
 from tiesverse_app.talent_views import public_talent_pool, public_talent_logo
 from tiesverse_app.otp_views import otp_send, otp_verify, otp_verify_token
-from tiesverse_app.rsvp_pass import rsvp_pass_qr, rsvp_check_in, rsvp_guest_list
+from tiesverse_app.rsvp_pass import (rsvp_pass_qr, rsvp_check_in, rsvp_guest_list,
+                                     rsvp_waitlist_decide, rsvp_record)
 from tiesverse_app.blog_views import public_blog_list, public_blog_detail
 from tiesverse_app.data_api import (
     data_schema, data_records, data_record_detail, data_sequence, data_upload,
+    data_capacity,
 )
 
 urlpatterns = [
@@ -68,6 +70,8 @@ urlpatterns = [
     path('api/data/v1/<str:slug>/records/', data_records, name='data-records'),
     path('api/data/v1/<str:slug>/records/<int:pk>/', data_record_detail, name='data-record-detail'),
     path('api/data/v1/<str:slug>/sequence/', data_sequence, name='data-sequence'),
+    # How many seats are left. Public, and says nothing until the event is busy.
+    path('api/data/v1/<str:slug>/capacity/', data_capacity, name='data-capacity'),
     path('api/data/v1/uploads/<int:store_id>/<str:name>/', data_upload, name='data-upload'),
     path('api/public/featured/', PublicFeaturedView.as_view(), name='public-featured'),
     path('api/public/newsroom/nav/', public_newsroom_nav, name='public-newsroom-nav'),
@@ -89,6 +93,10 @@ urlpatterns = [
     path('api/public/rsvp-pass.png', rsvp_pass_qr, name='rsvp-pass-qr'),
     path('api/rsvp/check-in/', rsvp_check_in, name='rsvp-check-in'),
     path('api/rsvp/guests/', rsvp_guest_list, name='rsvp-guests'),
+    # The waiting list: one booking approved or rejected, and the whole of
+    # what somebody filled in.
+    path('api/rsvp/decide/', rsvp_waitlist_decide, name='rsvp-decide'),
+    path('api/rsvp/record/<int:pk>/', rsvp_record, name='rsvp-record'),
     path('api/public/otp/send/', otp_send, name='public-otp-send'),
     path('api/public/otp/verify/', otp_verify, name='public-otp-verify'),
     path('api/public/otp/verify-token/', otp_verify_token, name='public-otp-verify-token'),
