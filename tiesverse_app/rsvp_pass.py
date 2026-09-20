@@ -315,9 +315,13 @@ def rsvp_guest_list(request):
 # -- the waiting list -----------------------------------------------------
 WAITLIST_NOTE = (
     'All {cap} seats were taken by the time your details reached us, so a '
-    'seat is not yet confirmed for you. We are keeping your name on the list '
-    'and will write again before the event if a place opens. '
-    '<strong>Please do not travel to the venue until you hear from us.</strong>'
+    'seat is not confirmed for you yet. Your name is on the queue.'
+)
+WAITLIST_NEXT = (
+    'If a place opens, we will send you a confirmation with your entry QR '
+    'code, and that email is what admits you at the door. Until it arrives '
+    'you do not have a seat, so '
+    '<strong>please do not travel to the venue.</strong>'
 )
 
 
@@ -351,14 +355,15 @@ def send_waitlist_note(store, rec):
         paragraphs=[
             'Thank you for your interest in <strong>%s</strong>.' % escape(event),
             WAITLIST_NOTE.format(cap=int(cfg.get('capacity') or 0) or 250),
+            WAITLIST_NEXT,
         ],
         info_rows=[('Event', escape(event)), ('Date', escape(date)),
-                   ('Venue', escape(venue)), ('Status', 'On the waiting list')],
+                   ('Venue', escape(venue)), ('Status', 'On the queue. No seat held yet.')],
         footer_note='We are sorry we could not hold a seat this time. The '
                     'response has been far beyond what the hall can take.',
         preheader='Your details are held: no seat is confirmed yet',
     )
-    return bool(send_email(to, 'Your details are on the list: %s' % event,
+    return bool(send_email(to, 'You are on the queue for the BRICS Policy Dialogue',
                            html, text_body=text,
                            reply_to=cfg.get('reply_to') or None))
 
