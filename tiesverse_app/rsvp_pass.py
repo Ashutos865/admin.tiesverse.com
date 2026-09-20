@@ -313,16 +313,11 @@ def rsvp_guest_list(request):
 
 
 # -- the waiting list -----------------------------------------------------
-WAITLIST_NOTE = (
-    'All {cap} seats were taken by the time your details reached us, so a '
-    'seat is not confirmed for you yet. Your name is on the queue.'
-)
-WAITLIST_NEXT = (
-    'If a place opens, we will send you a confirmation with your entry QR '
-    'code, and that email is what admits you at the door. Until it arrives '
-    'you do not have a seat, so '
-    '<strong>please do not travel to the venue.</strong>'
-)
+# Short on purpose. The seat count and a warning not to travel read as a
+# refusal; this says only where they stand and what happens next.
+WAITLIST_NOTE = 'Your name is on the queue for this dialogue.'
+WAITLIST_NEXT = ('On approval we will send you the confirmation email with '
+                 'your entry QR code.')
 
 
 def _event_facts(store):
@@ -334,7 +329,7 @@ def _event_facts(store):
             'Constitution Club of India, New Delhi')
 
 
-def send_waitlist_note(store, rec):
+def send_waitlist_note(store, rec, to=None, name=None, host=None):
     """Tell somebody their details are held but no seat is.
 
     Deliberately NOT the confirmation and NOT a pass: those say "you are
@@ -344,24 +339,29 @@ def send_waitlist_note(store, rec):
     from html import escape
     from config.email_utils import render_email, send_email
     d = rec.data or {}
-    to = str(d.get('email') or '').strip()
+    to = str(to or d.get('email') or '').strip()
     if not to:
         return False
     cfg = store.notify or {}
     event, date, venue = _event_facts(store)
-    first = (str(d.get('full_name') or 'there').strip().split(' ') or ['there'])[0]
+    who = str(name or d.get('full_name') or 'there').strip()
+    first = (who.split(' ') or ['there'])[0]
+    # A plus one never filled in a form, so a mail arriving out of nowhere
+    # needs to say who put their name down.
+    lead = ('<strong>%s</strong> added you as their guest for <strong>%s</strong>.'
+            % (escape(host), escape(event))) if host else (
+           'Thank you for your interest in <strong>%s</strong>.' % escape(event))
     html, text = render_email(
-        heading='You are on the list, %s' % escape(first),
+        heading='You are on the queue, %s' % escape(first),
         paragraphs=[
-            'Thank you for your interest in <strong>%s</strong>.' % escape(event),
-            WAITLIST_NOTE.format(cap=int(cfg.get('capacity') or 0) or 250),
+            lead,
+            WAITLIST_NOTE,
             WAITLIST_NEXT,
         ],
         info_rows=[('Event', escape(event)), ('Date', escape(date)),
-                   ('Venue', escape(venue)), ('Status', 'On the queue. No seat held yet.')],
-        footer_note='We are sorry we could not hold a seat this time. The '
-                    'response has been far beyond what the hall can take.',
-        preheader='Your details are held: no seat is confirmed yet',
+                   ('Venue', escape(venue)), ('Status', 'On the queue')],
+        footer_note='Thank you for your interest in this dialogue.',
+        preheader='You are on the queue for this dialogue',
     )
     return bool(send_email(to, 'You are on the queue for the BRICS Policy Dialogue',
                            html, text_body=text,

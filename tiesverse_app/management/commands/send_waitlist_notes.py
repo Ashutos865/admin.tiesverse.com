@@ -53,24 +53,33 @@ class Command(BaseCommand):
             if not EMAIL_RE.match(to):
                 self.stdout.write('  SKIP #%-5s unusable address %r' % (r.id, to))
                 continue
-            if only and to.lower() not in only:
-                continue
-            queued.append((r, to, str(d.get('full_name') or '')))
+            name = str(d.get('full_name') or '')
+            if not only or to.lower() in only:
+                queued.append((r, to, name, None))
+            # The plus one is a person on the same queue, so they hear too -
+            # told who added them, since they never filled anything in.
+            gname = str(d.get('guest_name') or '').strip()
+            gmail = str(d.get('guest_email') or '').strip()
+            if (gname and EMAIL_RE.match(gmail)
+                    and gmail.lower() != to.lower()
+                    and (not only or gmail.lower() in only)):
+                queued.append((r, gmail, gname, name))
 
         self.stdout.write('store        : %s' % store.slug)
-        self.stdout.write('on the queue : %d' % len(queued))
+        self.stdout.write('on the queue : %d mails (registrants + plus ones)' % len(queued))
         if not o['send']:
             self.stdout.write('')
             self.stdout.write('DRY RUN - nothing sent. Add --send to actually mail.')
-            for r, to, name in queued:
-                self.stdout.write('   would mail #%-5s %-32s %s' % (r.id, to[:31], name[:28]))
+            for r, to, name, host in queued:
+                self.stdout.write('   would mail #%-5s %-32s %-26s %s' % (
+                    r.id, to[:31], name[:25], ('(guest of %s)' % host[:18]) if host else ''))
             return
 
         ok = fail = 0
-        for r, to, name in queued:
+        for r, to, name, host in queued:
             good = False
             try:
-                good = bool(send_waitlist_note(store, r))
+                good = bool(send_waitlist_note(store, r, to=to, name=name, host=host))
             except Exception as exc:  # noqa: BLE001 - one bad address must not stop the rest
                 self.stdout.write('   #%-5s %-32s ERROR %s' % (r.id, to[:31], exc))
             else:
