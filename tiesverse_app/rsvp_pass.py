@@ -396,15 +396,30 @@ def rsvp_waitlist_decide(request):
     note = str(request.data.get('note') or '').strip()[:300]
 
     if decision == 'approve':
-        # Only when a seat is genuinely free: approving past the cap would put
-        # the room over the limit the cap exists to hold.
+        # Approving IS the decision to seat somebody, so it is never refused
+        # for want of room: the cap follows the approval rather than blocking
+        # it. If the room is already full, the limit is raised by exactly the
+        # seats this booking takes, which keeps the public count honest (it
+        # would otherwise report seats left that do not exist) and leaves the
+        # form closed to everybody else.
         from .data_api import _seats_taken
-        cfg = rec.store.notify or {}
+        store = rec.store
+        cfg = dict(store.notify or {})
         cap = int(cfg.get('capacity') or 0)
         wants = 2 if str(d.get('guest_name') or '').strip() else 1
-        if cap and _seats_taken(rec.store, cfg) + wants > cap:
-            return Response({'error': 'No seat is free. Reject somebody or raise '
-                                      'the capacity first.'}, status=409)
+        raised = 0
+        if cap:
+            short = _seats_taken(store, cfg) + wants - cap
+            if short > 0:
+                raised = short
+                cfg['capacity'] = cap + short
+                # The advertised total moves with it, or the page would say
+                # "252 of 250" once the room is over its original size.
+                if int(cfg.get('capacity_display') or 0):
+                    cfg['capacity_display'] = max(int(cfg['capacity_display']),
+                                                  cfg['capacity'])
+                store.notify = cfg
+                store.save(update_fields=['notify'])
         d.pop('waitlisted', None)
         d.pop('waitlist_note', None)
         d.pop('waitlist_rejected', None)
@@ -420,7 +435,11 @@ def rsvp_waitlist_decide(request):
         mailed = _send_receipt(rec.store, rec)
         _send_guest_note(rec.store, rec)
         return Response({'ok': True, 'decision': 'approve', 'record_id': rec.id,
-                         'mailed': bool(mailed)})
+                         'mailed': bool(mailed),
+                         # So the door can say the room just got bigger rather
+                         # than the number changing with no explanation.
+                         'capacity_raised_by': raised,
+                         'capacity': int((rec.store.notify or {}).get('capacity') or 0)})
 
     if decision == 'reject':
         d['waitlist_rejected'] = True
