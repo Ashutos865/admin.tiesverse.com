@@ -541,21 +541,24 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
         actor = self._actor()
         from_email_only = from_email or resolve_from(tpl)
 
+        # The webinar's own title/date/time/speakers/link fill the template's
+        # {{webinar_*}} tokens. Resolved BEFORE the campaign row is created,
+        # because that row's representative body renders with them: importing
+        # it further down made the name local and the earlier use raised
+        # UnboundLocalError, which surfaced as a 500 on every campaign send.
+        from config.webinar_vars import webinar_context
+        webinar_ctx = webinar_context(request.data.get('event_key') or '')
+
         # Create the campaign up front so every per-recipient log can link to it.
         campaign = EmailCampaign.objects.create(
             name=request.data.get('name', ''),
             template_key=tpl.key, template_name=tpl.name,
             subject=render_tokens(subject_src, {}),
             from_name=from_name, from_email=from_email_only,
-            body_html=render_tokens(body_src, {**webinar_context(request.data.get('event_key') or ''), **defaults}),   # representative content
+            body_html=render_tokens(body_src, {**webinar_ctx, **defaults}),   # representative content
             recipient_count=len(recipients),
             created_by=actor,
         )
-
-        # Same as the queued path: the webinar's own title/date/time/speakers/link
-        # fill the template's {{webinar_*}} tokens, resolved once for the send.
-        from config.webinar_vars import webinar_context
-        webinar_ctx = webinar_context(request.data.get('event_key') or '')
 
         email_re = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
         sent = failed = skipped = 0

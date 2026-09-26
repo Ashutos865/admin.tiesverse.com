@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex,nofollow,noarchive" />
     <!-- The UI font is Google Sans, self-hosted (see @font-face in index.css).
          Preloaded because it is otherwise discovered three round trips deep —
          bundle, stylesheet, font — by which point the first paint has already
@@ -12,9 +13,10 @@
           type="font/woff2" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Only the two faces still in use: the mono for figures/IDs/code, and
-         Poppins for the .tiesverse wordmark. -->
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Poppins:wght@600;700;800&display=swap" rel="stylesheet" />
+    <!-- The mono for figures/IDs/code, Poppins for the .tiesverse wordmark,
+         and Fraunces + Manrope for the password screens, which follow the
+         house style documented in brics-dialogue/docs/DESIGN.md. -->
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Poppins:wght@600;700;800&family=Fraunces:opsz,wght@9..144,600&family=Manrope:wght@400;500;700;800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/certificate-editor-overrides.css" />
     <title>Tiesverse Admin</title>
   </head>

@@ -231,3 +231,5 @@ cert_fonts/
 
 # Build output from the deploy step (uploaded, then swapped into dist on the VPS).
 frontend/dist_new/
+# Local-only compressed event gallery assets.
+.local-gallery/

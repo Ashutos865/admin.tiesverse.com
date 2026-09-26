@@ -491,6 +491,7 @@ export const saveEventCertificateLink = (data) => adminFetch('/api/webinar/event
 export const getAutoCertificates = (event_key, event_pk) =>
   adminFetch(`/api/webinar/auto-certificates/?event_key=${encodeURIComponent(event_key)}&event_pk=${event_pk || ''}`).catch((e) => ({ error: e?.message || 'Could not load.' }));
 export const saveAutoCertificates = (data) => adminFetch('/api/webinar/auto-certificates/', 'POST', data).catch((e) => ({ error: e?.message || 'Could not save.' }));
+export const saveCustomReminder = (data) => adminFetch('/api/webinar/custom-reminders/', 'POST', data).catch((e) => ({ error: e?.message || 'Could not save reminder.' }));
 
 // WEBINAR — Meeting (one Google Meet per event)
 export const generateWebinarMeeting = (payload) => adminFetch('/api/webinar/generate-meeting/', 'POST', payload);

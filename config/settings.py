@@ -118,6 +118,8 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:5174",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:4400",
+    "http://127.0.0.1:4400",
     "https://tiesverse.com",
     "https://www.tiesverse.com",
     "https://docs.tiesverse.com",
@@ -126,6 +128,7 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:5176",
     "https://iwt.tiesverse.com",      # IWT Summit registration (email OTP)
     "https://iwtdialogue.tiesverse.com",
+    "https://brics2026.tiesverse.com",
 ] + _cors_extra
 
 # Allow the landing site to POST to the public registration endpoint
@@ -304,6 +307,13 @@ cloudinary.config(
     secure=True,
 )
 CLOUDINARY_UPLOAD_FOLDER = os.environ.get('CLOUDINARY_UPLOAD_FOLDER', 'tiesverse_admin')
+
+# Event galleries keep two WebP variants per image. Local development writes
+# beside the Django project; production uses the existing Cloudinary account.
+EVENT_GALLERY_STORAGE = os.environ.get(
+    'EVENT_GALLERY_STORAGE', 'local' if DEBUG else 'cloudinary').lower()
+EVENT_GALLERY_LOCAL_ROOT = Path(os.environ.get(
+    'EVENT_GALLERY_LOCAL_ROOT', str(BASE_DIR / '.local-gallery')))
 
 # ---------------------------------------------------------
 # Turso (event / webinar registrations)

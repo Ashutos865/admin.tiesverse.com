@@ -21,13 +21,16 @@ const tint = (c, pct) => `color-mix(in srgb, ${c} ${pct}%, transparent)`;
 
 function Bar({ label, used, total, pct, unit = 'bytes', hint }) {
   const p = pct != null ? pct : (total ? Math.min(100, (used / total) * 100) : 0);
-  const fmt = unit === 'bytes' ? fmtBytes : fmtNum;
+  // 'pct' reads as "33.3%" with no denominator: "33.3 / 100" is noise.
+  const fmt = unit === 'bytes' ? fmtBytes
+    : unit === 'pct' ? ((v) => (v == null ? '—' : `${v}%`))
+      : fmtNum;
   return (
     <div style={{ marginBottom: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 5 }}>
         <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>{label}</span>
         <span style={{ color: 'var(--text-main)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-          {fmt(used)}{total != null ? <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}> / {fmt(total)}</span> : null}
+          {fmt(used)}{total != null && unit !== 'pct' ? <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}> / {fmt(total)}</span> : null}
         </span>
       </div>
       <div style={{ height: 8, borderRadius: 999, background: 'var(--surface-container-high)', overflow: 'hidden' }}>
@@ -117,11 +120,21 @@ export default function TechnicalDashboard() {
         <Card icon={Server} title="Server (VPS)" subtitle={`Hostinger KVM · ${server.cpu_cores || '—'} vCPU`} error={server.error}
           price="Fixed plan — KVM 2 ≈ ₹755/mo at renewal ($8.99); promo terms from ~₹587/mo. Not usage-billed.">
 
+          {/* CPU first: this box is CPU-starved far more often than it is short
+              of RAM or disk, so the figure that matters should lead. The bar is
+              instantaneous usage; the load figure below counts work that is
+              queueing as well as running, which is why they differ. */}
+          <Bar label="CPU in use" used={server.cpu_pct} total={100} pct={server.cpu_pct ?? 0} unit="pct"
+            hint={server.cpu_pct == null
+              ? 'Measured between refreshes — reload once more for a figure.'
+              : (server.load_avg
+                ? `Queue ${server.load_avg[0].toFixed(2)} of ${server.cpu_cores ?? '?'} cores (${server.load_pct ?? '—'}% busy incl. waiting)`
+                : '')} />
           <Bar label="RAM" used={server.mem_used} total={server.mem_total} pct={server.mem_pct} />
           <Bar label="Disk" used={server.disk_used} total={server.disk_total} pct={server.disk_pct} />
           <div style={{ display: 'flex', gap: 12, marginTop: 6 }}>
-            <Stat label="Load (1m)" value={server.load_avg ? server.load_avg[0].toFixed(2) : '—'} sub={server.load_avg ? `5m ${server.load_avg[1].toFixed(2)}` : ''} />
-            <Stat label="CPU cores" value={server.cpu_cores ?? '—'} />
+            <Stat label="CPU in use" value={server.cpu_pct != null ? `${server.cpu_pct}%` : '—'} sub={`of ${server.cpu_cores ?? '—'} vCPU`} />
+            <Stat label="Queue (1m)" value={server.load_avg ? server.load_avg[0].toFixed(2) : '—'} sub={server.load_avg ? `5m ${server.load_avg[1].toFixed(2)} · 15m ${server.load_avg[2].toFixed(2)}` : ''} />
             <Stat label="Uptime" value={fmtDur(server.uptime_sec)} />
           </div>
         </Card>

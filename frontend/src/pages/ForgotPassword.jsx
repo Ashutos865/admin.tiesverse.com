@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LoaderCircle, Mail, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { requestPasswordReset } from '../apiClient';
-import './Login.css';
+import './Password.css';
 
 const ForgotPassword = () => {
   const [identifier, setIdentifier] = useState('');
@@ -20,56 +20,70 @@ const ForgotPassword = () => {
   };
 
   return (
-    <main className="login-page">
-      <div className="login-ambient" aria-hidden="true" />
-      <section className="login-shell" aria-labelledby="forgot-title">
-        <header className="login-brand">
-          <img src="/favicon.svg" alt="Tiesverse logo" />
-          <h1 id="forgot-title">Tiesverse Portal</h1>
+    <main className="pw-page">
+      <section className="pw-shell" aria-label="Password">
+        <header className="pw-brand">
+          <img src="/hq-logo.png" alt="Tiesverse HQ" width="400" height="97" />
         </header>
 
-        <div className="login-card">
-          <div className="login-card-heading">
-            <h2>Reset your password</h2>
-            <p>Enter your username or email and we'll send you a reset link.</p>
-          </div>
-
+        <div className="pw-card">
           {done ? (
             <>
-              <div className="login-message is-notice" role="status" style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
-                <span>If an account matches that address, a password reset link is on its way. Check your inbox (and spam).</span>
+              <h2>Check your inbox</h2>
+              <p>
+                If an account matches that address, a reset link is on its way.
+                It can take a minute to arrive.
+              </p>
+
+              <div className="pw-msg is-ok" role="status">
+                <CheckCircle2 size={17} aria-hidden="true" />
+                <span>
+                  Not there? Look in spam and promotions. The mail comes from
+                  mail@tiesverse.com.
+                </span>
               </div>
-              <Link to="/login" className="login-forgot" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', justifyContent: 'center', width: '100%' }}>
-                <ArrowLeft size={15} /> Back to login
+
+              <Link to="/login" className="pw-back">
+                <ArrowLeft size={15} aria-hidden="true" /> Back to login
               </Link>
             </>
           ) : (
-            <form className="login-form" onSubmit={handleSubmit}>
-              <label className="login-field">
-                <span>Username or Email</span>
-                <div className="login-input">
-                  <Mail size={19} aria-hidden="true" />
-                  <input
-                    type="text"
-                    autoComplete="username"
-                    placeholder="you@example.com"
-                    value={identifier}
-                    onChange={(event) => setIdentifier(event.target.value)}
-                    required
-                  />
-                </div>
-              </label>
+            <>
+              <h2>Reset your password</h2>
+              <p>Enter your username or email and we will send you a reset link.</p>
 
-              <button className="login-submit" type="submit" disabled={submitting || !identifier.trim()}>
-                {submitting && <LoaderCircle size={19} className="login-spinner" aria-hidden="true" />}
-                {submitting ? 'Sending…' : 'Send reset link'}
-              </button>
+              <form onSubmit={handleSubmit}>
+                <label className="pw-field">
+                  <span>Username or email</span>
+                  <div className="pw-input">
+                    <Mail size={18} aria-hidden="true" />
+                    <input
+                      type="text"
+                      autoComplete="username"
+                      placeholder="you@example.com"
+                      value={identifier}
+                      onChange={(event) => setIdentifier(event.target.value)}
+                      required
+                    />
+                  </div>
+                </label>
 
-              <Link to="/login" className="login-forgot" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', justifyContent: 'center' }}>
-                <ArrowLeft size={15} /> Back to login
-              </Link>
-            </form>
+                <button
+                  className="pw-submit"
+                  type="submit"
+                  disabled={submitting || !identifier.trim()}
+                >
+                  {submitting && (
+                    <LoaderCircle size={17} className="pw-spin" aria-hidden="true" />
+                  )}
+                  {submitting ? 'Sending' : 'Send reset link'}
+                </button>
+
+                <Link to="/login" className="pw-back">
+                  <ArrowLeft size={15} aria-hidden="true" /> Back to login
+                </Link>
+              </form>
+            </>
           )}
         </div>
       </section>

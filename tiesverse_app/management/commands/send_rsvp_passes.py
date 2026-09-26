@@ -68,12 +68,16 @@ def build(person_name, event, date, venue, blocks, note=''):
         heading=f'Your entry pass, {escape(first)}',
         paragraphs=[
             f'Your seat at <strong>{escape(event)}</strong> is confirmed.',
-            'Please have the QR code below ready at the entrance. On your '
-            'phone is fine. It is scanned once on arrival.',
+            'Please have the QR code below ready at the entrance.',
+            # The window is the single most useful line in this mail: a guest
+            # who arrives at 4:25 has missed registration entirely.
+            'Registration is open from <strong>3:30 PM to 4:15 PM</strong>. '
+            'Please be on time.',
         ] + ([note] if note else []),
         info_rows=[('Event', escape(event)), ('Date', escape(date)),
+                   ('Registration', '3:30 PM to 4:15 PM'),
                    ('Venue', escape(venue))],
-        footer_note='Please arrive a few minutes early so we can admit you without a queue.',
+        footer_note='Registration closes at 4:15 PM, so please allow time to reach the venue.',
         preheader=f'Your entry pass for {event}',
     )
     # The QR goes directly above the sign-off, after the details box.
@@ -110,7 +114,10 @@ class Command(BaseCommand):
 
         recs = list(DataRecord.objects.filter(store=store).order_by('id'))
         event = str((recs[0].data or {}).get('event') or store.name) if recs else store.name
-        date = 'Tuesday, 22 September 2026, 4:00 PM'
+        # No start time here: the Registration row below carries the only
+        # time that matters to a guest, and two times in one box invites
+        # somebody to arrive at the wrong one.
+        date = 'Tuesday, 22 September 2026'
         venue = 'Constitution Club of India, New Delhi'
 
         planned, skipped = [], []
@@ -119,6 +126,12 @@ class Command(BaseCommand):
             main_to = str(d.get('email') or '').strip()
             gname = str(d.get('guest_name') or '').strip()
             gmail = str(d.get('guest_email') or '').strip()
+
+            # A queued or declined booking holds NO seat, so it must never be
+            # sent a working pass: this mailer predates the waiting list and
+            # would otherwise contradict the note those people were sent.
+            if d.get('waitlisted') or d.get('waitlist_rejected'):
+                continue
 
             if not EMAIL_RE.match(main_to):
                 skipped.append((r.id, main_to, 'registrant address is not usable'))

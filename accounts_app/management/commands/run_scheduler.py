@@ -245,6 +245,7 @@ LANES = [
     # interval lanes — the old noisy crontab, minus the cold starts
     Lane('flush_mail_outbox', 'flush_mail_outbox', interval=10),
     Lane('ingest_portal_mail', 'ingest_portal_mail', interval=120),
+    Lane('send_custom_webinar_reminders', 'send_webinar_reminders', interval=60, args=('--custom-only',)),
     Lane('send_webinar_reminders', 'send_webinar_reminders', interval=600),
     # Certificates go out by themselves N hours after a webinar ends.
     Lane('send_webinar_certificates', 'send_webinar_certificates', interval=900, timeout=600),

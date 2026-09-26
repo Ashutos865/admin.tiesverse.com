@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     webinar_certificates,
     webinar_auto_certificates,
+    webinar_custom_reminders,
     join_info, join_check, join_click,
     webinar_registration_qr,
     WebinarEventViewSet, CalendarEventViewSet,
@@ -86,6 +87,7 @@ urlpatterns = [
     path('send-history/', webinar_send_history, name='webinar-send-history'),
     path('certificates/', webinar_certificates, name='webinar-certificates'),
     path('auto-certificates/', webinar_auto_certificates, name='webinar-auto-certificates'),
+    path('custom-reminders/', webinar_custom_reminders, name='webinar-custom-reminders'),
     # The public Join Page: info, seat check, Join Now (records attendance).
     path('join/<slug:slug>/', join_info, name='webinar-join-info'),
     path('join/<slug:slug>/check/', join_check, name='webinar-join-check'),

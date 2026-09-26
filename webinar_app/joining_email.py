@@ -22,6 +22,7 @@ import time as _time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -32,12 +33,11 @@ DB = 'turso_db'
 TEMPLATE_KEY = 'custom_webinar_joining_link'
 SEND_GAP_SECONDS = 0.1
 
-INTRO_CONFIRMED = ('Thank you for registering. Your seat is confirmed, and here is your joining link. '
-                   'Keep this email handy — you will use the same link on the day.')
-INTRO_24H = ('A quick reminder that the session is tomorrow. Here is your joining link — the same one '
-             'as in your confirmation, in case it is easier to find here.')
-INTRO_1H = ('We go live in about an hour. Here is your joining link — join a few minutes early so we '
-            'can start on time.')
+INTRO_CONFIRMED = ('Thank you for registering. Your seat is confirmed, and your joining link is below. '
+                   'Keep this email handy for the day of the event.')
+INTRO_24H = ('This is a reminder that the session begins soon. Your joining link is below. '
+             'Please join a few minutes early so we can begin on time.')
+INTRO_1H = ('The session begins in about an hour. Use the joining link below and arrive a few minutes early.')
 
 HTML = r'''<!DOCTYPE html>
 <html lang="en">
@@ -46,74 +46,80 @@ HTML = r'''<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{headline}}</title>
 </head>
-<body style="margin: 0; padding: 30px 15px; background-color: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
-  <div style="max-width: 520px; margin: 0 auto; background-color: #0d0f12; border-radius: 28px; padding: 32px 20px 24px 20px; box-sizing: border-box;">
-    <div style="text-align: center; margin-bottom: 24px;">
-      <span style="font-size: 24px; font-weight: 800; color: #ffffff; letter-spacing: -0.5px;">.ties</span><span style="font-size: 24px; font-weight: 800; color: #ea580c; letter-spacing: -0.5px;">verse</span>
-    </div>
-    <div style="background-color: #ffffff; border-radius: 20px; padding: 32px 28px; text-align: left; box-sizing: border-box;">
-      <p style="color: #ea580c; font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; margin: 0 0 14px 0;">
-        WEBINAR &middot; {{headline}}
-      </p>
-      <h1 style="color: #09090b; font-size: 20px; font-weight: 700; line-height: 1.35; margin: 0 0 18px 0;">{{topic}}</h1>
-      <p style="color: #3f3f46; font-size: 14px; line-height: 1.6; margin: 0 0 16px 0;">Dear {{name}},</p>
-      <p style="color: #52525b; font-size: 14px; line-height: 1.6; margin: 0 0 20px 0;">{{intro}}</p>
+<body style="margin:0;padding:0;background-color:#f5f5f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;background-color:#f5f5f4;">
+    <tr>
+      <td align="center" style="padding:28px 12px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:580px;background-color:#ffffff;border:1px solid #e7e5e4;border-collapse:separate;">
+          <tr>
+            <td style="padding:24px 28px 18px;border-bottom:1px solid #e7e5e4;">
+              <p style="margin:0;font-size:18px;line-height:1.2;font-weight:700;color:#18181b;">Tiesverse <span style="color:#ea580c;">Events</span></p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+      <p style="color:#c2410c;font-size:11px;font-weight:700;letter-spacing:0;text-transform:uppercase;margin:0 0 12px;">{{headline}}</p>
+      <h1 style="color:#18181b;font-size:22px;font-weight:700;line-height:1.35;margin:0 0 20px;">{{topic}}</h1>
+      <p style="color:#3f3f46;font-size:15px;line-height:1.65;margin:0 0 14px;">Dear {{name}},</p>
+      <p style="color:#52525b;font-size:15px;line-height:1.65;margin:0 0 22px;">{{intro}}</p>
 
-      <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 14px; color: #3f3f46;">
+      <table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:24px;font-size:14px;color:#3f3f46;">
         <tr>
-          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; vertical-align: top; width: 85px;"><strong style="color: #18181b;">Date:</strong></td>
-          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; color: #52525b;">{{date}}</td>
+          <td style="padding:9px 12px 9px 0;border-bottom:1px solid #e7e5e4;vertical-align:top;width:78px;"><strong style="color:#18181b;">Date</strong></td>
+          <td style="padding:9px 0;border-bottom:1px solid #e7e5e4;color:#52525b;">{{date}}</td>
         </tr>
         <tr>
-          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; vertical-align: top;"><strong style="color: #18181b;">Time:</strong></td>
-          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; color: #52525b;">{{time}}</td>
+          <td style="padding:9px 12px 9px 0;border-bottom:1px solid #e7e5e4;vertical-align:top;"><strong style="color:#18181b;">Time</strong></td>
+          <td style="padding:9px 0;border-bottom:1px solid #e7e5e4;color:#52525b;">{{time}}</td>
         </tr>
         <tr>
-          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; vertical-align: top;"><strong style="color: #18181b;">Where:</strong></td>
-          <td style="padding: 8px 0; border-bottom: 1px solid #f4f4f5; color: #52525b;">{{where}}</td>
+          <td style="padding:9px 12px 9px 0;border-bottom:1px solid #e7e5e4;vertical-align:top;"><strong style="color:#18181b;">Where</strong></td>
+          <td style="padding:9px 0;border-bottom:1px solid #e7e5e4;color:#52525b;">{{where}}</td>
         </tr>
         <tr>
-          <td style="padding: 8px 0; vertical-align: top;"><strong style="color: #18181b;">Speakers:</strong></td>
-          <td style="padding: 8px 0; color: #52525b; line-height: 1.5;">{{speakers}}</td>
+          <td style="padding:9px 12px 0 0;vertical-align:top;"><strong style="color:#18181b;">Speakers</strong></td>
+          <td style="padding:9px 0 0;color:#52525b;line-height:1.55;">{{speakers}}</td>
         </tr>
       </table>
 
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin-bottom: 14px;">
+      <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin:0 0 14px;">
         <tr>
-          <td style="border-radius: 10px; background-color: #09090b;">
+          <td style="background-color:#18181b;">
             <a href="{{join_link}}" target="_blank"
-               style="display: inline-block; padding: 13px 26px; font-size: 14px; font-weight: 600; color: #ffffff; text-decoration: none; border-radius: 10px; text-align: center;">
-               Join on Google Meet
+               style="display:inline-block;padding:13px 24px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;text-align:center;">
+               Open your joining page
             </a>
           </td>
         </tr>
       </table>
-      <p style="color: #52525b; font-size: 13px; line-height: 1.6; margin: 0 0 24px 0;">
+      <p style="color:#71717a;font-size:12px;line-height:1.6;margin:0 0 24px;">
         Or copy this link into your browser:<br>
-        <a href="{{join_link}}" style="color: #ea580c; font-family: Menlo, Consolas, monospace; font-size: 13px; word-break: break-all;">{{join_link}}</a>
+        <a href="{{join_link}}" style="color:#c2410c;font-family:Menlo,Consolas,monospace;font-size:12px;word-break:break-all;">{{join_link}}</a>
       </p>
 
-      <div style="background-color: #fff7ed; border-radius: 12px; padding: 14px 16px; margin-bottom: 24px;">
-        <p style="color: #9a3412; font-size: 12px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; margin: 0 0 8px 0;">Before you join</p>
-        <ul style="margin: 0; padding-left: 18px; color: #52525b; font-size: 13px; line-height: 1.7;">
-          <li>Join 5 minutes early so we can start on time.</li>
+      <div style="border-left:3px solid #fb923c;padding:2px 0 2px 14px;margin:0 0 24px;">
+        <p style="color:#7c2d12;font-size:12px;font-weight:700;text-transform:uppercase;margin:0 0 7px;">Before you join</p>
+        <ul style="margin:0;padding-left:18px;color:#52525b;font-size:13px;line-height:1.7;">
+          <li>Open the joining page and enter the email address you registered with.</li>
+          <li>The Join Now button becomes available 5 minutes before the session.</li>
           <li>Use the Google account you registered with, so the host recognises you.</li>
           <li>Keep your microphone muted; put questions for the speakers in the chat.</li>
-          <li>This link is personal to your registration &mdash; please do not forward it.</li>
+          <li>Access is available to confirmed participants.</li>
         </ul>
       </div>
 
-      <hr style="border: none; border-top: 1px solid #f4f4f5; margin: 24px 0 16px 0;">
-      <p style="margin: 0; font-size: 13px; color: #71717a;">See you there,</p>
-      <p style="margin: 3px 0 0 0; font-size: 14px; font-weight: 700; color: #18181b;">Tiesverse Team</p>
-    </div>
-    <div style="text-align: center; margin: 18px 0 0 0;">
-      <p style="font-size: 11px; color: #71717a; margin: 0 0 6px 0;">
-        Questions? Write to <a href="mailto:support@tiesverse.com" style="color: #ea580c; text-decoration: underline;">support@tiesverse.com</a>
+      <p style="margin:0 0 5px;font-size:14px;color:#3f3f46;">See you there,</p>
+      <p style="margin:0 0 22px;font-size:14px;font-weight:700;color:#18181b;">Tiesverse Events</p>
+      <p style="margin:0;padding-top:18px;border-top:1px solid #e7e5e4;font-size:12px;line-height:1.6;color:#71717a;">
+        Questions about joining? Reply to this email or write to
+        <a href="mailto:hello@tiesverse.com" style="color:#c2410c;text-decoration:underline;">hello@tiesverse.com</a>.
       </p>
-      <p style="font-size: 11px; color: #71717a; margin: 0;">This is an automated message. Please do not reply directly to this address.</p>
-    </div>
-  </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>
 '''
@@ -137,11 +143,11 @@ def ensure_template():
         key=TEMPLATE_KEY,
         defaults=dict(
             name='Webinar — Joining link',
-            description=('Confirmation and reminders that carry the Meet link, on the invitation’s layout. '
+            description=('Transactional confirmation and reminders that carry the joining link. '
                          'Sent automatically on confirmation, 24 h before and 1 h before. Tokens: name, headline, '
                          'intro, topic, date, time, where, speakers, join_link.'),
-            subject='{{headline}}: {{topic}} · {{date_short}}, {{time}}',
-            from_name='Tiesverse', from_email='webinar@tiesverse.com',
+            subject='{{headline}}: {{topic}}',
+            from_name='Tiesverse Events', from_email='webinar@tiesverse.com',
             body_html=HTML, is_enabled=True, allow_attachment=False, is_custom=True, html_mode=True,
             variables=VARIABLES,
         ))
@@ -260,10 +266,13 @@ def render(ev, name, headline, intro):
     return tpl, render_tokens(tpl.subject, ctx), render_tokens(tpl.body_html, ctx)
 
 
-def send(ev, to_email, name, headline, intro, *, context, marketing=True, log=True, sent_by='webinar_auto'):
-    """Send one joining-link email. Returns (ok, subject, error). Reminders are
-    marketing-adjacent and carry the unsubscribe headers; a confirmation is
-    transactional and does not."""
+def send(ev, to_email, name, headline, intro, *, context, marketing=False, log=True, sent_by='webinar_auto'):
+    """Send one joining-link email. Returns (ok, subject, error).
+
+    Confirmation and reminder messages are transactional: the recipient asked
+    for them by registering, and the link is needed to attend. ``marketing`` is
+    available only for a caller that deliberately adds promotional content.
+    """
     from config.email_templates import resolve_from
     from config.email_utils import send_email
     from accounts_app.models import EmailSendLog, MailContact
@@ -284,7 +293,11 @@ def send(ev, to_email, name, headline, intro, *, context, marketing=True, log=Tr
                 body = body.replace('</body>', footer + '</body>', 1) if '</body>' in body else body + footer
         except Exception:  # noqa: BLE001
             pass
-    res = send_email(to_email, subject, body, from_email=resolve_from(tpl), enabled=True, detailed=True, headers=headers)
+    reply_to = getattr(settings, 'WEBINAR_REPLY_TO_EMAIL', 'hello@tiesverse.com')
+    res = send_email(
+        to_email, subject, body, from_email=resolve_from(tpl), enabled=True,
+        detailed=True, headers=headers, reply_to=reply_to,
+    )
     ok = bool(res.get('ok')) if isinstance(res, dict) else bool(res)
     msg_id = (res.get('message_id') if isinstance(res, dict) else '') or ''
     err = (res.get('error') if isinstance(res, dict) else '') or ''
@@ -302,7 +315,7 @@ def send(ev, to_email, name, headline, intro, *, context, marketing=True, log=Tr
 def already_sent(ev, context):
     from accounts_app.models import EmailSendLog
     return {e.strip().lower() for e in EmailSendLog.objects
-            .filter(context=context, event_key=slugify(ev.title), status='sent')
+            .filter(context=context, event_key=slugify(ev.title), status__in=('sent', 'delivered'))
             .values_list('recipient_email', flat=True)}
 
 
@@ -333,7 +346,9 @@ def send_to_confirmed(ev, headline, intro, *, context, dry_run=False, out=print)
     for em, name in todo:
         if dry_run:
             continue
-        ok, _subject, err = send(ev, em, name, headline, intro, context=context)
+        ok, _subject, err = send(
+            ev, em, name, headline, intro, context=context, marketing=False,
+        )
         sent += 1 if ok else 0
         failed += 0 if ok else 1
         if not ok:
