@@ -1,6 +1,6 @@
 # Instagram to YouTube: local setup and launch gates
 
-**Status (27 September 2026):** Implemented locally, disabled by default. No accounts connected, API authorization tested, uploads made, deployment, or GitHub push. Do not enable the scheduler lane or worker until the launch checks below pass.
+**Status (28 September 2026):** The admin UI and API are deployed, and the feature code is pushed to GitHub. Server-side credential encryption is configured and migrations through `0014` are applied. Publishing remains disabled; no provider accounts are connected, the VPS does not yet have FFmpeg/FFprobe, and no real provider authorization or upload has been tested. Do not enable discovery or start the worker until the launch checks below pass. See [the release record](2026-09-28-SOCIAL-PUBLISHING-RELEASE.md).
 
 ## How it works
 
