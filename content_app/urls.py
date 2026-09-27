@@ -4,6 +4,12 @@ from rest_framework.routers import SimpleRouter
 from .app_download import app_download, app_info
 from .broadcast import PushBroadcastView, PushRecipientsView
 from .push_diag import PushDiagView
+from .social_views import SocialItemView, SocialQueueView, SocialSyncView
+from .social_connection_views import (
+    SocialAccountDisconnectView, SocialConnectionsView, SocialOAuthAppView,
+    SocialOAuthCallbackView, SocialOAuthStartView, SocialRouteDetailView,
+    SocialRouteListView,
+)
 from .views import (
     ContentAccessAdminView, ContentMyAccessView,
     ContentActivityView, ContentArchiveView, ContentBoardView,
@@ -20,6 +26,16 @@ router.register(r'items', ContentItemViewSet, basename='content-item')
 router.register(r'categories', ContentCategoryViewSet, basename='content-category')
 
 urlpatterns = [
+    path('social/', SocialQueueView.as_view(), name='social-queue'),
+    path('social/sync/', SocialSyncView.as_view(), name='social-sync'),
+    path('social/connections/', SocialConnectionsView.as_view(), name='social-connections'),
+    path('social/apps/<str:provider>/', SocialOAuthAppView.as_view(), name='social-oauth-app'),
+    path('social/oauth/<str:provider>/start/', SocialOAuthStartView.as_view(), name='social-oauth-start'),
+    path('social/oauth/<str:provider>/callback/', SocialOAuthCallbackView.as_view(), name='social-oauth-callback'),
+    path('social/routes/', SocialRouteListView.as_view(), name='social-routes'),
+    path('social/routes/<int:pk>/', SocialRouteDetailView.as_view(), name='social-route-detail'),
+    path('social/accounts/<int:pk>/disconnect/', SocialAccountDisconnectView.as_view(), name='social-disconnect'),
+    path('social/<int:pk>/<str:action>/', SocialItemView.as_view(), name='social-item'),
     path('board/', ContentBoardView.as_view(), name='content-board'),
     # Who is assigned how much, by track. Read-only.
     path('workload/', ContentWorkloadView.as_view(), name='content-workload'),

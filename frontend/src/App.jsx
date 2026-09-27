@@ -95,6 +95,7 @@ const MailAdmin = lazy(() => import('./pages/Mail/MailAdmin.jsx'));
 
 // Content Calendar
 const ContentCalendar = lazy(() => import('./pages/Content/ContentCalendar.jsx'));
+const SocialPublishing = lazy(() => import('./pages/Content/SocialPublishing.jsx'));
 
 // Finance (advisory / finance / superadmin only)
 const FinancePage = lazy(() => import('./pages/Finance/FinancePage.jsx'));
@@ -202,6 +203,7 @@ function App() {
               <Route path="/mail" element={<MailApp />} />
               <Route path="/mail/admin" element={<MailAdmin />} />
               <Route path="/content/calendar" element={<ContentCalendar />} />
+              <Route path="/content/social" element={<SocialPublishing />} />
               <Route path="/advisory/finance" element={<FinancePage />} />
 
               {/* Accounts Routes */}

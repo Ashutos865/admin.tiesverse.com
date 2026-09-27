@@ -250,6 +250,8 @@ LANES = [
     # Certificates go out by themselves N hours after a webinar ends.
     Lane('send_webinar_certificates', 'send_webinar_certificates', interval=900, timeout=600),
     Lane('poll_nimble_monitor', 'poll_nimble_monitor', interval=900, timeout=600),
+    # Only discovery runs here. Rendering/uploads belong to run_social_worker.
+    Lane('sync_instagram_posts', 'sync_instagram_posts', interval=900, timeout=120),
     Lane('flip_past_events', 'flip_past_events', interval=3600),
     # Right behind flip_past_events: once an event is marked past, forget who
     # each sharer brought while keeping how many (purge_share_referrals).

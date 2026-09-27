@@ -234,6 +234,7 @@ export const portals = [
     links: [
       { name: 'Calendar', path: '/content/calendar', icon: CalendarDays, calendarAccess: true },
       { name: 'Workload', path: '/content/calendar?view=workload', icon: BarChart3, calendarAccess: true },
+      { name: 'Social Publishing', path: '/content/social', icon: Video, perms: [], superuserOnly: true },
       { name: 'Notifications', path: '/content/notifications', icon: Bell, perms: [], superuserOnly: true },
       // Superusers (and the Content lead, by URL) grant who may edit the board.
       { name: 'Portal Access', path: '/content/access', icon: ShieldCheck, perms: [], superuserOnly: true },

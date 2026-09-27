@@ -1052,6 +1052,17 @@ export const deleteContentItem     = (id)         => adminFetch(`/api/content/it
 export const moveContentItem       = (id, data)   => adminFetch(`/api/content/items/${id}/move`, 'POST', data);
 export const rescheduleContentItem = (id, date)   => adminFetch(`/api/content/items/${id}/reschedule`, 'POST', { release_date: date });
 export const getContentActivity    = (id)         => adminFetch(`/api/content/items/${id}/activity`);
+export const getSocialQueue        = (status = 'review', page = 1) => adminFetch(`/api/content/social/?status=${encodeURIComponent(status)}&page=${page}`);
+export const syncSocialQueue       = ()           => adminFetch('/api/content/social/sync/', 'POST', {});
+export const getSocialConnections  = ()           => adminFetch('/api/content/social/connections/');
+export const saveSocialApp         = (provider, data) => adminFetch(`/api/content/social/apps/${provider}/`, 'POST', data);
+export const startSocialOAuth      = (provider)   => adminFetch(`/api/content/social/oauth/${provider}/start/`, 'POST', {});
+export const createSocialRoute     = (data)       => adminFetch('/api/content/social/routes/', 'POST', data);
+export const updateSocialRoute     = (id, data)   => adminFetch(`/api/content/social/routes/${id}/`, 'PATCH', data);
+export const deleteSocialRoute     = (id)         => adminFetch(`/api/content/social/routes/${id}/`, 'DELETE');
+export const disconnectSocialAccount = (id)       => adminFetch(`/api/content/social/accounts/${id}/disconnect/`, 'POST', {});
+export const socialItemAction      = (id, action, body = {}) =>
+    adminFetch(`/api/content/social/${id}/${action}/`, 'POST', body);
 export const addContentComment     = (id, text)   => adminFetch(`/api/content/items/${id}/activity/`, 'POST', { text }).catch((e) => ({ error: e?.message || 'Could not post the comment.' }));
 export const getMyNotificationPrefs    = ()      => adminFetch('/api/career/me/notifications');
 export const updateMyNotificationPrefs = (data)  => adminFetch('/api/career/me/notifications', 'PATCH', data);

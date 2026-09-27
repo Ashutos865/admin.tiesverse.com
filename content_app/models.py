@@ -150,6 +150,125 @@ class ContentItem(models.Model):
         return f'{self.title} [{self.status}]'
 
 
+class SocialOAuthApp(models.Model):
+    provider = models.CharField(max_length=16, unique=True, choices=[
+        ('instagram', 'Instagram'), ('youtube', 'YouTube')])
+    client_id = models.CharField(max_length=300)
+    client_secret_encrypted = models.TextField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_oauth_apps'
+
+
+class SocialAccount(models.Model):
+    provider = models.CharField(max_length=16, choices=[
+        ('instagram', 'Instagram'), ('youtube', 'YouTube')])
+    provider_id = models.CharField(max_length=100)
+    display_name = models.CharField(max_length=200)
+    access_token_encrypted = models.TextField(blank=True)
+    refresh_token_encrypted = models.TextField(blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    connected = models.BooleanField(default=True)
+    connected_at = models.DateTimeField(auto_now_add=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_accounts'
+        constraints = [models.UniqueConstraint(
+            fields=['provider', 'provider_id'], name='unique_social_provider_account')]
+
+    def __str__(self):
+        return f'{self.provider}: {self.display_name}'
+
+
+class SocialRoute(models.Model):
+    source = models.ForeignKey(SocialAccount, on_delete=models.PROTECT,
+                               related_name='outgoing_routes')
+    destination = models.ForeignKey(SocialAccount, on_delete=models.PROTECT,
+                                    related_name='incoming_routes')
+    enabled = models.BooleanField(default=False)
+    enabled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'content_social_routes'
+        constraints = [models.UniqueConstraint(
+            fields=['source', 'destination'], name='unique_social_route')]
+
+
+class SocialOAuthAttempt(models.Model):
+    state_digest = models.CharField(max_length=64, unique=True)
+    provider = models.CharField(max_length=16)
+    admin_user_id = models.PositiveBigIntegerField()
+    redirect_uri = models.URLField(max_length=500)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'content_social_oauth_attempts'
+
+
+class SocialPublication(models.Model):
+    """One Instagram post headed to one YouTube channel."""
+
+    STATUS_CHOICES = [
+        ('review', 'Needs review'),
+        ('approved', 'Approved'),
+        ('processing', 'Processing'),
+        ('uploaded_private', 'Uploaded privately'),
+        ('uploaded_unlisted', 'Uploaded unlisted'),
+        ('published', 'Published'),
+        ('failed', 'Needs attention'),
+        ('skipped', 'Skipped'),
+    ]
+
+    content_item = models.ForeignKey(
+        ContentItem, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='social_publications')
+    route = models.ForeignKey(SocialRoute, on_delete=models.SET_NULL, null=True,
+                              blank=True, related_name='publications')
+    instagram_account_id = models.CharField(max_length=100)
+    instagram_media_id = models.CharField(max_length=100)
+    youtube_channel_id = models.CharField(max_length=100)
+    instagram_url = models.URLField(max_length=1000, blank=True)
+    media_type = models.CharField(max_length=32)
+    instagram_caption = models.TextField(blank=True)
+    source_timestamp = models.DateTimeField(null=True, blank=True)
+    youtube_title = models.CharField(max_length=100)
+    youtube_description = models.TextField(blank=True)
+    youtube_privacy = models.CharField(max_length=8, choices=[
+        ('private', 'Private'), ('unlisted', 'Unlisted'), ('public', 'Public')], default='private')
+    made_for_kids = models.BooleanField(default=False)
+    keep_original_audio = models.BooleanField(default=False)
+    rights_confirmed = models.BooleanField(default=False)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='review', db_index=True)
+    youtube_video_id = models.CharField(max_length=100, blank=True)
+    upload_started = models.BooleanField(default=False)
+    upload_started_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=500, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    approved_by_admin = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+')
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_publications'
+        ordering = ['-created_at']
+        constraints = [models.UniqueConstraint(
+            fields=['instagram_account_id', 'instagram_media_id', 'youtube_channel_id'],
+            name='unique_social_destination')]
+        indexes = [models.Index(fields=['status', 'created_at'])]
+
+    def __str__(self):
+        return f'{self.instagram_media_id} -> {self.youtube_channel_id} ({self.status})'
+
+
 class WhatsAppLog(models.Model):
     """Every WhatsApp notification attempt — sent, skipped or failed.
 
