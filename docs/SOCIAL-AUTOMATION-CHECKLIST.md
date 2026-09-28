@@ -19,7 +19,7 @@ The earlier account/route UI is deployed. The additions below are local changes,
 - [x] Move discovery, AI, rendering, and uploads into one worker outside web requests and the mail scheduler.
 - [x] Add a worker lock, bounded FFmpeg work, upload caps, and handling for uncertain uploads/comments.
 - [x] Finish new regression tests, targeted frontend lint, and desktop/mobile browser checks. 48 distinct backend tests passed; real FFmpeg rendered the photo test; Playwright passed at 1440 and 390 pixels.
-- [ ] Record results and publish scoped source changes to the existing admin GitHub branch.
+- [x] Record results and publish scoped source changes to the existing admin GitHub branch.
 - [ ] Deploy, apply migration 0015, install FFmpeg/Instaloader, and start one limited worker.
 - [ ] Connect real accounts/key; test one private Reel, photo, and carousel.
 - [ ] Measure representative VPS memory, CPU, disk, and processing times before unattended publishing.
@@ -31,3 +31,7 @@ Ten days and five hours are editable examples, not fixed presets. Custom timing 
 The operator creates a Google OAuth client, enters its ID/secret in the admin, and authorizes each channel through Google. A Google API key alone cannot upload into a channel. The operator enters the OpenRouter key directly into the admin's password field.
 
 Setup steps, the revised prompt, limits, and release procedure are in [SOCIAL-AUTOMATION-GUIDE.md](SOCIAL-AUTOMATION-GUIDE.md).
+
+## Source publication
+
+Implementation commit `e97882c` was pushed to `TiesVerse/admin.tiesverse.com`, branch `sync/local-updates-20260927`. Unrelated Career/MyWork edits and local credential helpers were not included. This is a GitHub source update, not a production deployment. The workspace-level plan remains local.
