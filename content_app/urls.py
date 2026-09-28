@@ -5,6 +5,7 @@ from .app_download import app_download, app_info
 from .broadcast import PushBroadcastView, PushRecipientsView
 from .push_diag import PushDiagView
 from .social_views import SocialItemView, SocialQueueView, SocialSyncView
+from .social_config_views import SocialAutomationSettingsView, SocialPublicAccountView
 from .social_connection_views import (
     SocialAccountDisconnectView, SocialConnectionsView, SocialOAuthAppView,
     SocialOAuthCallbackView, SocialOAuthStartView, SocialRouteDetailView,
@@ -28,6 +29,8 @@ router.register(r'categories', ContentCategoryViewSet, basename='content-categor
 urlpatterns = [
     path('social/', SocialQueueView.as_view(), name='social-queue'),
     path('social/sync/', SocialSyncView.as_view(), name='social-sync'),
+    path('social/settings/', SocialAutomationSettingsView.as_view(), name='social-settings'),
+    path('social/public-accounts/', SocialPublicAccountView.as_view(), name='social-public-account'),
     path('social/connections/', SocialConnectionsView.as_view(), name='social-connections'),
     path('social/apps/<str:provider>/', SocialOAuthAppView.as_view(), name='social-oauth-app'),
     path('social/oauth/<str:provider>/start/', SocialOAuthStartView.as_view(), name='social-oauth-start'),

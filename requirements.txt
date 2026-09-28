@@ -18,4 +18,5 @@ cryptography>=42.0
 gunicorn>=21.2
 Pillow>=10.0
 requests>=2.31
+instaloader>=4.14,<5
 qrcode

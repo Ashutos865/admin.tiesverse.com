@@ -1,5 +1,7 @@
 # Instagram to YouTube: local setup and launch gates
 
+For the new username-source, free AI metadata, and editable timing extension, use [SOCIAL-AUTOMATION-GUIDE.md](SOCIAL-AUTOMATION-GUIDE.md). Those additions are local and awaiting their own release; this document records the earlier OAuth-only deployment.
+
 **Status (28 September 2026):** The admin UI and API are deployed, and the feature code is pushed to GitHub. Server-side credential encryption is configured and migrations through `0014` are applied. Publishing remains disabled; no provider accounts are connected, the VPS does not yet have FFmpeg/FFprobe, and no real provider authorization or upload has been tested. Do not enable discovery or start the worker until the launch checks below pass. See [the release record](2026-09-28-SOCIAL-PUBLISHING-RELEASE.md).
 
 ## How it works

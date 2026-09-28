@@ -3,13 +3,29 @@
 import re
 
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Count
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework import serializers
 
-from .models import SocialPublication
-from .social_sync import SocialConfigError, connection_status, social_settings, sync_owned_media
+from .models import SocialAutomationConfig, SocialPublication
+from .social_schedule import due_at
+from .social_sync import connection_status, social_settings
+from .social_validation import validation_response
+
+
+class PublicationMetadataSerializer(serializers.Serializer):
+    tags = serializers.ListField(child=serializers.CharField(max_length=100), max_length=20, required=False)
+    first_comment = serializers.CharField(max_length=1000, allow_blank=True, required=False)
+    media_summary = serializers.CharField(max_length=2000, allow_blank=True, required=False)
+    scheduled_for = serializers.DateTimeField(required=False, allow_null=True)
+
+    def validate_tags(self, tags):
+        if sum(len(tag) + (2 if ' ' in tag else 0) for tag in tags) + max(0, len(tags) - 1) > 500:
+            raise serializers.ValidationError('Tags must fit YouTube\'s 500-character limit.')
+        return list(dict.fromkeys(tags))
 
 
 class IsSocialAdmin(BasePermission):
@@ -46,6 +62,11 @@ def _row(item):
         'error': item.error,
         'attempts': item.attempts,
         'created_at': item.created_at,
+        **{field: getattr(item, field) for field in (
+            'alternate_titles', 'youtube_tags', 'youtube_hashtags', 'first_comment', 'media_summary',
+            'metadata_required', 'metadata_status', 'metadata_error', 'scheduled_for',
+            'uploaded_at', 'comment_error', 'youtube_comment_id')},
+        'effective_due_at': due_at(item),
     }
 
 
@@ -80,28 +101,57 @@ class SocialSyncView(APIView):
     permission_classes = [IsSocialAdmin]
 
     def post(self, request):
-        try:
-            result = sync_owned_media()
-        except (SocialConfigError, ValueError) as exc:
-            return Response({'error': str(exc)}, status=400)
-        except Exception:
-            return Response({'error': 'Instagram sync failed. Check the worker logs and account connection.'}, status=502)
-        return Response(result)
+        if not social_settings()['enabled']:
+            return Response({'error': 'Enable automation in settings first.'}, status=409)
+        config, _ = SocialAutomationConfig.objects.get_or_create(pk=1)
+        config.sync_requested_at = timezone.now()
+        config.save(update_fields=['sync_requested_at', 'updated_at'])
+        return Response({'queued': True})
 
 
 class SocialItemView(APIView):
     permission_classes = [IsSocialAdmin]
 
+    @transaction.atomic(using='turso_db')
     def post(self, request, pk, action):
         item = SocialPublication.objects.select_related('route__source', 'route__destination').filter(pk=pk).first()
         if item is None:
             return Response({'error': 'Post not found.'}, status=404)
-        if action == 'approve':
+        if action in ('generate', 'reschedule'):
+            if item.upload_started or item.status not in ('review', 'approved', 'failed') or item.metadata_status == 'processing':
+                return Response({'error': 'Wait for processing to finish before editing this post.'}, status=409)
+            serializer = PublicationMetadataSerializer(data=request.data)
+            if (error := validation_response(serializer)) is not None:
+                return error
+            values = serializer.validated_data
+            if action == 'generate':
+                item.media_summary = values.get('media_summary', item.media_summary)
+                item.metadata_required = True
+                item.metadata_status = 'pending'
+                item.metadata_error = ''
+                item.metadata_retry_at = None
+            else:
+                if not values.get('scheduled_for'):
+                    return Response({'error': 'Select an upload time.'}, status=400)
+                if item.route and item.route.ends_at and values['scheduled_for'] >= item.route.ends_at:
+                    return Response({'error': 'Upload time must be within the route window.'}, status=400)
+                item.scheduled_for = values['scheduled_for']
+            item.save()
+        elif action == 'approve':
             if (not item.route or not item.route.enabled or not item.route.source.connected
                     or not item.route.destination.connected):
                 return Response({'error': 'Connect and enable this route before approval.'}, status=409)
             if item.upload_started or item.status not in ('review', 'failed'):
                 return Response({'error': 'This post cannot be approved again.'}, status=409)
+            if item.metadata_required and item.metadata_status != 'ready':
+                return Response({'error': 'Generate and review the AI metadata before approving.'}, status=409)
+            serializer = PublicationMetadataSerializer(data=request.data)
+            if (error := validation_response(serializer)) is not None:
+                return error
+            values = serializer.validated_data
+            if (values.get('scheduled_for') and item.route.ends_at
+                    and values['scheduled_for'] >= item.route.ends_at):
+                return Response({'error': 'Upload time must be within the route window.'}, status=400)
             title = str(request.data.get('title') or '').strip()
             description = str(request.data.get('description') or '').strip()
             if (not title or len(title) > 100 or len(description.encode('utf-8')) > 5000
@@ -119,6 +169,10 @@ class SocialItemView(APIView):
                 return Response({'error': 'Confirm cross-platform rights to the original audio.'}, status=400)
             item.youtube_title = title
             item.youtube_description = description
+            item.youtube_tags = values.get('tags', item.youtube_tags)
+            item.first_comment = values.get('first_comment', item.first_comment)
+            item.media_summary = values.get('media_summary', item.media_summary)
+            item.scheduled_for = values.get('scheduled_for') or item.scheduled_for
             item.youtube_privacy = privacy
             item.made_for_kids = request.data.get('made_for_kids') is True
             item.keep_original_audio = keep_audio
@@ -132,7 +186,9 @@ class SocialItemView(APIView):
             if item.upload_started or item.status not in ('review', 'failed', 'approved'):
                 return Response({'error': 'An upload may already exist. Check YouTube Studio.'}, status=409)
             item.status = 'skipped'
-            item.save(update_fields=['status', 'updated_at'])
+            item.metadata_status = 'pending'
+            item.metadata_claimed_at = None
+            item.save(update_fields=['status', 'metadata_status', 'metadata_claimed_at', 'updated_at'])
         elif action == 'retry':
             if item.status != 'failed' or item.upload_started:
                 return Response({'error': 'Check YouTube Studio before resolving an attempted upload.'}, status=409)

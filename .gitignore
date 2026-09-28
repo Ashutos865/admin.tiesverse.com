@@ -233,3 +233,4 @@ cert_fonts/
 frontend/dist_new/
 # Local-only compressed event gallery assets.
 .local-gallery/
+.social-worker.lock

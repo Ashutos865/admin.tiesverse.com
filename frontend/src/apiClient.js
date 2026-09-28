@@ -1056,7 +1056,10 @@ export const getSocialQueue        = (status = 'review', page = 1) => adminFetch
 export const syncSocialQueue       = ()           => adminFetch('/api/content/social/sync/', 'POST', {});
 export const getSocialConnections  = ()           => adminFetch('/api/content/social/connections/');
 export const saveSocialApp         = (provider, data) => adminFetch(`/api/content/social/apps/${provider}/`, 'POST', data);
-export const startSocialOAuth      = (provider)   => adminFetch(`/api/content/social/oauth/${provider}/start/`, 'POST', {});
+export const startSocialOAuth      = (provider, data = {}) => adminFetch(`/api/content/social/oauth/${provider}/start/`, 'POST', data);
+export const getSocialSettings     = () => adminFetch('/api/content/social/settings/');
+export const saveSocialSettings    = (data) => adminFetch('/api/content/social/settings/', 'PATCH', data);
+export const addPublicSocialAccount = (profile) => adminFetch('/api/content/social/public-accounts/', 'POST', { profile });
 export const createSocialRoute     = (data)       => adminFetch('/api/content/social/routes/', 'POST', data);
 export const updateSocialRoute     = (id, data)   => adminFetch(`/api/content/social/routes/${id}/`, 'PATCH', data);
 export const deleteSocialRoute     = (id)         => adminFetch(`/api/content/social/routes/${id}/`, 'DELETE');

@@ -6,6 +6,8 @@ import secrets
 from urllib.parse import urlparse
 
 import requests
+from rest_framework import serializers
+from django.db import transaction
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.http import HttpResponse
@@ -22,13 +24,17 @@ from .social_connections import (
 )
 from .social_errors import SocialConfigError
 from .social_views import IsSocialAdmin
+from .social_schedule import reserve_slot
+from .social_validation import validation_response
 
 
 def _account_row(account):
     return {'id': account.pk, 'provider': account.provider,
             'provider_id': account.provider_id, 'display_name': account.display_name,
             'connected': account.connected, 'expires_at': account.expires_at,
-            'last_synced_at': account.last_synced_at}
+            'last_synced_at': account.last_synced_at, 'source_mode': account.source_mode,
+            'username': account.username, 'connection_error': account.connection_error,
+            'comment_access': 'https://www.googleapis.com/auth/youtube.force-ssl' in account.oauth_scopes}
 
 
 def _route_row(route):
@@ -37,7 +43,28 @@ def _route_row(route):
             'destination_id': route.destination_id,
             'destination_name': route.destination.display_name,
             'enabled': route.enabled, 'enabled_at': route.enabled_at,
-            'publication_count': route.publications.count()}
+            'publication_count': route.publications.count(),
+            'comment_access': 'https://www.googleapis.com/auth/youtube.force-ssl' in route.destination.oauth_scopes,
+            **{field: getattr(route, field) for field in (
+                'starts_at', 'ends_at', 'interval_minutes', 'next_slot_at', 'last_uploaded_at',
+                'rewrite_metadata', 'editorial_context', 'auto_approve', 'rights_confirmed',
+                'keep_original_audio', 'youtube_privacy', 'made_for_kids', 'post_first_comment')}}
+
+
+class RouteSettingsSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField(required=False)
+    starts_at = serializers.DateTimeField(required=False, allow_null=True)
+    ends_at = serializers.DateTimeField(required=False, allow_null=True)
+    interval_minutes = serializers.IntegerField(min_value=0, max_value=525600, required=False)
+    rewrite_metadata = serializers.BooleanField(required=False)
+    editorial_context = serializers.CharField(max_length=2000, allow_blank=True, required=False)
+    auto_approve = serializers.BooleanField(required=False)
+    rights_confirmed = serializers.BooleanField(required=False)
+    keep_original_audio = serializers.BooleanField(required=False)
+    youtube_privacy = serializers.ChoiceField(choices=['private', 'unlisted', 'public'], required=False)
+    made_for_kids = serializers.BooleanField(required=False)
+    post_first_comment = serializers.BooleanField(required=False)
+    reschedule_pending = serializers.BooleanField(required=False)
 
 
 def _callback_url(request, provider):
@@ -87,7 +114,7 @@ class SocialOAuthAppView(APIView):
         SocialOAuthApp.objects.update_or_create(provider=provider, defaults={
             'client_id': client_id, 'client_secret_encrypted': encrypted})
         if existing:
-            for account in SocialAccount.objects.filter(provider=provider, connected=True):
+            for account in SocialAccount.objects.filter(provider=provider, connected=True, source_mode='oauth'):
                 _disconnect_account(account)
         return Response({'configured': True, 'reconnect_required': existing})
 
@@ -100,7 +127,7 @@ class SocialOAuthStartView(APIView):
             return Response({'error': 'Unknown provider.'}, status=404)
         try:
             url = start_authorization(provider, request.user.pk,
-                                      _callback_url(request, provider))
+                                      _callback_url(request, provider), comments=request.data.get('comments') is True)
         except SocialConfigError as exc:
             return Response({'error': str(exc)}, status=400)
         return Response({'authorization_url': url})
@@ -188,13 +215,34 @@ class SocialRouteListView(APIView):
 class SocialRouteDetailView(APIView):
     permission_classes = [IsSocialAdmin]
 
+    @transaction.atomic(using='turso_db')
     def patch(self, request, pk):
         route = SocialRoute.objects.select_related('source', 'destination').filter(pk=pk).first()
         if not route:
             return Response({'error': 'Route not found.'}, status=404)
-        enabled = request.data.get('enabled')
-        if not isinstance(enabled, bool):
-            return Response({'error': 'Send enabled as true or false.'}, status=400)
+        serializer = RouteSettingsSerializer(data=request.data)
+        if (error := validation_response(serializer)) is not None:
+            return error
+        values = dict(serializer.validated_data)
+        reschedule = values.pop('reschedule_pending', False)
+        enabled = values.pop('enabled', route.enabled)
+        starts_at = values.get('starts_at', route.starts_at)
+        ends_at = values.get('ends_at', route.ends_at)
+        if ends_at and ends_at <= (starts_at or timezone.now()):
+            return Response({'error': 'End time must be after the start time.'}, status=400)
+        auto = values.get('auto_approve', route.auto_approve)
+        rights = values.get('rights_confirmed', route.rights_confirmed)
+        if auto and not rights:
+            return Response({'error': 'Confirm publishing rights before enabling automatic approval.'}, status=400)
+        if values.get('keep_original_audio', route.keep_original_audio) and not rights:
+            return Response({'error': 'Confirm media and cross-platform audio rights before keeping audio.'}, status=400)
+        if values.get('youtube_privacy', route.youtube_privacy) == 'public':
+            from .social_sync import social_settings
+            if not social_settings()['public_allowed']:
+                return Response({'error': 'Public uploads require the YouTube API audit.'}, status=403)
+        if values.get('post_first_comment', route.post_first_comment):
+            if 'https://www.googleapis.com/auth/youtube.force-ssl' not in route.destination.oauth_scopes:
+                return Response({'error': 'Reconnect the YouTube channel with comment access first.'}, status=409)
         if enabled and not route.enabled:
             if not route.source.connected or not route.destination.connected:
                 return Response({'error': 'Reconnect both accounts first.'}, status=409)
@@ -203,16 +251,32 @@ class SocialRouteDetailView(APIView):
             try:
                 app_credentials('youtube')
                 unseal(route.destination.refresh_token_encrypted)
-                unseal(route.source.access_token_encrypted)
+                if route.source.source_mode == 'oauth':
+                    unseal(route.source.access_token_encrypted)
             except SocialConfigError as exc:
                 return Response({'error': str(exc)}, status=409)
-            if not route.source.expires_at or route.source.expires_at <= timezone.now():
+            if route.source.source_mode == 'oauth' and (not route.source.expires_at or route.source.expires_at <= timezone.now()):
                 return Response({'error': 'Instagram authorization expired. Reconnect it.'}, status=409)
-            route.enabled = True
-            route.enabled_at = timezone.now()
-            route.save(update_fields=['enabled', 'enabled_at'])
-        elif not enabled and route.enabled:
-            _pause_route(route)
+        with transaction.atomic(using='turso_db'):
+            if route.publications.filter(status='processing').exists():
+                return Response({'error': 'A post is processing. Wait for it to finish before changing this route.'}, status=409)
+            if enabled and not route.enabled:
+                route.enabled = True
+                route.enabled_at = timezone.now()
+            elif not enabled and route.enabled:
+                _pause_route(route)
+            for name, value in values.items():
+                setattr(route, name, value)
+            if reschedule:
+                route.next_slot_at = None
+            route.save()
+            if reschedule:
+                pending = list(route.publications.filter(
+                    upload_started=False, status__in=('review', 'approved', 'failed')).order_by('created_at', 'pk'))
+                for item in pending:
+                    item.scheduled_for = None
+                    item.save(update_fields=['scheduled_for', 'updated_at'])
+                    reserve_slot(item)
         return Response(_route_row(route))
 
     def delete(self, request, pk):

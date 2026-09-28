@@ -15,6 +15,7 @@ from .social_errors import SocialConfigError
 
 GOOGLE_SCOPES = ('https://www.googleapis.com/auth/youtube.upload',
                  'https://www.googleapis.com/auth/youtube.readonly')
+COMMENT_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl'
 INSTAGRAM_SCOPE = 'instagram_business_basic'
 
 
@@ -48,7 +49,7 @@ def app_credentials(provider):
     return app.client_id, unseal(app.client_secret_encrypted)
 
 
-def start_authorization(provider, admin_user_id, redirect_uri):
+def start_authorization(provider, admin_user_id, redirect_uri, *, comments=False):
     client_id, _ = app_credentials(provider)
     state = secrets.token_urlsafe(32)
     SocialOAuthAttempt.objects.filter(
@@ -63,7 +64,8 @@ def start_authorization(provider, admin_user_id, redirect_uri):
         params['scope'] = INSTAGRAM_SCOPE
         return 'https://www.instagram.com/oauth/authorize?' + urlencode(params)
     if provider == 'youtube':
-        params.update({'scope': ' '.join(GOOGLE_SCOPES), 'access_type': 'offline',
+        scopes = (*GOOGLE_SCOPES, COMMENT_SCOPE) if comments else GOOGLE_SCOPES
+        params.update({'scope': ' '.join(scopes), 'access_type': 'offline',
                        'prompt': 'consent'})
         return 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(params)
     raise SocialConfigError('Unknown social provider.')
@@ -116,6 +118,7 @@ def complete_instagram(code, redirect_uri):
     account, _ = SocialAccount.objects.update_or_create(
         provider='instagram', provider_id=account_id,
         defaults={'display_name': profile.get('username') or account_id,
+                  'username': profile.get('username') or '', 'source_mode': 'oauth',
                   'access_token_encrypted': seal(token), 'refresh_token_encrypted': '',
                   'expires_at': timezone.now() + timedelta(seconds=int(long['expires_in'])),
                   'connected': True})
@@ -145,6 +148,7 @@ def complete_youtube(code, redirect_uri):
         provider='youtube', provider_id=channel_id,
         defaults={'display_name': (channel.get('snippet') or {}).get('title') or channel_id,
                   'access_token_encrypted': '', 'refresh_token_encrypted': seal(refresh),
+                  'oauth_scopes': str(token_data.get('scope') or ' '.join(GOOGLE_SCOPES)).split(),
                   'expires_at': None, 'connected': True})
     return account
 

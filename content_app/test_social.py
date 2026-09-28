@@ -51,8 +51,9 @@ class SocialMediaParsingTests(SimpleTestCase):
         self.assertEqual(_safe_media_url('https://scontent.fbcdn.net/photo'),
                          'https://scontent.fbcdn.net/photo')
 
+    @mock.patch('content_app.social_worker.social_settings', return_value={'monthly_limit': 20})
     @mock.patch('content_app.social_worker._monthly_uploads', return_value=20)
-    def test_monthly_cap_prevents_upload(self, _count):
+    def test_monthly_cap_prevents_upload(self, _count, _settings):
         with self.assertRaisesRegex(Exception, 'Monthly upload cap'):
             upload_to_youtube(SimpleNamespace(), Path('unused.mp4'))
 

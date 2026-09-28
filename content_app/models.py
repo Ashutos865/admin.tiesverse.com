@@ -172,6 +172,11 @@ class SocialAccount(models.Model):
     connected = models.BooleanField(default=True)
     connected_at = models.DateTimeField(auto_now_add=True)
     last_synced_at = models.DateTimeField(null=True, blank=True)
+    source_mode = models.CharField(max_length=16, default='oauth', choices=[
+        ('oauth', 'Official API'), ('public', 'Public profile')])
+    username = models.CharField(max_length=30, blank=True)
+    connection_error = models.CharField(max_length=350, blank=True)
+    oauth_scopes = models.JSONField(default=list, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -190,6 +195,20 @@ class SocialRoute(models.Model):
                                     related_name='incoming_routes')
     enabled = models.BooleanField(default=False)
     enabled_at = models.DateTimeField(null=True, blank=True)
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    interval_minutes = models.PositiveIntegerField(default=0)
+    next_slot_at = models.DateTimeField(null=True, blank=True)
+    last_uploaded_at = models.DateTimeField(null=True, blank=True)
+    rewrite_metadata = models.BooleanField(default=True)
+    editorial_context = models.TextField(blank=True)
+    auto_approve = models.BooleanField(default=False)
+    rights_confirmed = models.BooleanField(default=False)
+    keep_original_audio = models.BooleanField(default=False)
+    youtube_privacy = models.CharField(max_length=8, default='private', choices=[
+        ('private', 'Private'), ('unlisted', 'Unlisted'), ('public', 'Public')])
+    made_for_kids = models.BooleanField(default=False)
+    post_first_comment = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -238,6 +257,23 @@ class SocialPublication(models.Model):
     source_timestamp = models.DateTimeField(null=True, blank=True)
     youtube_title = models.CharField(max_length=100)
     youtube_description = models.TextField(blank=True)
+    alternate_titles = models.JSONField(default=list, blank=True)
+    youtube_tags = models.JSONField(default=list, blank=True)
+    youtube_hashtags = models.JSONField(default=list, blank=True)
+    first_comment = models.TextField(blank=True)
+    media_summary = models.TextField(blank=True)
+    metadata_required = models.BooleanField(default=False)
+    metadata_status = models.CharField(max_length=16, default='pending', choices=[
+        ('pending', 'Pending'), ('processing', 'Generating'), ('ready', 'Ready'),
+        ('needs_review', 'Needs context'), ('failed', 'Failed')])
+    metadata_error = models.CharField(max_length=350, blank=True)
+    metadata_claimed_at = models.DateTimeField(null=True, blank=True)
+    metadata_retry_at = models.DateTimeField(null=True, blank=True)
+    scheduled_for = models.DateTimeField(null=True, blank=True, db_index=True)
+    uploaded_at = models.DateTimeField(null=True, blank=True)
+    comment_started = models.BooleanField(default=False)
+    youtube_comment_id = models.CharField(max_length=200, blank=True)
+    comment_error = models.CharField(max_length=350, blank=True)
     youtube_privacy = models.CharField(max_length=8, choices=[
         ('private', 'Private'), ('unlisted', 'Unlisted'), ('public', 'Public')], default='private')
     made_for_kids = models.BooleanField(default=False)
@@ -267,6 +303,26 @@ class SocialPublication(models.Model):
 
     def __str__(self):
         return f'{self.instagram_media_id} -> {self.youtube_channel_id} ({self.status})'
+
+
+class SocialAutomationConfig(models.Model):
+    """The single admin-owned worker configuration. Secrets never leave the API."""
+
+    enabled = models.BooleanField(default=False)
+    sync_interval_minutes = models.PositiveSmallIntegerField(default=5)
+    monthly_upload_limit = models.PositiveIntegerField(default=20)
+    ai_model = models.CharField(max_length=200, default='openrouter/free')
+    ai_key_encrypted = models.TextField(blank=True)
+    system_prompt = models.TextField(blank=True)
+    ai_daily_limit = models.PositiveSmallIntegerField(default=20)
+    ai_usage_date = models.DateField(null=True, blank=True)
+    ai_usage_count = models.PositiveIntegerField(default=0)
+    sync_requested_at = models.DateTimeField(null=True, blank=True)
+    last_discovery_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_automation_config'
 
 
 class WhatsAppLog(models.Model):

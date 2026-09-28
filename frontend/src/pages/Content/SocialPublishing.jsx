@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, ExternalLink, Link2, RefreshCw, RotateCcw, SkipForward, Video } from 'lucide-react';
-import { API_URL, createSocialRoute, deleteSocialRoute, disconnectSocialAccount, getSocialConnections, getSocialQueue, saveSocialApp, socialItemAction, startSocialOAuth, syncSocialQueue, updateSocialRoute } from '../../apiClient';
+import { Check, ChevronLeft, ChevronRight, ExternalLink, Link2, RefreshCw, RotateCcw, Settings2, SkipForward, Sparkles, Video } from 'lucide-react';
+import { API_URL, addPublicSocialAccount, createSocialRoute, deleteSocialRoute, disconnectSocialAccount, getSocialConnections, getSocialQueue, saveSocialApp, socialItemAction, startSocialOAuth, syncSocialQueue, updateSocialRoute } from '../../apiClient';
 import SocialConnections from './SocialConnections';
+import SocialAutomationSettings from './SocialAutomationSettings';
+import { localDateTime, localTimeZone, utcDateTime } from './socialDates';
 import './SocialPublishing.css';
 
 const views = [
@@ -16,7 +18,7 @@ const views = [
 ];
 
 const dateLabel = (value) => value
-  ? new Date(value).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric' })
+  ? new Date(value).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
   : '';
 
 export default function SocialPublishing() {
@@ -60,8 +62,28 @@ export default function SocialPublishing() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => { loadConnections(); }, [loadConnections]);
+  useEffect(() => {
+    const sequence = ++loadSequence.current;
+    getSocialQueue(view, page).then((result) => {
+      if (sequence !== loadSequence.current) return;
+      if (result?.error) setNotice(result.error);
+      else setData(result);
+    }).catch(() => {
+      if (sequence === loadSequence.current) setNotice('Could not load social publishing.');
+    }).finally(() => {
+      if (sequence === loadSequence.current) setLoading(false);
+    });
+    return () => { if (sequence === loadSequence.current) loadSequence.current += 1; };
+  }, [view, page]);
+  useEffect(() => {
+    let active = true;
+    getSocialConnections().then((result) => {
+      if (!active) return;
+      if (result?.error) setNotice(result.error);
+      else setConnections(result);
+    }).catch(() => { if (active) setNotice('Could not load connected accounts.'); });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     const timer = setInterval(() => { load(true); loadConnections(); }, 30000);
     return () => clearInterval(timer);
@@ -88,6 +110,8 @@ export default function SocialPublishing() {
     madeForKids: selected?.made_for_kids || false,
     rights: false, keepAudio: selected?.keep_original_audio || false,
     audioRights: false, existingId: '',
+    tags: (selected?.youtube_tags || []).join(', '), firstComment: selected?.first_comment || '',
+    mediaSummary: selected?.media_summary || '', scheduledFor: localDateTime(selected?.scheduled_for),
   };
   const updateForm = (values) => setDraft({ ...form, ...values });
 
@@ -99,6 +123,7 @@ export default function SocialPublishing() {
       const result = await socialItemAction(selected.id, action, payload);
       if (result?.error) setNotice(result.error);
       else {
+        setDraft({});
         const nextView = action === 'approve' ? 'approved'
           : action === 'retry' ? result.status
             : action === 'resolve' ? 'uploaded_private' : view;
@@ -118,7 +143,7 @@ export default function SocialPublishing() {
     setNotice('');
     try {
       const result = await syncSocialQueue();
-      setNotice(result?.error || `${result.discovered} new post${result.discovered === 1 ? '' : 's'} added. Checked ${result.checked_accounts} of ${result.active_sources} Instagram accounts.${result.errors?.length ? ` ${result.errors.join(' ')}` : ''}`);
+      setNotice(result?.error || (result.queued ? 'Instagram check queued for the worker.' : `${result.discovered} new posts added.`));
       if (!result?.error) await load(true);
     } catch {
       setNotice('Instagram sync failed.');
@@ -141,20 +166,45 @@ export default function SocialPublishing() {
     finally { setBusy(false); }
   };
 
-  const connect = async (provider) => {
+  const connect = async (provider, options = {}) => {
     const popup = window.open('', 'tiesverse-social-oauth', 'width=540,height=740');
     if (!popup) { setNotice('Allow pop-ups for the admin site to connect an account.'); return; }
     popupRef.current = popup;
     popup.document.title = 'Connecting account';
     setBusy(true);
     try {
-      const result = await startSocialOAuth(provider);
+      const result = await startSocialOAuth(provider, options);
       if (result?.error) { popup.close(); setNotice(result.error); }
       else popup.location.replace(result.authorization_url);
     } catch {
       popup.close();
       setNotice('Could not start account connection.');
     } finally { setBusy(false); }
+  };
+
+  const addPublicAccount = async (profile) => {
+    setBusy(true);
+    try {
+      const result = await addPublicSocialAccount(profile);
+      setNotice(result?.error || 'Public source added.');
+      if (result?.error) return false;
+      await loadConnections();
+      return true;
+    } catch { setNotice('Could not add this Instagram source.'); return false; }
+    finally { setBusy(false); }
+  };
+
+  const saveRoute = async (id, values) => {
+    setBusy(true);
+    try {
+      const result = await updateSocialRoute(id, values);
+      setNotice(result?.error || 'Route settings saved.');
+      if (result?.error) return false;
+      await loadConnections();
+      await load(true);
+      return true;
+    } catch { setNotice('Could not save route settings.'); return false; }
+    finally { setBusy(false); }
   };
 
   const manageRoute = async (id, enabled) => {
@@ -232,13 +282,15 @@ export default function SocialPublishing() {
       <nav className="social-main-tabs" aria-label="Social publishing sections">
         <button type="button" className={section === 'queue' ? 'active' : ''} onClick={() => setSection('queue')}><Video size={16} /> Review queue</button>
         <button type="button" className={section === 'connections' ? 'active' : ''} onClick={() => setSection('connections')}><Link2 size={16} /> Connections & routes</button>
+        <button type="button" className={section === 'settings' ? 'active' : ''} onClick={() => setSection('settings')}><Settings2 size={16} /> Automation</button>
       </nav>
 
-      {section === 'connections' ? <SocialConnections
+      {section === 'settings' ? <SocialAutomationSettings onSaved={() => load(true)} setNotice={setNotice} /> : section === 'connections' ? <SocialConnections
         connections={connections} appDraft={appDraft} setAppDraft={setAppDraft}
         routeDraft={routeDraft} setRouteDraft={setRouteDraft} busy={busy}
         saveApp={saveApp} connect={connect} addRoute={addRoute}
         manageRoute={manageRoute} removeRoute={removeRoute} disconnect={disconnect}
+        addPublicAccount={addPublicAccount} saveRoute={saveRoute} publicAllowed={connection.public_allowed}
       /> : <>
 
       <nav className="social-tabs" aria-label="Publication status">
@@ -289,11 +341,24 @@ export default function SocialPublishing() {
 
             {!selected.route_enabled && !selected.upload_started && <div className="social-notice">This route is paused. Enable the connection before approving this post.</div>}
 
+            {selected.metadata_required && <div className="social-metadata-state"><span className={`social-state ${selected.metadata_status === 'ready' ? 'ready' : ''}`}>Metadata: {selected.metadata_status.replaceAll('_', ' ')}</span>{selected.metadata_error && <p>{selected.metadata_error}</p>}</div>}
+            {selected.scheduled_for && <p className="social-meta">Upload due: {dateLabel(selected.effective_due_at || selected.scheduled_for)}</p>}
+
             {(selected.status === 'review' || (selected.status === 'failed' && !selected.upload_started)) && <div className="social-form">
+              <label className="social-label" htmlFor="social-visual-summary">What the media shows</label>
+              <textarea id="social-visual-summary" value={form.mediaSummary} maxLength={2000} rows={2} onChange={(event) => updateForm({ mediaSummary: event.target.value })} />
+              <button type="button" className="social-button" disabled={busy || selected.metadata_status === 'processing' || !connection.enabled} onClick={() => act('generate', { media_summary: form.mediaSummary })}><Sparkles size={16} />Generate metadata</button>
               <label className="social-label" htmlFor="social-title">YouTube title</label>
               <input id="social-title" value={form.title} maxLength={100} onChange={(event) => updateForm({ title: event.target.value })} />
+              {selected.alternate_titles?.length > 0 && <div className="social-alternates">{selected.alternate_titles.map((title) => <button type="button" key={title} onClick={() => updateForm({ title })}>{title}</button>)}</div>}
               <label className="social-label" htmlFor="social-description">Description</label>
               <textarea id="social-description" value={form.description} maxLength={5000} rows={5} onChange={(event) => updateForm({ description: event.target.value })} />
+              <label className="social-label" htmlFor="social-tags">Tags, comma separated</label>
+              <textarea id="social-tags" rows={2} value={form.tags} onChange={(event) => updateForm({ tags: event.target.value })} />
+              <label className="social-label" htmlFor="social-comment">First comment draft</label>
+              <textarea id="social-comment" rows={2} maxLength={1000} value={form.firstComment} onChange={(event) => updateForm({ firstComment: event.target.value })} />
+              <label className="social-label" htmlFor="social-upload-at">Upload at, {localTimeZone}</label>
+              <input id="social-upload-at" type="datetime-local" value={form.scheduledFor} onChange={(event) => updateForm({ scheduledFor: event.target.value })} />
               <label className="social-label" htmlFor="social-privacy">YouTube visibility</label>
               <select id="social-privacy" value={form.privacy} onChange={(event) => updateForm({ privacy: event.target.value })}>
                 <option value="private">Private</option>
@@ -305,15 +370,18 @@ export default function SocialPublishing() {
               {selected.media_type === 'VIDEO' && <label className="social-check"><input type="checkbox" checked={form.keepAudio} onChange={(event) => updateForm({ keepAudio: event.target.checked, audioRights: false })} /> Keep original audio</label>}
               {form.keepAudio && <label className="social-check"><input type="checkbox" checked={form.audioRights} onChange={(event) => updateForm({ audioRights: event.target.checked })} /> I confirm the audio is licensed for YouTube</label>}
               <div className="social-actions">
-                <button type="button" className="social-button primary" disabled={busy || !selected.route_enabled || !form.rights || !form.title.trim() || (form.keepAudio && !form.audioRights)}
-                  onClick={() => act('approve', { title: form.title, description: form.description, youtube_privacy: form.privacy, made_for_kids: form.madeForKids, rights_confirmed: form.rights, keep_original_audio: form.keepAudio, audio_rights_confirmed: form.audioRights })}>
+                <button type="button" className="social-button primary" disabled={busy || !selected.route_enabled || !form.rights || !form.title.trim() || (form.keepAudio && !form.audioRights) || (selected.metadata_required && selected.metadata_status !== 'ready')}
+                  onClick={() => act('approve', { title: form.title, description: form.description, youtube_privacy: form.privacy, made_for_kids: form.madeForKids, rights_confirmed: form.rights, keep_original_audio: form.keepAudio, audio_rights_confirmed: form.audioRights, tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean), first_comment: form.firstComment, media_summary: form.mediaSummary, scheduled_for: utcDateTime(form.scheduledFor) })}>
                   <Check size={16} /> Approve {form.privacy} upload
                 </button>
                 <button type="button" className="social-button" disabled={busy} onClick={() => act('skip')}><SkipForward size={16} /> Skip</button>
               </div>
             </div>}
 
-            {selected.status === 'approved' && <div className="social-actions"><span className="social-meta">Queued for {selected.youtube_privacy} upload</span><button type="button" className="social-button" disabled={busy} onClick={() => act('skip')}><SkipForward size={16} /> Skip</button></div>}
+            {selected.status === 'approved' && <>
+              <label className="social-field">Upload at, {localTimeZone}<input type="datetime-local" value={form.scheduledFor} onChange={(event) => updateForm({ scheduledFor: event.target.value })} /></label>
+              <div className="social-actions"><button type="button" className="social-button" disabled={busy || !form.scheduledFor} onClick={() => act('reschedule', { scheduled_for: utcDateTime(form.scheduledFor) })}><Check size={16} />Save time</button><span className="social-meta">Queued for {selected.youtube_privacy} upload</span><button type="button" className="social-button" disabled={busy} onClick={() => act('skip')}><SkipForward size={16} /> Skip</button></div>
+            </>}
             {selected.status === 'processing' && <div className="social-meta">Rendering or uploading privately...</div>}
             {selected.status === 'failed' && <div className="social-failure"><strong>Needs attention</strong><p>{selected.error}</p>
               {selected.upload_started ? <div className="social-resolve"><input aria-label="Existing YouTube video ID" placeholder="YouTube video ID from Studio" value={form.existingId} onChange={(event) => updateForm({ existingId: event.target.value })} />
@@ -321,6 +389,7 @@ export default function SocialPublishing() {
                 : <button type="button" className="social-button" disabled={busy} onClick={() => act('retry')}><RotateCcw size={16} /> Retry</button>}
             </div>}
             {selected.youtube_url && <a href={selected.youtube_url} target="_blank" rel="noopener noreferrer" className="social-source-link">View YouTube video <ExternalLink size={15} /></a>}
+            {selected.comment_error && <p className="social-meta">{selected.comment_error}</p>}
           </>}
         </section>
       </div>
