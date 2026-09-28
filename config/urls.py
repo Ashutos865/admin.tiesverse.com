@@ -26,6 +26,7 @@ from tiesverse_app.research_views import (
 )
 from config.certificate_proxy import certificate_generator_proxy
 from config.wordpress_proxy import wordpress_proxy
+from config.wordpress_authors import wordpress_authors
 from config.newsroom import (
     public_newsroom_nav, public_newsroom_articles,
     public_events_feed, public_guests_feed, public_tech_products, public_brands, public_site_images,
@@ -146,6 +147,7 @@ urlpatterns = [
     path('api/media/images/', CloudinaryImageListView.as_view(), name='media_images'),
     path('api/certificates/proxy/<path:remote_path>', certificate_generator_proxy, name='certificate_generator_proxy'),
     path('api/wordpress/<path:remote_path>', wordpress_proxy, name='wordpress_proxy'),
+    path('api/wordpress-authors/', wordpress_authors, name='wordpress_authors'),
     path('api/certificates/sources/', certificate_sources, name='certificate_sources'),
     path('api/certificates/import-rows/', certificate_import_rows, name='certificate_import_rows'),
     path('api/certificates/import-records/', certificate_import_records, name='certificate_import_records'),

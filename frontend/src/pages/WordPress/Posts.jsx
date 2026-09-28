@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { wpGet, wpCreate, wpUpdate, wpDelete, wpUploadMedia, qs, stripHtml } from './wpApi';
+import { Link, useSearchParams } from 'react-router-dom';
+import { wpGet, wpCreate, wpUpdate, wpDelete, wpUploadMedia, getWordPressAuthors, qs, stripHtml } from './wpApi';
 import { Plus, Search, Edit2, Trash2, ExternalLink, Loader2, X, Save, Send, Image as ImageIcon, Eye, Code2, Type, Maximize2, Minimize2, Sparkles, Upload, Users } from 'lucide-react';
 import RichTextEditor from './RichTextEditor.jsx';
 import { useMe } from '../../context/MeContext';
@@ -60,7 +60,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
         const { data: t } = await wpGet(`/tags${qs({ include: data.tags.join(','), per_page: 100 })}`);
         tagNames = (t || []).map(x => x.name).join(', ');
       }
-      setEditing({ ...data, title: data.title?.raw ?? stripHtml(data.title?.rendered), content: data.content?.raw ?? data.content?.rendered ?? '', excerpt: data.excerpt?.raw ?? '', _tagNames: tagNames });
+      setEditing({ ...data, _authorName: it._embedded?.author?.[0]?.name, title: data.title?.raw ?? stripHtml(data.title?.rendered), content: data.content?.raw ?? data.content?.rendered ?? '', excerpt: data.excerpt?.raw ?? '', _tagNames: tagNames });
     } catch (e) { showToast(e.message, true); }
   };
   const closeEdit = () => { setEditing(null); if (params.get('edit')) { params.delete('edit'); setParams(params, { replace: true }); } };
@@ -76,6 +76,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 18, flexWrap: 'wrap' }}>
         <h1 style={{ margin: 0, fontSize: 21, color: 'var(--text-main)' }}>{label}</h1>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <Link to="/wordpress/users" style={{ ...btn(), textDecoration: 'none' }}><Users size={15} /> Authors</Link>
           {canManageAccess && (
             <button onClick={() => setManageAccess(true)} style={btn()}><Users size={15} /> Manage access</button>
           )}
@@ -110,6 +111,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
               <div key={it.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', borderTop: i ? '1px solid var(--outline-variant)' : 'none', background: 'var(--surface-container-low)' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{stripHtml(it.title?.rendered) || '(no title)'}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 3 }}>By {it._embedded?.author?.[0]?.name || `Author #${it.author}`}</div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{new Date(it.modified).toLocaleDateString()} · <span style={{ padding: '1px 7px', borderRadius: 999, background: bg, color: fg }}>{it.status}</span></div>
                 </div>
                 <a href={it.link} target="_blank" rel="noreferrer" title="View" style={btn()}><Eye size={14} /></a>
@@ -229,8 +231,26 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
   const [newCat, setNewCat] = useState('');
   const [localCats, setLocalCats] = useState(cats);
   const [featuredUrl, setFeaturedUrl] = useState(post._featuredUrl || '');
+  const [authors, setAuthors] = useState(null);
+  const [authorError, setAuthorError] = useState('');
   const set = (k, v) => setF(p => ({ ...p, [k]: v }));
   const isNew = !post.id;
+  const ownAuthor = authors?.members.find((member) => member.user_id === authors.me_user_id)?.author;
+  const creditedName = isNew ? ownAuthor?.name || '' : post._authorName
+    || authors?.members.find((member) => member.author?.id === post.author)?.author?.name
+    || `Author #${post.author}`;
+  useEffect(() => {
+    let active = true;
+    getWordPressAuthors().then(({ data }) => {
+      if (!active) return;
+      setAuthors(data);
+      if (!post.id) {
+        const own = data.members.find((member) => member.user_id === data.me_user_id);
+        if (!own?.author) setAuthorError(own?.problem || 'No author is connected to your portal account.');
+      }
+    }).catch((error) => { if (active) setAuthorError(error.message); });
+    return () => { active = false; };
+  }, [post.id]);
 
   useEffect(() => {
     const fm = post.featured_media || post._embedded?.['wp:featuredmedia']?.[0]?.id;
@@ -278,6 +298,11 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
 
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14, flex: 1, overflowY: 'auto', minHeight: 0 }}>
           <input value={f.title} onChange={e => set('title', e.target.value)} placeholder="Title" style={{ ...field, fontSize: 18, fontWeight: 700 }} />
+          <div>
+            <label htmlFor="wp-post-author" style={{ fontSize: 12.5, color: 'var(--text-muted)', fontWeight: 600, display: 'block', marginBottom: 6 }}>Credited author</label>
+            <input id="wp-post-author" style={field} value={creditedName} readOnly placeholder={authors ? 'No connected author' : 'Loading author...'} />
+            {authorError && <p role="alert" style={{ fontSize: 12.5, color: '#b91c1c', marginTop: 6 }}>{authorError}</p>}
+          </div>
 
           {isNew && !((f.content || '').trim()) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -367,9 +392,9 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
           {draftOnly && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Your draft is saved under your name for a lead to review and publish.</span>}
           <div style={{ display: 'flex', gap: 10 }}>
             <button onClick={onClose} style={btn()}>Cancel</button>
-            <button onClick={() => save(false)} disabled={saving} style={btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : '')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} Save draft</button>
+            <button onClick={() => save(false)} disabled={saving || (isNew && !ownAuthor)} style={btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : '')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} Save draft</button>
             {!draftOnly && (
-              <button onClick={() => save(true)} disabled={saving} style={btn('var(--primary)', '#fff')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Send size={14} />} {f.status === 'publish' ? 'Update' : 'Publish'}</button>
+              <button onClick={() => save(true)} disabled={saving || (isNew && !ownAuthor)} style={btn('var(--primary)', '#fff')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Send size={14} />} {f.status === 'publish' ? 'Update' : 'Publish'}</button>
             )}
           </div>
         </div>

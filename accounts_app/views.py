@@ -10,6 +10,7 @@ from .serializers import (
     UserSerializer, PermissionSerializer, CustomTokenObtainPairSerializer,
     SettingSerializer, EmailTemplateSerializer, EmailCampaignSerializer,
     FeaturedContentSerializer, EmailDraftSerializer, EmailSendLogSerializer,
+    SelfProfileUpdateSerializer,
 )
 from .models import Setting, EmailTemplate, EmailCampaign, FeaturedContent, EmailDraft, EmailSendLog
 
@@ -1153,11 +1154,12 @@ class UserProfileView(views.APIView):
         return response.Response(serializer.data)
 
     def put(self, request):
-        serializer = UserSerializer(request.user, data=request.data, partial=True)
+        serializer = SelfProfileUpdateSerializer(request.user, data=request.data, partial=True)
         if serializer.is_valid():
             serializer.save()
-            return response.Response(serializer.data)
-        return response.Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            return response.Response(UserSerializer(request.user).data)
+        return response.Response({'error': 'Profile changes were not saved. Account identity and permissions are managed by an admin.',
+                                  'fields': serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class CertDocTypesView(views.APIView):

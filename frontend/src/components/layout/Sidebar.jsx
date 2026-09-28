@@ -197,7 +197,7 @@ export const portals = [
       { name: 'Media',              path: '/wordpress/media',      icon: Image,            perms: [], superuserOnly: true },
       { name: 'Categories & Tags',  path: '/wordpress/taxonomies', icon: Tag,              perms: [], superuserOnly: true },
       { name: 'Comments',           path: '/wordpress/comments',   icon: MessageSquare,    perms: [], superuserOnly: true },
-      { name: 'Users',              path: '/wordpress/users',      icon: Users,            perms: [], superuserOnly: true },
+      { name: 'Authors',            path: '/wordpress/users',      icon: Users,            contentAccess: true },
       { name: 'Website Navigation', path: '/wordpress/navigation', icon: LayoutGrid,       perms: [], superuserOnly: true },
       { name: 'Blog Menu',          path: '/wordpress/blog-menu',  icon: ListTree,         perms: [], superuserOnly: true },
     ],

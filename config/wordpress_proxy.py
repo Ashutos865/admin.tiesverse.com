@@ -4,7 +4,7 @@ The admin panel's WordPress portal calls `/api/wordpress/<path>` and this view
 forwards it to `<WORDPRESS_URL>/wp-json/<path>`, injecting the Application
 Password credential **server-side** so it is never exposed to the browser.
 
-Superuser-only. Handles JSON bodies (posts/pages/taxonomies/comments) and
+Checks portal permissions and author identity. Handles JSON bodies and
 multipart file uploads (media). Passes WordPress's pagination headers
 (X-WP-Total / X-WP-TotalPages) back through so the UI can paginate.
 """
@@ -22,21 +22,25 @@ logger = logging.getLogger(__name__)
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from career_app.access import get_article_access
+from config.wordpress_authors import AuthorError, WordPressClient, resolve_author
 
 # Response headers worth forwarding to the browser (Content-Type handled separately).
 _RESP_HEADERS = ('Content-Disposition', 'X-WP-Total', 'X-WP-TotalPages', 'Allow')
 
 # Content-team (draft-only) writers may create/update posts, but never publish,
 # delete, or touch users/settings. Everything they POST is forced to draft and
-# tagged with their name. These are the only write paths they may reach.
-_DRAFT_WRITE_PREFIXES = ('wp/v2/posts', 'wp/v2/media')
+# attributed to their WordPress identity. Match exact routes, not prefixes.
+_POST_ROUTE = re.compile(r'^wp/v2/(posts|pages)(?:/([1-9][0-9]*))?$')
+_DRAFT_WRITE_ROUTE = re.compile(r'^wp/v2/(posts|media)(?:/[1-9][0-9]*)?$')
+_TEAM_READ_ROUTE = re.compile(r'^wp/v2/(posts|media|categories|tags|types|statuses)(?:/[A-Za-z0-9_-]+)?$')
+_TEAM_FULL_WRITE_ROUTE = re.compile(r'^wp/v2/(posts|media|categories|tags)(?:/[1-9][0-9]*)?$')
 
 
 def _wp_path(remote_path):
     clean = str(remote_path or '').lstrip('/')
     if clean.startswith('wp-json/'):
         clean = clean[len('wp-json/'):]
-    return clean
+    return clean.rstrip('/')
 
 
 def _forbid(msg):
@@ -58,21 +62,59 @@ def _enforce_draft_only(request, wp_rel):
     if method not in ('POST', 'PUT', 'PATCH'):
         return False, _forbid('Not allowed.'), None
     # Only posts and media writes are permitted.
-    if not any(wp_rel.startswith(p) for p in _DRAFT_WRITE_PREFIXES):
+    if not _DRAFT_WRITE_ROUTE.fullmatch(wp_rel):
         return False, _forbid('Content writers can only create drafts and upload media.'), None
     # Media upload (multipart) is allowed as-is (needed to add images to a draft).
-    if request.FILES or wp_rel.startswith('wp/v2/media'):
+    if wp_rel.startswith('wp/v2/media'):
         return True, None, None
+    if request.FILES:
+        return False, JsonResponse({'detail': 'Post content must be a JSON object.'}, status=400), None
     # A post write: force draft status, block publishing.
     try:
         body = json.loads(request.body or b'{}')
-    except Exception:  # noqa: BLE001
-        body = {}
+    except (ValueError, UnicodeDecodeError):
+        return False, JsonResponse({'detail': 'Post content must be valid JSON.'}, status=400), None
+    if not isinstance(body, dict):
+        return False, JsonResponse({'detail': 'Post content must be a JSON object.'}, status=400), None
     requested = str(body.get('status', '') or '').lower()
     if requested and requested not in ('draft', 'pending', 'auto-draft'):
         return False, _forbid('Content writers cannot publish. Save as a draft; a lead will review it.'), None
     body['status'] = 'draft'
     return True, None, body
+
+
+def _post_author(request, user, tier, wp_rel, body):
+    route = _POST_ROUTE.fullmatch(wp_rel)
+    if not route or request.method not in ('POST', 'PUT', 'PATCH'):
+        return body
+    if request.FILES:
+        raise AuthorError('Post content must be a JSON object. Upload images through Media.', 400)
+    if body is None:
+        try:
+            body = json.loads(request.body or b'{}')
+        except (ValueError, UnicodeDecodeError):
+            raise AuthorError('Post content must be valid JSON.', 400) from None
+    if not isinstance(body, dict):
+        raise AuthorError('Post content must be a JSON object.', 400)
+    if 'author' in body or 'author' in request.GET:
+        raise AuthorError('Author credit is assigned automatically and cannot be selected or changed.', 400)
+    client = WordPressClient()
+    existing = None
+    if tier == 'draft' and route[2]:
+        existing, _ = client.request('GET', f'{route[1]}/{route[2]}', params={'context': 'edit'})
+        if not isinstance(existing, dict):
+            raise AuthorError('WordPress returned an invalid post.', 502)
+        if existing.get('status') not in ('draft', 'pending', 'auto-draft'):
+            raise AuthorError('Only a lead may change published, private or scheduled posts.', 403)
+    if tier == 'draft':
+        author = resolve_author(user, client)
+        if existing and existing.get('author') != author['id']:
+            raise AuthorError('You can only edit your own drafts.', 403)
+        body['author'] = author['id']
+    elif not route[2]:
+        body['author'] = resolve_author(user, client)['id']
+    # An update without author deliberately retains the original WordPress byline.
+    return body
 
 
 
@@ -105,6 +147,14 @@ def wordpress_proxy(request, remote_path=''):
         return JsonResponse({'detail': 'You do not have access to Articles & Reports.'}, status=403)
 
     wp_rel = _wp_path(remote_path)
+    if (not re.fullmatch(r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*', wp_rel)
+            or {'rest_route', '_method'} & set(request.GET)):
+        return JsonResponse({'detail': 'Invalid WordPress REST path.'}, status=400)
+    if not user.is_superuser:
+        allowed = (_TEAM_READ_ROUTE if request.method in ('GET', 'HEAD', 'OPTIONS')
+                   else _TEAM_FULL_WRITE_ROUTE)
+        if not allowed.fullmatch(wp_rel):
+            return _forbid('Use the Authors area for author profiles. WordPress administration is admin-only.')
     forced_body = None
     if tier == 'draft':
         ok, err, forced_body = _enforce_draft_only(request, wp_rel)
@@ -116,11 +166,13 @@ def wordpress_proxy(request, remote_path=''):
     wp_pw = getattr(settings, 'WORDPRESS_APP_PASSWORD', '')
     if not (base and wp_user and wp_pw):
         return JsonResponse({'detail': 'WordPress connection is not configured on the server.'}, status=503)
+    try:
+        forced_body = _post_author(request, user, tier, wp_rel, forced_body)
+    except AuthorError as exc:
+        return JsonResponse({'detail': str(exc)}, status=exc.status)
 
     # Only the wp-json REST surface may be proxied.
-    clean = str(remote_path or '').lstrip('/')
-    if not clean.startswith('wp-json'):
-        clean = 'wp-json/' + clean
+    clean = 'wp-json/' + wp_rel
     url = f'{base}/{clean}'
 
     kwargs = {
@@ -129,7 +181,11 @@ def wordpress_proxy(request, remote_path=''):
         'params': request.GET.dict(),
         'auth': (wp_user, wp_pw),
         'timeout': 90,
+        'allow_redirects': False,
     }
+    if _POST_ROUTE.fullmatch(wp_rel) and request.method in ('POST', 'PUT', 'PATCH'):
+        kwargs['params'].pop('author', None)
+        kwargs['params'].pop('status', None)
     if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
         if request.FILES:
             # Media upload — re-send as multipart to WordPress.
@@ -144,19 +200,7 @@ def wordpress_proxy(request, remote_path=''):
             if extra:
                 kwargs['data'] = extra
         elif forced_body is not None:
-            # Draft writer: send the server-forced body (status=draft) and stamp
-            # the writer's enrolled name so the draft is attributed to them (the
-            # WP account is shared, so we record it in meta + a byline prefix).
-            author_name = (getattr(member, 'candidate_name', '') or '').strip()
-            if author_name:
-                meta = forced_body.get('meta') or {}
-                if isinstance(meta, dict):
-                    meta['tv_author_name'] = author_name
-                    forced_body['meta'] = meta
-                # A visible byline so leads see who wrote it in the drafts list.
-                existing = forced_body.get('excerpt')
-                if not existing:
-                    forced_body['excerpt'] = f'Draft by {author_name}'
+            # Use the real WordPress author, leaving excerpts and content intact.
             kwargs['data'] = json.dumps(forced_body)
             kwargs['headers'] = {'Content-Type': 'application/json'}
         else:
