@@ -1,6 +1,8 @@
 # WordPress author credit
 
-Updated 28 September 2026. Implemented and tested locally, not deployed.
+Updated 28 September 2026. Deployed and verified at `https://admin.tiesverse.com/wordpress/users`.
+
+Release evidence and recovery steps: [28 September author-credit release](2026-09-28-WORDPRESS-AUTHOR-RELEASE.md).
 
 ## What caused the shared byline
 
@@ -48,7 +50,7 @@ The existing self-profile PUT endpoint used the administrator's full `UserSerial
 
 `SelfProfileUpdateSerializer` now accepts profile preferences and an unchanged account email only. It rejects permission, role, username, password and email-identity changes. Existing preferences still save. Password changes remain on the OTP-protected workflow, and administrators retain identity management through the superuser-only users API. The profile screen's email is read-only.
 
-This security fix is local too. Production is not protected by it until this release is deployed.
+The profile security fix was deployed with the author-credit release.
 
 ## Deliberate limits
 
@@ -68,6 +70,21 @@ This security fix is local too. Production is not protected by it until this rel
 - The new Authors component and WordPress API helper pass ESLint. Existing lint errors in Posts, ProfileSettings, UserManagement and Sidebar were compared against HEAD and are unrelated to this change.
 - The frontend production build and Django system checks pass.
 - A read-only live WordPress `users/me?context=edit` request returned HTTP 200 and confirmed `list_users`, `create_users`, `edit_users`, `edit_others_posts` and `publish_posts` capabilities for the integration account. No live user or post was created/updated during verification.
+- The staged production candidate passed the same 92 tests and its frontend build. Both entry documents and 220 JavaScript assets were checked before promotion.
+- Real authenticated live manager, connected-writer and unlinked-writer views passed at 1440 px and 390 px. The connected writer's name was filled automatically in the read-only editor. Unlinked writers could not save a new post. These checks made no WordPress writes.
+- All 11 shared public API checks passed before and after deployment. Main-site browser checks covered 46 routes at two widths before and after, with no script failures or runtime errors. A separate repeat confirmed the full information-warfare report rendered at both widths.
+
+## Administrator setup still required
+
+The deployment check found 46 active portal users with article access. Only three had a usable same-email WordPress identity. The remaining 43 need profile setup or identity correction. Two article-access portal accounts share an email; the duplicate must be resolved in User Management before linking or creating their author profiles.
+
+The user explicitly chose to leave profile creation to administrators. No WordPress users were bulk-created or renamed during deployment.
+
+1. Open Articles & Reports > Authors.
+2. Correct missing/invalid/duplicate account email problems in User Management, using the person's actual unique email. Do not edit another person's identity just to bypass a duplicate warning.
+3. For an eligible writer with no matching WordPress user, select Create author and confirm creation of the same-email Contributor profile.
+4. Existing same-email WordPress users connect automatically. Check the public name and correct it if necessary.
+5. The writer can then create a draft. The server assigns their identity automatically; the editor still has no author selector.
 
 Run backend tests:
 
@@ -94,11 +111,12 @@ Frontend preview: `http://127.0.0.1:5182/wordpress/users`. It requires the local
 - [x] Restrict self-profile writes so email matching cannot be forged through profile settings.
 - [x] Test desktop/mobile workflows and existing social-publishing behavior.
 - [x] Confirm production integration capabilities through read-only access.
-- [ ] Review portal email duplicates and writers missing a WordPress profile before enabling this release.
-- [ ] Back up affected production source and frontend entry documents/assets.
-- [ ] Deploy only the admin feature and profile security fix. Leave Hostinger website files, nginx, databases and social-worker configuration unchanged.
-- [ ] Install new assets before replacing entry documents and retain old hashed assets for existing tabs.
-- [ ] Fully restart the admin application and verify existing public APIs, registration/form flows and social publishing.
+- [x] Review portal email duplicates and writers missing a WordPress profile; record the administrator-managed setup decision.
+- [x] Back up affected production source, databases and frontend entry documents/assets.
+- [x] Deploy only the admin feature and profile security fix. Leave Hostinger website files, nginx, databases and social-worker configuration unchanged.
+- [x] Install new assets before replacing entry documents and retain old hashed assets for existing tabs.
+- [x] Fully restart the admin application and verify existing public API reads, event/join/form pages and social publishing.
+- [ ] Administrators correct duplicate emails and create missing WordPress author profiles.
 - [ ] On a rights-cleared test draft, verify its real WordPress author before and after lead publication. Clean up only that test draft with approval.
 - [ ] Confirm the live WordPress theme displays the credited person's byline.
 
