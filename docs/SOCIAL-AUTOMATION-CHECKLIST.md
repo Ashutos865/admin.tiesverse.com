@@ -2,7 +2,7 @@
 
 Date: 28 September 2026.
 
-The earlier account/route UI is deployed. The additions below are local changes, awaiting a separate release. No Instagram account, Google account, or AI key has been configured for these tests.
+The username sources, AI metadata, and timing controls are deployed. The limited worker is running, but publishing remains disabled with no connected accounts or AI key. See [the deployment record](2026-09-28-SOCIAL-AUTOMATION-RELEASE.md).
 
 ## Tasks in order
 
@@ -20,7 +20,7 @@ The earlier account/route UI is deployed. The additions below are local changes,
 - [x] Add a worker lock, bounded FFmpeg work, upload caps, and handling for uncertain uploads/comments.
 - [x] Finish new regression tests, targeted frontend lint, and desktop/mobile browser checks. 48 distinct backend tests passed; real FFmpeg rendered the photo test; Playwright passed at 1440 and 390 pixels.
 - [x] Record results and publish scoped source changes to the existing admin GitHub branch.
-- [ ] Deploy, apply migration 0015, install FFmpeg/Instaloader, and start one limited worker.
+- [x] Deploy, apply migration 0015, install FFmpeg/Instaloader, and start one limited worker. Main-site checks passed before and after release.
 - [ ] Connect real accounts/key; test one private Reel, photo, and carousel.
 - [ ] Measure representative VPS memory, CPU, disk, and processing times before unattended publishing.
 
@@ -34,4 +34,4 @@ Setup steps, the revised prompt, limits, and release procedure are in [SOCIAL-AU
 
 ## Source publication
 
-Implementation commit `e97882c` was pushed to `TiesVerse/admin.tiesverse.com`, branch `sync/local-updates-20260927`. Unrelated Career/MyWork edits and local credential helpers were not included. This is a GitHub source update, not a production deployment. The workspace-level plan remains local.
+Implementation commit `e97882c` and its documentation follow-up `e6605d9` were pushed to `TiesVerse/admin.tiesverse.com`, branch `sync/local-updates-20260927`. The feature-only production release is now deployed. Unrelated Career/MyWork edits and local credential helpers were not included. The workspace-level plan remains local.

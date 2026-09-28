@@ -2,7 +2,7 @@
 
 Date: 28 September 2026.
 
-The original Social Publishing screen is deployed at `https://admin.tiesverse.com/content/social`. Username sources, AI metadata, and timing controls below are local additions and have not been deployed yet. The earlier production release remains disabled with no connected accounts. See [the earlier release record](2026-09-28-SOCIAL-PUBLISHING-RELEASE.md) and [the implementation checklist](SOCIAL-AUTOMATION-CHECKLIST.md).
+Social Publishing, including username sources, AI metadata, and timing controls, is deployed at `https://admin.tiesverse.com/content/social`. The limited worker is running. Publishing remains disabled with no connected accounts or AI key. See [the current release record](2026-09-28-SOCIAL-AUTOMATION-RELEASE.md) and [the implementation checklist](SOCIAL-AUTOMATION-CHECKLIST.md).
 
 ## Pipeline
 
@@ -158,4 +158,8 @@ Tests use isolated databases/mocked providers and real local FFmpeg where instal
 - The local worker command exited with no publication processed while automation was disabled. No live provider credentials or accounts were used.
 - Local URL: `http://127.0.0.1:5181/content/social`, using the existing local admin login.
 
-Production release, representative VPS resource measurements, and end-to-end private uploads remain separate steps.
+Representative VPS media measurements and end-to-end private provider uploads remain separate steps.
+
+Production release is now complete. All 48 backend tests also passed on the staged VPS source, including the real FFmpeg photo render. The live admin UI passed authenticated desktop/phone checks. Main-site checks passed 44 times before and 44 times after promotion, and 11 shared public APIs remained healthy. The idle worker used about 80 MiB RAM, with a 50% quota on one CPU and a 1200 MiB hard memory limit. Representative live media benchmarks and private provider uploads still need the actual accounts/key.
+
+The installed service is versioned at `deploy/tiesverse-social-worker.service`. It uses `/opt/admin/.venv` and currently matches the existing admin service's root owner, with capability removal and filesystem restrictions. The non-root example above is a future hardening target, not the current installed owner. Moving ownership requires a separate database/lock permission migration.
