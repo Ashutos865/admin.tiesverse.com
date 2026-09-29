@@ -37,7 +37,8 @@ class WordPressAuthorTests(TestCase):
                                                 candidate_name=user.username.title(), assigned_departments=['Content'],
                                                 portal_role='team_lead' if user == self.lead else 'member', status='verified')
         self.users = [{'id': n, 'email': user.email, 'name': user.username.title(), 'slug': user.username,
-                       'roles': ['contributor'], 'link': f'https://wordpress.test/author/{user.username}/'}
+                       'roles': ['contributor'], 'capabilities': {'edit_posts': True},
+                       'link': f'https://wordpress.test/author/{user.username}/'}
                       for n, user in ((1, self.admin), (41, self.writer), (42, self.other), (43, self.lead))]
         self.posts = {101: {'id': 101, 'author': 41, 'status': 'draft', 'excerpt': {'raw': 'Original summary'}},
                       102: {'id': 102, 'author': 42, 'status': 'draft'},
@@ -56,6 +57,9 @@ class WordPressAuthorTests(TestCase):
             body = kwargs['json']
             self.users.append({'id': 99, **body, 'link': 'https://wordpress.test/author/new/'})
             return reply(self.users[-1], 201)
+        if path.startswith('users/') and method == 'GET':
+            row = next((row for row in self.users if row['id'] == int(path.split('/')[1])), None)
+            return reply(row if row else {'code': 'rest_user_invalid_id'}, 200 if row else 404)
         if path.startswith('users/') and method == 'POST':
             row = next(row for row in self.users if row['id'] == int(path.split('/')[1]))
             row.update(kwargs['json'])
@@ -117,17 +121,183 @@ class WordPressAuthorTests(TestCase):
         self.assertEqual(self.post({'author': 42}).status_code, 400)
         self.assertFalse(any(c.kwargs.get('method') == 'POST' for c in self.remote.call_args_list))
 
-    def test_manual_author_selection_is_rejected_for_every_role(self):
-        for user, author in ((self.writer, 41), (self.lead, 43), (self.admin, 1)):
+    def test_manual_author_selection_is_rejected_for_non_superusers(self):
+        for user, author in ((self.writer, 41), (self.lead, 43)):
             with self.subTest(user=user.username):
                 self.assertEqual(self.post({'author': author}, user=user).status_code, 400)
         self.remote.assert_not_called()
 
-    def test_admin_cannot_change_an_existing_writer_byline(self):
+    def test_superadmin_can_change_an_existing_writer_byline(self):
         response = self.post({'author': 42, 'status': 'publish'}, 'posts/101', self.admin)
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(self.posts[101]['author'], 41)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.posts[101]['author'], 42)
+        self.assertEqual(self.posts[101]['status'], 'publish')
+        self.assertEqual(json.loads(self.remote.call_args.kwargs['data'])['author'], 42)
+
+    def test_superadmin_new_post_uses_explicit_author_without_changing_profiles(self):
+        users_before = json.loads(json.dumps(self.users))
+        response = self.post({'author': 42, 'status': 'publish', 'excerpt': 'Report summary'}, user=self.admin)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['author'], 42)
+        self.assertEqual(response.json()['excerpt'], 'Report summary')
+        self.assertEqual(self.users, users_before)
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.email, 'admin@example.test')
+        self.assertTrue(self.admin.is_superuser)
+        self.assertEqual(self.remote.call_count, 2)
+        lookup = self.remote.call_args_list[0]
+        self.assertEqual(lookup.args[:2], ('GET', 'https://wordpress.test/wp-json/wp/v2/users/42'))
+        self.assertEqual(lookup.kwargs['params']['context'], 'edit')
+
+    def test_superadmin_new_post_without_selection_keeps_automatic_author(self):
+        response = self.post({'title': 'Automatic credit'}, user=self.admin)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['author'], 1)
+
+    def test_superadmin_edit_without_selection_retains_original_byline(self):
+        self.posts[101]['author'] = 777
+        response = self.post({'status': 'publish'}, 'posts/101', self.admin)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['author'], 777)
+        self.assertNotIn('author', json.loads(self.remote.call_args.kwargs['data']))
+        self.assertEqual(self.remote.call_count, 1)
+
+    def test_explicit_credit_does_not_require_superadmins_own_connection(self):
+        self.users = [row for row in self.users if row['id'] != 1]
+        self.assertEqual(self.post({'title': 'Unlinked default'}, user=self.admin).status_code, 409)
+        response = self.post({'author': 41, 'title': 'Writer credit'}, user=self.admin)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['author'], 41)
+
+    def test_explicit_credit_does_not_require_superadmins_own_email_identity(self):
+        original = self.admin.email
+        for email in ('invalid-address', original):
+            with self.subTest(email=email):
+                self.admin.email = email
+                self.admin.save(update_fields=['email'])
+                if email == original:
+                    User.objects.create_user('duplicate-admin-email', email=original.upper())
+                self.assertEqual(self.post({'author': 41}, user=self.admin).json()['author'], 41)
+
+    def test_superadmin_cannot_override_wordpress_page_author(self):
+        for path in ('pages', 'pages/101'):
+            with self.subTest(path=path):
+                self.assertEqual(self.post({'author': 42}, path, self.admin).status_code, 400)
         self.remote.assert_not_called()
+
+    def test_superadmin_author_override_on_each_supported_write_method(self):
+        self.login(self.admin)
+        for method in ('post', 'put', 'patch'):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)('/api/wordpress/wp-json/wp/v2/posts/101', {'author': 42}, format='json')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()['author'], 42)
+
+    def test_non_superuser_author_override_is_blocked_on_each_write_method(self):
+        for user in (self.writer, self.lead):
+            self.login(user)
+            for method in ('post', 'put', 'patch'):
+                with self.subTest(user=user.username, method=method):
+                    response = getattr(self.client, method)('/api/wordpress/wp-json/wp/v2/posts/101', {'author': 42}, format='json')
+                    self.assertEqual(response.status_code, 400)
+        self.remote.assert_not_called()
+
+    def test_staff_and_delegated_publisher_cannot_select_author(self):
+        self.writer.is_staff = True
+        self.writer.save(update_fields=['is_staff'])
+        self.writer.user_permissions.add(*Permission.objects.filter(
+            content_type__app_label='accounts_app',
+            codename__in=['can_publish_articles', 'can_delegate_permissions']))
+        response = self.post({'author': 42}, user=self.writer)
+        self.assertEqual(response.status_code, 400)
+        self.remote.assert_not_called()
+        directory = self.client.get('/api/wordpress-authors/').json()
+        self.assertTrue(directory['can_manage'])
+        self.assertFalse(directory['can_select_author'])
+        self.assertNotIn('selectable_authors', directory)
+
+    def test_client_claim_cannot_grant_superadmin_author_override(self):
+        token = AccessToken.for_user(self.lead)
+        token['is_superuser'] = True
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+        response = self.client.post('/api/wordpress/wp-json/wp/v2/posts', {'author': 42}, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.remote.assert_not_called()
+        self.assertFalse(self.client.get('/api/wordpress-authors/').json()['can_select_author'])
+
+    def test_revoked_superadmin_cannot_use_existing_token_to_select_author(self):
+        self.login(self.admin)
+        self.admin.is_superuser = False
+        self.admin.save(update_fields=['is_superuser'])
+        self.admin.user_permissions.add(Permission.objects.get(
+            codename='can_publish_articles', content_type__app_label='accounts_app'))
+        response = self.client.post('/api/wordpress/wp-json/wp/v2/posts', {'author': 42}, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.remote.assert_not_called()
+
+    def test_superadmin_author_id_must_be_a_positive_json_integer(self):
+        for author in (None, 0, -1, True, False, 1.5, 'no', '42', '', [], {}):
+            with self.subTest(author=author):
+                self.assertEqual(self.post({'author': author}, user=self.admin).status_code, 400)
+        self.remote.assert_not_called()
+
+    def test_unknown_wordpress_author_blocks_write(self):
+        response = self.post({'author': 999}, 'posts/101', self.admin)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(self.posts[101]['author'], 41)
+        self.assertEqual(self.remote.call_count, 1)
+        self.assertEqual(self.remote.call_args.args[0], 'GET')
+
+    def test_selected_author_needs_actual_writing_capability(self):
+        for capabilities in (None, {}, {'edit_posts': False}, {'edit_posts': 'true'}, ['edit_posts']):
+            with self.subTest(capabilities=capabilities):
+                self.users[2]['capabilities'] = capabilities
+                self.remote.reset_mock()
+                response = self.post({'author': 42}, 'posts/101', self.admin)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(self.posts[101]['author'], 41)
+                self.assertEqual(self.remote.call_count, 1)
+                self.assertEqual(self.remote.call_args.args[0], 'GET')
+
+    def test_custom_wordpress_writer_role_is_selectable(self):
+        self.users[2]['roles'] = ['custom_editor']
+        self.assertEqual(self.post({'author': 42}, user=self.admin).json()['author'], 42)
+
+    def test_selected_author_is_revalidated_after_directory_load(self):
+        self.login(self.admin)
+        directory = self.client.get('/api/wordpress-authors/').json()
+        self.assertIn(42, [author['id'] for author in directory['selectable_authors']])
+        self.users[2]['capabilities']['edit_posts'] = False
+        self.assertEqual(self.post({'author': 42}, 'posts/101', self.admin).status_code, 409)
+        self.assertEqual(self.posts[101]['author'], 41)
+
+    def test_invalid_selected_author_response_blocks_write(self):
+        for data in ([], None, {}, {'id': 41}, {'id': '42'}, {'id': True}):
+            with self.subTest(data=data):
+                self.remote.reset_mock()
+                self.remote.side_effect = None
+                self.remote.return_value = reply(data)
+                self.assertEqual(self.post({'author': 42}, 'posts/101', self.admin).status_code, 502)
+                self.assertEqual(self.posts[101]['author'], 41)
+                self.assertEqual(self.remote.call_count, 1)
+
+    def test_author_lookup_failure_never_writes_or_leaks_secrets(self):
+        for failure in (requests.Timeout('private credentials'), reply({}, 401), reply({}, 403), reply({}, 500)):
+            with self.subTest(failure=failure):
+                self.remote.reset_mock()
+                self.remote.side_effect = failure if isinstance(failure, Exception) else None
+                self.remote.return_value = failure
+                response = self.post({'author': 42}, 'posts/101', self.admin)
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(self.posts[101]['author'], 41)
+                self.assertNotIn('private credentials', response.content.decode())
+                self.assertNotIn('test-password', response.content.decode())
+                self.assertEqual(self.remote.call_count, 1)
+
+    def test_reassigned_draft_uses_new_author_for_writer_ownership(self):
+        self.assertEqual(self.post({'author': 42}, 'posts/101', self.admin).status_code, 200)
+        self.assertEqual(self.post({'content': 'Old author edit'}, 'posts/101', self.writer).status_code, 403)
+        self.assertEqual(self.post({'content': 'New author edit'}, 'posts/101', self.other).status_code, 200)
 
     def test_new_lead_post_is_credited_to_the_lead_automatically(self):
         response = self.post({'title': 'Lead report'}, user=self.lead)
@@ -165,7 +335,7 @@ class WordPressAuthorTests(TestCase):
 
     def test_author_query_parameter_cannot_bypass_checks(self):
         for user in (self.writer, self.lead, self.admin):
-            for query in ('author=42', 'author=41&status=publish', 'author='):
+            for query in ('author=42', 'author=41&status=publish', 'author=', 'author[]=42', 'author[id]=42'):
                 with self.subTest(user=user.username, query=query):
                     self.assertEqual(self.post({}, f'posts?{query}', user).status_code, 400)
         self.remote.assert_not_called()
@@ -238,15 +408,49 @@ class WordPressAuthorTests(TestCase):
         response = self.client.get('/api/wordpress-authors/')
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()['can_manage'])
+        self.assertFalse(response.json()['can_select_author'])
+        self.assertNotIn('selectable_authors', response.json())
         self.assertEqual([row['user_id'] for row in response.json()['members']], [self.writer.pk])
         self.assertEqual(response.json()['members'][0]['author']['id'], 41)
+        self.assertIsNone(response.json()['members'][0]['problem_status'])
         self.assertNotIn('password', response.content.decode())
 
     def test_lead_directory_excludes_admin_and_other_department(self):
         self.login(self.lead)
         data = self.client.get('/api/wordpress-authors/').json()
         self.assertTrue(data['can_manage'])
+        self.assertFalse(data['can_select_author'])
+        self.assertNotIn('selectable_authors', data)
         self.assertEqual({row['user_id'] for row in data['members']}, {self.writer.pk, self.other.pk, self.lead.pk})
+
+    def test_directory_distinguishes_identity_and_provider_failures(self):
+        self.users = [row for row in self.users if row['id'] != 41]
+        self.users[1]['id'] = 'bad-id'
+        self.login(self.admin)
+        data = self.client.get('/api/wordpress-authors/').json()
+        members = {member['user_id']: member for member in data['members']}
+        self.assertEqual(members[self.writer.pk]['problem_status'], 409)
+        self.assertEqual(members[self.other.pk]['problem_status'], 502)
+        self.assertIsNone(members[self.admin.pk]['problem_status'])
+
+    def test_superadmin_directory_only_exposes_safe_eligible_author_fields(self):
+        self.users.extend([
+            {'id': 88, 'name': 'External Editor', 'email': 'external@example.test',
+             'slug': 'external', 'roles': ['custom_writer'], 'capabilities': {'edit_posts': True},
+             'password': 'never-expose', 'link': 'https://wordpress.test/author/external/'},
+            {'id': 89, 'name': 'Subscriber', 'email': 'subscriber@example.test', 'capabilities': {'read': True}},
+            {'id': 90, 'name': 'Missing capability', 'email': 'unknown@example.test'},
+            {'id': True, 'name': 'Invalid ID', 'email': 'invalid@example.test', 'capabilities': {'edit_posts': True}},
+        ])
+        self.login(self.admin)
+        data = self.client.get('/api/wordpress-authors/').json()
+        self.assertTrue(data['can_manage'])
+        self.assertTrue(data['can_select_author'])
+        self.assertEqual({author['id'] for author in data['selectable_authors']}, {1, 41, 42, 43, 88})
+        for author in data['selectable_authors']:
+            self.assertEqual(set(author), {'id', 'name', 'slug', 'link'})
+        self.assertNotIn('never-expose', json.dumps(data))
+        self.assertEqual(self.remote.call_count, 1)
 
     def test_new_portal_user_automatically_matches_existing_wordpress_email(self):
         self.login(self.admin)

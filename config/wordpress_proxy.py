@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from career_app.access import get_article_access
-from config.wordpress_authors import AuthorError, WordPressClient, resolve_author
+from config.wordpress_authors import AuthorError, WordPressClient, resolve_author, selected_author
 
 # Response headers worth forwarding to the browser (Content-Type handled separately).
 _RESP_HEADERS = ('Content-Disposition', 'X-WP-Total', 'X-WP-TotalPages', 'Allow')
@@ -96,8 +96,13 @@ def _post_author(request, user, tier, wp_rel, body):
             raise AuthorError('Post content must be valid JSON.', 400) from None
     if not isinstance(body, dict):
         raise AuthorError('Post content must be a JSON object.', 400)
-    if 'author' in body or 'author' in request.GET:
-        raise AuthorError('Author credit is assigned automatically and cannot be selected or changed.', 400)
+    if any(key == 'author' or key.startswith('author[') for key in request.GET):
+        raise AuthorError('Author changes must be sent in the JSON body, not the URL.', 400)
+    if 'author' in body:
+        if not user.is_superuser or route[1] != 'posts':
+            raise AuthorError('Only a super admin can change the credited author of an article or report.', 400)
+        body['author'] = selected_author(body['author'], WordPressClient())['id']
+        return body
     client = WordPressClient()
     existing = None
     if tier == 'draft' and route[2]:

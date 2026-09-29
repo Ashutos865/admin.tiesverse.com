@@ -49,7 +49,7 @@ class WordPressClient:
         page = 1
         while True:
             params = {'context': 'edit', 'per_page': 100, 'page': page,
-                      '_fields': 'id,name,email,roles,slug,link'}
+                      '_fields': 'id,name,email,roles,slug,link,capabilities'}
             if email:
                 params['search'] = email
             rows, headers = self.request('GET', 'users', params=params)
@@ -112,6 +112,25 @@ def resolve_author(user, client, rows=None):
 
 def public_author(author):
     return {key: author.get(key) for key in ('id', 'name', 'slug', 'link')}
+
+
+def is_post_author(author):
+    capabilities = author.get('capabilities')
+    return (type(author.get('id')) is int and author['id'] > 0
+            and isinstance(capabilities, dict) and capabilities.get('edit_posts') is True)
+
+
+def selected_author(author_id, client):
+    if type(author_id) is not int or author_id <= 0:
+        raise AuthorError('Choose a valid WordPress author ID.', 400)
+    author, _ = client.request('GET', f'users/{author_id}', params={
+        'context': 'edit', '_fields': 'id,name,slug,link,capabilities',
+    })
+    if not isinstance(author, dict) or type(author.get('id')) is not int or author['id'] != author_id:
+        raise AuthorError('WordPress returned an invalid author response. Refresh before trying again.', 502)
+    if not is_post_author(author):
+        raise AuthorError('This WordPress account cannot author posts. Choose an account with writing access.')
+    return author
 
 
 def ensure_author(user, client, create_missing=False):
@@ -179,12 +198,18 @@ def wordpress_authors(request):
         for user in users:
             try:
                 author = public_author(resolve_author(user, client, wp_users))
-                problem = ''
+                problem, problem_status = '', None
             except AuthorError as exc:
-                author, problem = None, str(exc)
+                author, problem, problem_status = None, str(exc), exc.status
             members.append({'user_id': user.pk, 'username': user.username,
                             'name': user.get_full_name() or getattr(getattr(user, 'profile', None), 'display_name', '') or user.username,
-                            'email': user.email, 'author': author, 'problem': problem})
-        return Response({'members': members, 'me_user_id': request.user.pk, 'can_manage': manage})
+                            'email': user.email, 'author': author, 'problem': problem,
+                            'problem_status': problem_status})
+        data = {'members': members, 'me_user_id': request.user.pk, 'can_manage': manage,
+                'can_select_author': bool(request.user.is_superuser)}
+        if request.user.is_superuser:
+            data['selectable_authors'] = [public_author(author) for author in wp_users if is_post_author(author)]
+            data['selectable_authors'].sort(key=lambda author: (str(author.get('name') or '').casefold(), author['id']))
+        return Response(data)
     except AuthorError as exc:
         return Response({'detail': str(exc)}, status=exc.status)

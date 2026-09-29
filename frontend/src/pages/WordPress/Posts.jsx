@@ -123,7 +123,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
         </div>
       )}
 
-      {editing && <Editor type={type} label={label} post={editing} cats={cats} onClose={closeEdit} onSaved={(msg) => { showToast(msg); load(); }} />}
+      {editing && <Editor key={`${type}:${editing.id || 'new'}`} type={type} label={label} post={editing} cats={cats} onClose={closeEdit} onSaved={(msg) => { showToast(msg); load(); }} />}
       {manageAccess && <ManageAccessModal onClose={() => setManageAccess(false)} showToast={showToast} />}
       {toast && <div style={{ position: 'fixed', bottom: 22, left: '50%', transform: 'translateX(-50%)', background: toast.err ? '#dc2626' : '#16a34a', color: '#fff', padding: '10px 18px', borderRadius: 10, fontSize: 13.5, zIndex: 1000, boxShadow: '0 8px 24px rgba(0,0,0,.2)' }}>{toast.m}</div>}
     </div>
@@ -233,22 +233,42 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
   const [featuredUrl, setFeaturedUrl] = useState(post._featuredUrl || '');
   const [authors, setAuthors] = useState(null);
   const [authorError, setAuthorError] = useState('');
+  const [authorChoice, setAuthorChoice] = useState('');
   const set = (k, v) => setF(p => ({ ...p, [k]: v }));
   const isNew = !post.id;
-  const ownAuthor = authors?.members.find((member) => member.user_id === authors.me_user_id)?.author;
-  const creditedName = isNew ? ownAuthor?.name || '' : post._authorName
-    || authors?.members.find((member) => member.author?.id === post.author)?.author?.name
+  const ownMember = authors?.members?.find((member) => member.user_id === authors.me_user_id);
+  const ownAuthor = ownMember?.author;
+  const canSelectAuthor = type === 'posts' && authors?.can_select_author === true;
+  const selectableAuthors = canSelectAuthor ? authors.selectable_authors || [] : [];
+  const selectedAuthorId = Number(authorChoice);
+  const hasAuthorOverride = canSelectAuthor && authorChoice !== '';
+  const validAuthorOverride = hasAuthorOverride && Number.isInteger(selectedAuthorId) && selectedAuthorId > 0
+    && selectableAuthors.some((author) => author.id === selectedAuthorId);
+  const ownStatus = ownMember?.problem_status;
+  const validOwnAuthor = Number.isInteger(ownAuthor?.id) && ownAuthor.id > 0;
+  const ownConnected = validOwnAuthor && (ownStatus === null || ownStatus === undefined);
+  const ownProblem = authors && !ownConnected
+    ? ownMember?.problem || 'Author directory could not verify your account.' : '';
+  const ownIdentityProblem = ownStatus === 409;
+  const blockingAuthorError = authorError || (ownProblem && !ownIdentityProblem ? ownProblem : '');
+  const authorSaveBlocked = hasAuthorOverride ? !validAuthorOverride || Boolean(blockingAuthorError)
+    : isNew && (!ownConnected || Boolean(authorError));
+  const displayedAuthorError = blockingAuthorError || (hasAuthorOverride && !validAuthorOverride
+    ? 'Choose an available WordPress author.'
+    : isNew && !ownConnected && !hasAuthorOverride ? ownProblem : '');
+  const creditedName = isNew ? ownConnected ? ownAuthor.name || '' : '' : post._authorName || post._embedded?.author?.[0]?.name
+    || selectableAuthors.find((author) => author.id === post.author)?.name
+    || authors?.members?.find((member) => member.author?.id === post.author)?.author?.name
     || `Author #${post.author}`;
+  const defaultAuthorLabel = isNew
+    ? ownConnected ? `Automatic: ${creditedName} (${ownAuthor.slug || `#${ownAuthor.id}`})` : 'Automatic: No connected author'
+    : `Keep: ${creditedName} (#${post.author})`;
   useEffect(() => {
     let active = true;
     getWordPressAuthors().then(({ data }) => {
       if (!active) return;
       setAuthors(data);
-      if (!post.id) {
-        const own = data.members.find((member) => member.user_id === data.me_user_id);
-        if (!own?.author) setAuthorError(own?.problem || 'No author is connected to your portal account.');
-      }
-    }).catch((error) => { if (active) setAuthorError(error.message); });
+    }).catch((error) => { if (active) setAuthorError(error.message || 'Could not load WordPress authors.'); });
     return () => { active = false; };
   }, [post.id]);
 
@@ -258,6 +278,11 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
   }, []); // eslint-disable-line
 
   const save = async (publish) => {
+    if (saving) return;
+    if (authorSaveBlocked) {
+      alert(displayedAuthorError || 'Wait for your credited author to load.');
+      return;
+    }
     setSaving(true);
     try {
       const autoExcerpt = (f.excerpt || '').trim() || stripHtml(f.content || '').replace(/\s+/g, ' ').trim().slice(0, 220);
@@ -265,6 +290,7 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
         title: f.title, content: f.content, excerpt: autoExcerpt,
         status: publish === true ? 'publish' : publish === false ? 'draft' : f.status,
       };
+      if (validAuthorOverride) body.author = Number(authorChoice);
       if (type === 'posts') {
         body.categories = f.categories || [];
         // resolve tag names -> ids (creating missing tags)
@@ -298,10 +324,21 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
 
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14, flex: 1, overflowY: 'auto', minHeight: 0 }}>
           <input value={f.title} onChange={e => set('title', e.target.value)} placeholder="Title" style={{ ...field, fontSize: 18, fontWeight: 700 }} />
-          <div>
+          <div style={{ minWidth: 0 }}>
             <label htmlFor="wp-post-author" style={{ fontSize: 12.5, color: 'var(--text-muted)', fontWeight: 600, display: 'block', marginBottom: 6 }}>Credited author</label>
-            <input id="wp-post-author" style={field} value={creditedName} readOnly placeholder={authors ? 'No connected author' : 'Loading author...'} />
-            {authorError && <p role="alert" style={{ fontSize: 12.5, color: '#b91c1c', marginTop: 6 }}>{authorError}</p>}
+            {canSelectAuthor ? (
+              <select id="wp-post-author" value={authorChoice} onChange={e => setAuthorChoice(e.target.value)} disabled={saving}
+                aria-invalid={Boolean(displayedAuthorError)} aria-describedby={displayedAuthorError ? 'wp-post-author-error' : undefined}
+                style={{ ...field, minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis', cursor: saving ? 'wait' : 'pointer' }}>
+                <option value="">{defaultAuthorLabel}</option>
+                {selectableAuthors.map((author) => (
+                  <option key={author.id} value={author.id}>{author.name || `Author #${author.id}`} ({author.slug || `#${author.id}`})</option>
+                ))}
+              </select>
+            ) : (
+              <input id="wp-post-author" style={field} value={creditedName} readOnly placeholder={authorError ? 'Author unavailable' : authors ? 'No connected author' : 'Loading author...'} />
+            )}
+            {displayedAuthorError && <p id="wp-post-author-error" role="alert" style={{ fontSize: 12.5, color: '#b91c1c', marginTop: 6 }}>{displayedAuthorError}</p>}
           </div>
 
           {isNew && !((f.content || '').trim()) && (
@@ -390,11 +427,11 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
 
         <div style={{ display: 'flex', gap: 10, padding: '14px 20px', borderTop: '1px solid var(--outline-variant)', justifyContent: draftOnly ? 'space-between' : 'flex-end', alignItems: 'center', flexWrap: 'wrap' }}>
           {draftOnly && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Your draft is saved under your name for a lead to review and publish.</span>}
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button onClick={onClose} style={btn()}>Cancel</button>
-            <button onClick={() => save(false)} disabled={saving || (isNew && !ownAuthor)} style={btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : '')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} Save draft</button>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0, maxWidth: '100%' }}>
+            <button onClick={onClose} style={{ ...btn(), flexShrink: 0, whiteSpace: 'nowrap' }}>Cancel</button>
+            <button onClick={() => save(false)} disabled={saving || authorSaveBlocked} style={{ ...btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : ''), flexShrink: 0, whiteSpace: 'nowrap' }}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} Save draft</button>
             {!draftOnly && (
-              <button onClick={() => save(true)} disabled={saving || (isNew && !ownAuthor)} style={btn('var(--primary)', '#fff')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Send size={14} />} {f.status === 'publish' ? 'Update' : 'Publish'}</button>
+              <button onClick={() => save(true)} disabled={saving || authorSaveBlocked} style={{ ...btn('var(--primary)', '#fff'), flexShrink: 0, whiteSpace: 'nowrap' }}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Send size={14} />} {f.status === 'publish' ? 'Update' : 'Publish'}</button>
             )}
           </div>
         </div>

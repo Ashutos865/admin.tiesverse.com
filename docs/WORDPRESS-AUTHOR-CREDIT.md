@@ -1,6 +1,6 @@
 # WordPress author credit
 
-Updated 28 September 2026. Deployed and verified at `https://admin.tiesverse.com/wordpress/users`.
+Updated 29 September 2026. The automatic-credit baseline was deployed on 28 September at `https://admin.tiesverse.com/wordpress/users`. The super-admin post-author override is a local update and is not deployed yet.
 
 Release evidence and recovery steps: [28 September author-credit release](2026-09-28-WORDPRESS-AUTHOR-RELEASE.md).
 
@@ -19,14 +19,14 @@ The old draft-only path added `tv_author_name` metadata and sometimes changed th
 5. If it does not exist, a content lead or administrator can explicitly select Create author. The server creates a WordPress Contributor with the same email and a random password. It does not copy the portal password or create an Administrator/Editor role.
 6. The writer creates their draft. The server sends that person's WordPress author ID.
 7. A lead reviews and publishes the draft. An ordinary update omits `author`, preserving the original byline.
-8. The editor shows the credited author as read-only. Nobody selects an author, including leads and administrators. The server rejects manual `author` fields in the body or query string.
+8. Writers, leads and ordinary administrators see read-only credit. Only super admins can explicitly choose an existing WordPress author for an article/report. Leaving the default choice unchanged preserves automatic credit on new posts and the original byline on edits. The server rejects non-superuser body overrides and all query-string author overrides.
 
 Routes:
 
 | Route | Purpose |
 | --- | --- |
 | `/wordpress/users` | Authors directory, create a missing Contributor profile, edit public author name |
-| `/wordpress/posts` | Articles/report posts with automatic, read-only author credit |
+| `/wordpress/posts` | Articles/report posts with automatic credit and an explicit super-admin-only override |
 | `/accounts/users` | Portal identity, account status, email and permissions |
 | `/api/wordpress-authors/` | Authenticated GET directory and scoped POST author actions |
 
@@ -40,9 +40,23 @@ Content writers remain draft-only. They cannot publish, delete, select another a
 
 Non-admins cannot use the raw WordPress proxy to create administrators or read the full WordPress user directory. Exact route checks reject prefix/path traversal tricks and `rest_route`/`_method` query overrides.
 
-Missing, duplicate or invalid portal emails and ambiguous WordPress matches prevent new publication. They never fall back to the shared integration account. Existing edits that do not change a byline deliberately preserve it, even if its author is not currently in the active directory.
+Missing, duplicate or invalid portal emails and ambiguous WordPress matches prevent automatic credit on new publication. They never fall back to the shared integration account. A super admin can instead explicitly select an eligible existing WordPress author, even without their own connected profile. Existing edits that do not change a byline deliberately preserve it, even if its author is not currently in the active directory.
 
-An administrator can edit account email only in User Management. The server verifies the email against WordPress again on each new post and draft-writer update. A stale UI connection cannot bypass this check. Author-profile management does not allow selecting or changing a post's byline.
+An administrator can edit account email only in User Management. The server verifies the email against WordPress again on each automatically credited new post and draft-writer update. A stale UI connection cannot bypass this check. Author-profile management alone does not allow selecting or changing a post's byline.
+
+## Super-admin exception, local update
+
+The permission is the authenticated Django user's `is_superuser`, not `is_staff`, a browser/JWT role claim, publishing access, or the Authors directory's `can_manage` flag. The directory returns `can_select_author` and, only for super admins, a list of eligible WordPress authors with public ID, name, slug and link. Each directory member includes `problem_status` so the editor can distinguish an own-account identity problem (409) from a WordPress/provider failure (5xx) without parsing text. An explicit eligible author is independent of the super admin's own email and may be selected even when that email is invalid or duplicated; provider failures still block the override.
+
+Only JSON writes to WordPress `posts` gain the exception. Pages, raw profile creation and other routes are unchanged. The selected ID must be a positive JSON integer. Each explicit selection uses a fresh authenticated edit-context WordPress user lookup and requires the `edit_posts` capability. Contributors without published posts and custom roles with that capability qualify. Subscribers, unknown IDs, stale permissions and malformed/provider-failed lookups cannot be forwarded as a post write.
+
+The editor's default option sends no `author` field. A super admin's explicit choice sends the integer ID. Resetting the choice restores automatic credit or keeps the current byline. Missing automatic connections still block new posts until an explicit eligible author is selected or an administrator creates a profile in Authors. Nothing is bulk-created.
+
+Reassigning a draft also changes writer ownership: the new credited writer can edit it under the existing draft rules, and the old writer no longer can. Published/private/scheduled posts remain unavailable to draft-only writers. Changing a post's credited author does not alter either person's portal email, WordPress name, password, role or permissions.
+
+Local verification on 29 September: 113 Django tests pass across author credit and existing social publishing. Browser fixtures cover the editor in ten account/provider states at 1440, 390 and 320 px, including automatic defaults, explicit credit, unchanged legacy bylines, missing/invalid/duplicate own identities, failed directory loading, provider failures, read-only controls for non-superusers and compatibility with the old directory response for connected users. The Vite production build passes. Targeted lint on Posts.jsx still reports three errors present before this update: unused `articleAccess`, the existing load effect rule and unused `saved`. These are not new author-control errors. No live WordPress post or user was written, and this update has not been deployed.
+
+For a later rollout, update the admin API before the frontend bundle. The old editor ignores the new directory fields, while the new editor still permits automatic credit for connected users if it briefly receives an old directory response. The author selector appears only after the server returns the super-admin capability. Verify one rights-cleared draft with a real WordPress user before using the override on published content.
 
 ## Related profile security fix
 
@@ -56,14 +70,14 @@ The profile security fix was deployed with the author-credit release.
 
 - WordPress core stores one primary author per post. This change provides that real account byline, not multiple coauthors or a separate public "Edited by" field.
 - Calendar writer/editor assignments and draft-link handovers are unchanged. A task assignment does not establish authorship automatically. Multiple assignees make that inference ambiguous.
-- Existing posts are not reassigned. Older shared-account posts need a separate, explicitly reviewed correction through WordPress administration or a dedicated migration. This portal does not provide an author selector. Old draft-name metadata is not treated as proof of identity.
+- Existing posts are not reassigned automatically. A super admin can explicitly correct individual bylines after this local update is deployed. Bulk corrections still require a separately reviewed migration. Old draft-name metadata is not treated as proof of identity.
 - The separate Tiesverse Blog and structured Research Report systems have their own author models and are not replaced by this WordPress integration.
 - WordPress themes must display their native author/byline. This change assigns the real WordPress identity but does not redesign the public website or guarantee that a theme shows it.
 - Name changes affect the WordPress author's public identity across their old posts too. Existing WordPress email, roles, username and password are not changed by the rename action.
 - Each author/profile request is interactive. There is no daemon, polling loop or new worker RAM allocation. Directory reads have bounded pagination and connection/read timeouts. No schema migration is required.
 - WordPress account creation is an explicit external write and can run site-specific WordPress hooks. The interface requests confirmation. This implementation does not intentionally send portal credentials or announcement emails.
 
-## Verification
+## Baseline verification, 28 September
 
 - All 92 tests pass: 44 author/profile regression tests and 48 existing social-publishing tests. The author suite exercises real Django identity/permissions and HTTP handlers with a mocked WordPress transport. It does not publish to the live WordPress site.
 - Local Playwright tests exercise manager and writer views at 1440 px and 390 px, including profile creation, rename, preserving the writer during lead publication, automatic read-only credit on new drafts, missing connections, provider errors and horizontal overflow.
@@ -84,7 +98,7 @@ The user explicitly chose to leave profile creation to administrators. No WordPr
 2. Correct missing/invalid/duplicate account email problems in User Management, using the person's actual unique email. Do not edit another person's identity just to bypass a duplicate warning.
 3. For an eligible writer with no matching WordPress user, select Create author and confirm creation of the same-email Contributor profile.
 4. Existing same-email WordPress users connect automatically. Check the public name and correct it if necessary.
-5. The writer can then create a draft. The server assigns their identity automatically; the editor still has no author selector.
+5. The writer can then create a draft. The server assigns their identity automatically; writers still have no author selector.
 
 Run backend tests:
 
@@ -101,7 +115,7 @@ npm run build
 
 Frontend preview: `http://127.0.0.1:5182/wordpress/users`. It requires the local API configured by `VITE_API_URL` and a local portal login. Local WordPress credentials are currently absent, so live author fetching from this machine is not configured. Browser fixtures used for the UI tests are test-only and are not installed as a login bypass. The production connection's permissions were verified separately without copying its credentials locally.
 
-## Release checklist
+## Baseline release checklist, 28 September
 
 - [x] Trace the shared-account attribution to the actual WordPress post author field.
 - [x] Add same-email author matching and explicit Contributor creation.
