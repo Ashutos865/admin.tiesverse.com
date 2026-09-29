@@ -2,7 +2,7 @@
 
 Updated 29 September 2026. The automatic-credit baseline was deployed on 28 September at `https://admin.tiesverse.com/wordpress/users`. The super-admin post-author override was deployed on 29 September at `https://admin.tiesverse.com/wordpress/posts`.
 
-Release evidence and recovery steps: [28 September author-credit release](2026-09-28-WORDPRESS-AUTHOR-RELEASE.md) and [29 September author-override release](2026-09-29-WORDPRESS-AUTHOR-OVERRIDE-RELEASE.md).
+Release evidence and recovery steps: [28 September author-credit release](2026-09-28-WORDPRESS-AUTHOR-RELEASE.md), [29 September author-override release](2026-09-29-WORDPRESS-AUTHOR-OVERRIDE-RELEASE.md), and [29 September author-search release](2026-09-29-WORDPRESS-AUTHOR-SEARCH-RELEASE.md).
 
 ## What caused the shared byline
 
@@ -51,6 +51,8 @@ The permission is the authenticated Django user's `is_superuser`, not `is_staff`
 Only JSON writes to WordPress `posts` gain the exception. Pages, raw profile creation and other routes are unchanged. The selected ID must be a positive JSON integer. Each explicit selection uses a fresh authenticated edit-context WordPress user lookup and requires the `edit_posts` capability. Contributors without published posts and custom roles with that capability qualify. Subscribers, unknown IDs, stale permissions and malformed/provider-failed lookups cannot be forwarded as a post write.
 
 The editor's default option sends no `author` field. A super admin's explicit choice sends the integer ID. Resetting the choice restores automatic credit or keeps the current byline. Missing automatic connections still block new posts until an explicit eligible author is selected or an administrator creates a profile in Authors. Nothing is bulk-created.
+
+The super-admin picker displays public author names without WordPress slugs or numeric IDs next to them. A name search filters the choices, while retaining any current selection until the admin explicitly changes it. The selected value is still the WordPress user ID, not the display text. Pages and non-super-admin editors have no search or author selector.
 
 Reassigning a draft also changes writer ownership: the new credited writer can edit it under the existing draft rules, and the old writer no longer can. Published/private/scheduled posts remain unavailable to draft-only writers. Changing a post's credited author does not alter either person's portal email, WordPress name, password, role or permissions.
 
