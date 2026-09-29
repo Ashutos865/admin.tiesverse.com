@@ -234,6 +234,7 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
   const [authors, setAuthors] = useState(null);
   const [authorError, setAuthorError] = useState('');
   const [authorChoice, setAuthorChoice] = useState('');
+  const [authorQuery, setAuthorQuery] = useState('');
   const set = (k, v) => setF(p => ({ ...p, [k]: v }));
   const isNew = !post.id;
   const ownMember = authors?.members?.find((member) => member.user_id === authors.me_user_id);
@@ -241,6 +242,11 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
   const canSelectAuthor = type === 'posts' && authors?.can_select_author === true;
   const selectableAuthors = canSelectAuthor ? authors.selectable_authors || [] : [];
   const selectedAuthorId = Number(authorChoice);
+  const matchingAuthors = selectableAuthors.filter((author) =>
+    (author.name || '').toLocaleLowerCase().includes(authorQuery.trim().toLocaleLowerCase()));
+  const selectedAuthor = selectableAuthors.find((author) => author.id === selectedAuthorId);
+  const visibleAuthors = selectedAuthor && !matchingAuthors.some((author) => author.id === selectedAuthorId)
+    ? [selectedAuthor, ...matchingAuthors] : matchingAuthors;
   const hasAuthorOverride = canSelectAuthor && authorChoice !== '';
   const validAuthorOverride = hasAuthorOverride && Number.isInteger(selectedAuthorId) && selectedAuthorId > 0
     && selectableAuthors.some((author) => author.id === selectedAuthorId);
@@ -261,8 +267,8 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
     || authors?.members?.find((member) => member.author?.id === post.author)?.author?.name
     || `Author #${post.author}`;
   const defaultAuthorLabel = isNew
-    ? ownConnected ? `Automatic: ${creditedName} (${ownAuthor.slug || `#${ownAuthor.id}`})` : 'Automatic: No connected author'
-    : `Keep: ${creditedName} (#${post.author})`;
+    ? ownConnected ? `Automatic: ${creditedName}` : 'Automatic: No connected author'
+    : `Keep: ${creditedName}`;
   useEffect(() => {
     let active = true;
     getWordPressAuthors().then(({ data }) => {
@@ -327,14 +333,24 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
           <div style={{ minWidth: 0 }}>
             <label htmlFor="wp-post-author" style={{ fontSize: 12.5, color: 'var(--text-muted)', fontWeight: 600, display: 'block', marginBottom: 6 }}>Credited author</label>
             {canSelectAuthor ? (
-              <select id="wp-post-author" value={authorChoice} onChange={e => setAuthorChoice(e.target.value)} disabled={saving}
-                aria-invalid={Boolean(displayedAuthorError)} aria-describedby={displayedAuthorError ? 'wp-post-author-error' : undefined}
-                style={{ ...field, minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis', cursor: saving ? 'wait' : 'pointer' }}>
-                <option value="">{defaultAuthorLabel}</option>
-                {selectableAuthors.map((author) => (
-                  <option key={author.id} value={author.id}>{author.name || `Author #${author.id}`} ({author.slug || `#${author.id}`})</option>
-                ))}
-              </select>
+              <div style={{ display: 'grid', gap: 8 }}>
+                <div style={{ position: 'relative' }}>
+                  <Search size={15} aria-hidden="true" style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                  <input type="search" aria-label="Search credited authors" value={authorQuery}
+                    onChange={(e) => setAuthorQuery(e.target.value)} placeholder="Search authors by name" disabled={saving}
+                    style={{ ...field, paddingLeft: 36 }} />
+                </div>
+                <select id="wp-post-author" value={authorChoice} onChange={(e) => { setAuthorChoice(e.target.value); setAuthorQuery(''); }} disabled={saving}
+                  aria-invalid={Boolean(displayedAuthorError)} aria-describedby={displayedAuthorError ? 'wp-post-author-error' : undefined}
+                  style={{ ...field, minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis', cursor: saving ? 'wait' : 'pointer' }}>
+                  <option value="">{defaultAuthorLabel}</option>
+                  {visibleAuthors.map((author) => (
+                    <option key={author.id} value={author.id}>{author.name || `Author #${author.id}`}</option>
+                  ))}
+                </select>
+                {authorQuery.trim() && matchingAuthors.length === 0 &&
+                  <span role="status" style={{ fontSize: 12, color: 'var(--text-muted)' }}>No authors match your search.</span>}
+              </div>
             ) : (
               <input id="wp-post-author" style={field} value={creditedName} readOnly placeholder={authorError ? 'Author unavailable' : authors ? 'No connected author' : 'Loading author...'} />
             )}
