@@ -1,8 +1,8 @@
 # WordPress author credit
 
-Updated 29 September 2026. The automatic-credit baseline was deployed on 28 September at `https://admin.tiesverse.com/wordpress/users`. The super-admin post-author override is a local update and is not deployed yet.
+Updated 29 September 2026. The automatic-credit baseline was deployed on 28 September at `https://admin.tiesverse.com/wordpress/users`. The super-admin post-author override was deployed on 29 September at `https://admin.tiesverse.com/wordpress/posts`.
 
-Release evidence and recovery steps: [28 September author-credit release](2026-09-28-WORDPRESS-AUTHOR-RELEASE.md).
+Release evidence and recovery steps: [28 September author-credit release](2026-09-28-WORDPRESS-AUTHOR-RELEASE.md) and [29 September author-override release](2026-09-29-WORDPRESS-AUTHOR-OVERRIDE-RELEASE.md).
 
 ## What caused the shared byline
 
@@ -44,7 +44,7 @@ Missing, duplicate or invalid portal emails and ambiguous WordPress matches prev
 
 An administrator can edit account email only in User Management. The server verifies the email against WordPress again on each automatically credited new post and draft-writer update. A stale UI connection cannot bypass this check. Author-profile management alone does not allow selecting or changing a post's byline.
 
-## Super-admin exception, local update
+## Super-admin exception
 
 The permission is the authenticated Django user's `is_superuser`, not `is_staff`, a browser/JWT role claim, publishing access, or the Authors directory's `can_manage` flag. The directory returns `can_select_author` and, only for super admins, a list of eligible WordPress authors with public ID, name, slug and link. Each directory member includes `problem_status` so the editor can distinguish an own-account identity problem (409) from a WordPress/provider failure (5xx) without parsing text. An explicit eligible author is independent of the super admin's own email and may be selected even when that email is invalid or duplicated; provider failures still block the override.
 
@@ -54,9 +54,9 @@ The editor's default option sends no `author` field. A super admin's explicit ch
 
 Reassigning a draft also changes writer ownership: the new credited writer can edit it under the existing draft rules, and the old writer no longer can. Published/private/scheduled posts remain unavailable to draft-only writers. Changing a post's credited author does not alter either person's portal email, WordPress name, password, role or permissions.
 
-Local verification on 29 September: 113 Django tests pass across author credit and existing social publishing. Browser fixtures cover the editor in ten account/provider states at 1440, 390 and 320 px, including automatic defaults, explicit credit, unchanged legacy bylines, missing/invalid/duplicate own identities, failed directory loading, provider failures, read-only controls for non-superusers and compatibility with the old directory response for connected users. The Vite production build passes. Targeted lint on Posts.jsx still reports three errors present before this update: unused `articleAccess`, the existing load effect rule and unused `saved`. These are not new author-control errors. No live WordPress post or user was written, and this update has not been deployed.
+Verification on 29 September: 113 Django tests pass across author credit and existing social publishing, both locally and in the isolated production candidate. Browser fixtures cover the editor in ten account/provider states at 1440, 390 and 320 px, including automatic defaults, explicit credit, unchanged legacy bylines, missing/invalid/duplicate own identities, failed directory loading, provider failures, read-only controls for non-superusers and compatibility with the old directory response for connected users. The Vite production build passes. Targeted lint on Posts.jsx still reports three errors present before this update: unused `articleAccess`, the existing load effect rule and unused `saved`. These are not new author-control errors. Live browser checks confirmed the Posts selector and read-only Pages credit at 1440 and 390 px. No live WordPress post or user was written during release verification.
 
-For a later rollout, update the admin API before the frontend bundle. The old editor ignores the new directory fields, while the new editor still permits automatic credit for connected users if it briefly receives an old directory response. The author selector appears only after the server returns the super-admin capability. Verify one rights-cleared draft with a real WordPress user before using the override on published content.
+The admin API was updated before the frontend bundle. The old editor ignores the new directory fields, while the new editor still permits automatic credit for connected users if it briefly receives an old directory response. The author selector appears only after the server returns the super-admin capability. Verify one rights-cleared draft with a real WordPress user before using the override on published content.
 
 ## Related profile security fix
 
@@ -70,7 +70,7 @@ The profile security fix was deployed with the author-credit release.
 
 - WordPress core stores one primary author per post. This change provides that real account byline, not multiple coauthors or a separate public "Edited by" field.
 - Calendar writer/editor assignments and draft-link handovers are unchanged. A task assignment does not establish authorship automatically. Multiple assignees make that inference ambiguous.
-- Existing posts are not reassigned automatically. A super admin can explicitly correct individual bylines after this local update is deployed. Bulk corrections still require a separately reviewed migration. Old draft-name metadata is not treated as proof of identity.
+- Existing posts are not reassigned automatically. A super admin can explicitly correct individual bylines. Bulk corrections still require a separately reviewed migration. Old draft-name metadata is not treated as proof of identity.
 - The separate Tiesverse Blog and structured Research Report systems have their own author models and are not replaced by this WordPress integration.
 - WordPress themes must display their native author/byline. This change assigns the real WordPress identity but does not redesign the public website or guarantee that a theme shows it.
 - Name changes affect the WordPress author's public identity across their old posts too. Existing WordPress email, roles, username and password are not changed by the rename action.
