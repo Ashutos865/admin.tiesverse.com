@@ -46,8 +46,8 @@ const input = {
 };
 
 const STATUS_COLOR = {
-  idea: '#7c7267', scripting: '#2563eb', design: '#7c3aed', editing: '#c2410c',
-  review: '#b45309', scheduled: '#0891b2', published: '#067a50',
+  writing: '#2563eb', editing: '#c2410c', designing: '#7c3aed',
+  published: '#067a50', rejected: '#b91c1c', reassigned: '#b45309',
 };
 const PRIORITY_COLOR = { low: '#7c7267', medium: '#2563eb', high: '#c2410c', urgent: '#b91c1c' };
 

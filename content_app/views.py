@@ -252,7 +252,7 @@ class ContentItemViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         item = serializer.save(
             created_by_admin=self.request.user if self.request.user.is_authenticated else None,
-            order=services.next_order(serializer.validated_data.get('status', 'idea')),
+            order=services.next_order(serializer.validated_data.get('status', 'writing')),
         )
         services.log(item, 'created', f'Created “{item.title}”.', self.request.user)
         services.ensure_task(item, self.request.user)

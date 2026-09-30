@@ -15,24 +15,20 @@ uses db_constraint=False, and is never select_related across the DB boundary.
 from django.conf import settings
 from django.db import models
 
-# Kanban columns, in board order. Deliberately richer than Task.STATUS_CHOICES —
-# content has production stages a generic task does not; services.py maps between
-# the two so the linked task still reads sensibly in the task tracker.
-STATUS_IDEA = 'idea'
-STATUS_SCRIPTING = 'scripting'
-STATUS_DESIGN = 'design'
+# Kanban columns, in board order. Linked tasks use their own, broader statuses.
+STATUS_WRITING = 'writing'
 STATUS_EDITING = 'editing'
-STATUS_REVIEW = 'review'
-STATUS_SCHEDULED = 'scheduled'
+STATUS_DESIGNING = 'designing'
 STATUS_PUBLISHED = 'published'
+STATUS_REJECTED = 'rejected'
+STATUS_REASSIGNED = 'reassigned'
 STATUS_CHOICES = [
-    (STATUS_IDEA, 'Idea'),
-    (STATUS_SCRIPTING, 'Scripting'),
-    (STATUS_DESIGN, 'Design'),
+    (STATUS_WRITING, 'Writing'),
     (STATUS_EDITING, 'Editing'),
-    (STATUS_REVIEW, 'Review'),
-    (STATUS_SCHEDULED, 'Scheduled'),
+    (STATUS_DESIGNING, 'Designing'),
     (STATUS_PUBLISHED, 'Published'),
+    (STATUS_REJECTED, 'Rejected'),
+    (STATUS_REASSIGNED, 'Reassigned'),
 ]
 BOARD_ORDER = [s for s, _ in STATUS_CHOICES]
 
@@ -84,7 +80,7 @@ class ContentItem(models.Model):
     content_type = models.CharField(
         max_length=20, choices=CONTENT_TYPE_CHOICES, default='other')
     status = models.CharField(
-        max_length=20, choices=STATUS_CHOICES, default=STATUS_IDEA, db_index=True)
+        max_length=20, choices=STATUS_CHOICES, default=STATUS_WRITING, db_index=True)
 
     # Two independent assignment tracks — the writing side and the design side
     # are usually different people and are scheduled separately.
