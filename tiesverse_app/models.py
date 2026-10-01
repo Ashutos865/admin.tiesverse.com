@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import models
 from django.utils.text import slugify as _slugify
 
@@ -902,3 +904,41 @@ class BlogAccess(models.Model):
 
     def __str__(self):
         return f'blog access: member {self.member_id}'
+
+
+class EventGalleryPhoto(models.Model):
+    """A compressed event photograph and its public presentation metadata."""
+
+    STORAGE_CHOICES = [('local', 'Local'), ('cloudinary', 'Cloudinary')]
+
+    event_slug = models.SlugField(max_length=120, db_index=True)
+    asset_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    original_filename = models.CharField(max_length=255)
+    caption = models.CharField(max_length=400, blank=True)
+    alt_text = models.CharField(max_length=400, blank=True)
+    storage_backend = models.CharField(max_length=20, choices=STORAGE_CHOICES)
+    image_key = models.CharField(max_length=500)
+    thumbnail_key = models.CharField(max_length=500)
+    image_url = models.URLField(max_length=1000, blank=True)
+    thumbnail_url = models.URLField(max_length=1000, blank=True)
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    original_bytes = models.PositiveBigIntegerField(default=0)
+    image_bytes = models.PositiveBigIntegerField(default=0)
+    thumbnail_bytes = models.PositiveBigIntegerField(default=0)
+    sort_order = models.PositiveIntegerField(default=0, db_index=True)
+    is_visible = models.BooleanField(default=True, db_index=True)
+    is_featured = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'event_gallery_photos'
+        ordering = ['sort_order', 'id']
+        indexes = [
+            models.Index(fields=['event_slug', 'is_visible', 'sort_order'],
+                         name='gallery_public_order'),
+        ]
+
+    def __str__(self):
+        return f'{self.event_slug}: {self.original_filename}'

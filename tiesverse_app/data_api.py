@@ -548,6 +548,14 @@ def data_capacity(request, slug):
     if store is None:
         return _err('Data store not found.', 404)
 
+    # A concluded event closes at the store boundary, not only in its page.
+    # Report that state explicitly so cached or alternate clients cannot keep
+    # presenting a registration form after writes have been disabled.
+    if not store.is_active:
+        res = Response({'show': False, 'full': True, 'closed': True})
+        res['Cache-Control'] = 'public, max-age=30'
+        return res
+
     cfg = store.notify or {}
     cap = int(cfg.get('capacity') or 0)
     if not cap:
@@ -560,7 +568,12 @@ def data_capacity(request, slug):
     left = max(0, cap - taken)
     notice = int(cfg.get('capacity_notice') or 0)
     show = bool(notice and taken >= notice)
-    out = {'show': show, 'full': left <= 0}
+    # 'full' alone cannot tell a page whether it may still take a booking: a
+    # full hall that keeps a waiting list and one that has closed look
+    # identical from here. 'closed' says which, so the page can stop offering
+    # a form the server would only refuse.
+    out = {'show': show, 'full': left <= 0,
+           'closed': bool(left <= 0 and not cfg.get('waitlist'))}
     if show or left <= 0:
         out['left'] = left
         # The advertised total, for "N seats left out of 250". Omitted when

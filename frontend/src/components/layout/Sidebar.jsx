@@ -197,7 +197,7 @@ export const portals = [
       { name: 'Media',              path: '/wordpress/media',      icon: Image,            perms: [], superuserOnly: true },
       { name: 'Categories & Tags',  path: '/wordpress/taxonomies', icon: Tag,              perms: [], superuserOnly: true },
       { name: 'Comments',           path: '/wordpress/comments',   icon: MessageSquare,    perms: [], superuserOnly: true },
-      { name: 'Users',              path: '/wordpress/users',      icon: Users,            perms: [], superuserOnly: true },
+      { name: 'Authors',            path: '/wordpress/users',      icon: Users,            contentAccess: true },
       { name: 'Website Navigation', path: '/wordpress/navigation', icon: LayoutGrid,       perms: [], superuserOnly: true },
       { name: 'Blog Menu',          path: '/wordpress/blog-menu',  icon: ListTree,         perms: [], superuserOnly: true },
     ],
@@ -234,6 +234,7 @@ export const portals = [
     links: [
       { name: 'Calendar', path: '/content/calendar', icon: CalendarDays, calendarAccess: true },
       { name: 'Workload', path: '/content/calendar?view=workload', icon: BarChart3, calendarAccess: true },
+      { name: 'Social Publishing', path: '/content/social', icon: Video, perms: [], superuserOnly: true },
       { name: 'Notifications', path: '/content/notifications', icon: Bell, perms: [], superuserOnly: true },
       // Superusers (and the Content lead, by URL) grant who may edit the board.
       { name: 'Portal Access', path: '/content/access', icon: ShieldCheck, perms: [], superuserOnly: true },

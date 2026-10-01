@@ -29,15 +29,14 @@ const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done'];
 
 /* The content board's production stages, in board order.
  *
- * A task has five blunt states, and a piece of content moves through seven —
- * 'in progress' cannot tell Design from Editing from Scheduled. So somebody
+ * A task has five blunt states, and a piece of content moves through six —
+ * 'in progress' cannot tell Writing from Editing from Designing. So somebody
  * doing content work had to leave the tracker and open the calendar to say
  * where the piece actually was. These appear only on a task that came from the
  * calendar; every other task is untouched. */
 const CONTENT_STAGES = [
-    ['idea', 'Idea'], ['scripting', 'Scripting'], ['design', 'Design'],
-    ['editing', 'Editing'], ['review', 'Review'], ['scheduled', 'Scheduled'],
-    ['published', 'Published'],
+    ['writing', 'Writing'], ['editing', 'Editing'], ['designing', 'Designing'],
+    ['published', 'Published'], ['rejected', 'Rejected'], ['reassigned', 'Reassigned'],
 ];
 
 const todayISO = () => {

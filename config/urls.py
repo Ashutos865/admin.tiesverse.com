@@ -26,6 +26,7 @@ from tiesverse_app.research_views import (
 )
 from config.certificate_proxy import certificate_generator_proxy
 from config.wordpress_proxy import wordpress_proxy
+from config.wordpress_authors import wordpress_authors
 from config.newsroom import (
     public_newsroom_nav, public_newsroom_articles,
     public_events_feed, public_guests_feed, public_tech_products, public_brands, public_site_images,
@@ -57,6 +58,9 @@ from tiesverse_app.talent_views import public_talent_pool, public_talent_logo
 from tiesverse_app.otp_views import otp_send, otp_verify, otp_verify_token
 from tiesverse_app.rsvp_pass import (rsvp_pass_qr, rsvp_check_in, rsvp_guest_list,
                                      rsvp_waitlist_decide, rsvp_record)
+from tiesverse_app.gallery_views import (
+    gallery_asset, gallery_photo_detail, gallery_photos, gallery_reorder, public_gallery,
+)
 from tiesverse_app.blog_views import public_blog_list, public_blog_detail
 from tiesverse_app.data_api import (
     data_schema, data_records, data_record_detail, data_sequence, data_upload,
@@ -97,6 +101,16 @@ urlpatterns = [
     # what somebody filled in.
     path('api/rsvp/decide/', rsvp_waitlist_decide, name='rsvp-decide'),
     path('api/rsvp/record/<int:pk>/', rsvp_record, name='rsvp-record'),
+    path('api/public/event-gallery/<slug:event_slug>/', public_gallery,
+         name='public-event-gallery'),
+    path('api/public/event-gallery/<slug:event_slug>/asset/<uuid:asset_id>/<str:variant>.webp',
+         gallery_asset, name='event-gallery-asset'),
+    path('api/event-gallery/<slug:event_slug>/photos/', gallery_photos,
+         name='event-gallery-photos'),
+    path('api/event-gallery/<slug:event_slug>/photos/<int:pk>/', gallery_photo_detail,
+         name='event-gallery-photo-detail'),
+    path('api/event-gallery/<slug:event_slug>/reorder/', gallery_reorder,
+         name='event-gallery-reorder'),
     path('api/public/otp/send/', otp_send, name='public-otp-send'),
     path('api/public/otp/verify/', otp_verify, name='public-otp-verify'),
     path('api/public/otp/verify-token/', otp_verify_token, name='public-otp-verify-token'),
@@ -133,6 +147,7 @@ urlpatterns = [
     path('api/media/images/', CloudinaryImageListView.as_view(), name='media_images'),
     path('api/certificates/proxy/<path:remote_path>', certificate_generator_proxy, name='certificate_generator_proxy'),
     path('api/wordpress/<path:remote_path>', wordpress_proxy, name='wordpress_proxy'),
+    path('api/wordpress-authors/', wordpress_authors, name='wordpress_authors'),
     path('api/certificates/sources/', certificate_sources, name='certificate_sources'),
     path('api/certificates/import-rows/', certificate_import_rows, name='certificate_import_rows'),
     path('api/certificates/import-records/', certificate_import_records, name='certificate_import_records'),

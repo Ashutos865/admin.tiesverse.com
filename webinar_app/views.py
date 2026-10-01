@@ -15,6 +15,7 @@ from rest_framework.response import Response
 
 from django.db import models
 from .models import (WebinarEvent, RegistrationForm, CalendarEvent, ShareEvent,
+                     WebinarReminderSchedule,
                      EventFormQuestion, EventFormSection, DEFAULT_SECTIONS)
 from .serializers import (
     WebinarEventSerializer, RegistrationFormSerializer,
@@ -1290,15 +1291,34 @@ def razorpay_webhook(request):
                 {'oid': order_id},
             )
             row = rows[0] if rows else None
-            if row and str(row.get('coupon_redeemed') or '0') == '1' \
-                    and row.get('payment_status') != 'failed':
-                _release_coupon(row.get('coupon_code'))
-            turso_client.execute(
-                """UPDATE registrations
-                   SET payment_status='failed', coupon_redeemed=0
-                   WHERE razorpay_order_id=:oid""",
-                {'oid': order_id},
-            )
+            already_paid = str(row.get('payment_status') or '').lower() in ('paid', 'refunded') \
+                if row else False
+
+            # A paid registration is never downgraded by a failure event.
+            # Razorpay sends one webhook per ATTEMPT, so someone whose first
+            # try is declined and whose second succeeds generates both a
+            # payment.failed and a payment.captured for the same order. The
+            # two can arrive out of order, or minutes apart, and without this
+            # guard the late failure overwrote a completed payment and the
+            # registrant showed as FAILED while Razorpay showed the money
+            # captured. The captured handler has always guarded itself the
+            # same way; this one did not.
+            if already_paid:
+                logger.info(
+                    'Webhook: ignoring payment.failed for order %s, already %s',
+                    order_id, row.get('payment_status'),
+                )
+            else:
+                if row and str(row.get('coupon_redeemed') or '0') == '1' \
+                        and row.get('payment_status') != 'failed':
+                    _release_coupon(row.get('coupon_code'))
+                turso_client.execute(
+                    """UPDATE registrations
+                       SET payment_status='failed', coupon_redeemed=0
+                       WHERE razorpay_order_id=:oid
+                         AND payment_status NOT IN ('paid', 'refunded')""",
+                    {'oid': order_id},
+                )
         except turso_client.TursoError:
             pass
 
@@ -4478,6 +4498,112 @@ def _certificate_delivery(ev, with_rows=True):
             'campaign': campaign, 'rows': rows if with_rows else []}
 
 
+def _custom_reminder_payload(ev):
+    """Serializable custom reminder history for one hosted session."""
+    from webinar_app.joining_email import event_start
+
+    start = event_start(ev)
+    rows = (WebinarReminderSchedule.objects.using('turso_db')
+            .filter(event_id=ev.id).order_by('scheduled_for', 'id'))
+    return [
+        {
+            'id': row.id,
+            'scheduled_for': row.scheduled_for.isoformat(),
+            'status': row.status,
+            'sent_at': row.sent_at.isoformat() if row.sent_at else '',
+            'sent_count': row.sent_count,
+            'failed_count': row.failed_count,
+            'note': row.note or '',
+            'created_by': row.created_by or '',
+            'lead_minutes': max(0, round((start - row.scheduled_for).total_seconds() / 60)) if start else None,
+        }
+        for row in rows
+    ]
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('send_emails')
+def webinar_custom_reminders(request):
+    """Schedule or cancel one persisted, per-webinar reminder."""
+    from django.utils import timezone as _tz
+    from django.utils.dateparse import parse_datetime
+    from webinar_app.joining_email import event_start
+
+    data = request.data or {}
+    ev = _find_event_registration(str(data.get('event_key') or '').strip(), data.get('event_pk'))
+    if ev is None:
+        return Response({'error': 'Webinar not found.'}, status=404)
+    action_name = str(data.get('action') or 'schedule').strip().lower()
+
+    if action_name == 'cancel':
+        try:
+            reminder_id = int(data.get('reminder_id'))
+        except (TypeError, ValueError):
+            return Response({'error': 'Choose a reminder to cancel.'}, status=400)
+        rows = WebinarReminderSchedule.objects.using('turso_db').filter(
+            id=reminder_id, event_id=ev.id,
+        )
+        if not rows.exists():
+            return Response({'error': 'Reminder not found.'}, status=404)
+        cancelled = rows.filter(status__in=[
+            WebinarReminderSchedule.STATUS_SCHEDULED,
+            WebinarReminderSchedule.STATUS_PARTIAL,
+        ]).update(
+            status=WebinarReminderSchedule.STATUS_CANCELLED,
+            note='Cancelled by an administrator.',
+            claimed_at=None,
+            updated_at=_tz.now(),
+        )
+        if not cancelled:
+            return Response({'error': 'This reminder has already started or finished.'}, status=409)
+        return Response({'custom_reminders': _custom_reminder_payload(ev)})
+
+    if action_name != 'schedule':
+        return Response({'error': 'Unknown reminder action.'}, status=400)
+    start = event_start(ev)
+    if start is None:
+        return Response({'error': 'Add a valid event date and time first.'}, status=400)
+    raw = str(data.get('scheduled_for') or '').strip()
+    scheduled_for = parse_datetime(raw)
+    if scheduled_for is None:
+        return Response({'error': 'Choose a valid send date and time.'}, status=400)
+    if _tz.is_naive(scheduled_for):
+        scheduled_for = _tz.make_aware(scheduled_for, IST)
+    scheduled_for = scheduled_for.astimezone(datetime.timezone.utc)
+    now = _tz.now()
+    if scheduled_for <= now:
+        return Response({'error': 'The send time must be in the future.'}, status=400)
+    if scheduled_for >= start - datetime.timedelta(minutes=5):
+        return Response({'error': 'Schedule the reminder at least 5 minutes before the event starts.'}, status=400)
+
+    active = WebinarReminderSchedule.objects.using('turso_db').filter(
+        event_id=ev.id,
+        status__in=[WebinarReminderSchedule.STATUS_SCHEDULED,
+                    WebinarReminderSchedule.STATUS_SENDING,
+                    WebinarReminderSchedule.STATUS_PARTIAL],
+    )
+    if active.count() >= 10:
+        return Response({'error': 'This webinar already has 10 active custom reminders.'}, status=400)
+    minute_start = scheduled_for.replace(second=0, microsecond=0)
+    if active.filter(scheduled_for__gte=minute_start,
+                     scheduled_for__lt=minute_start + datetime.timedelta(minutes=1)).exists():
+        return Response({'error': 'A reminder is already scheduled for that minute.'}, status=409)
+
+    user_label = ''
+    try:
+        user_label = request.user.get_full_name().strip() or request.user.get_username()
+    except Exception:  # noqa: BLE001
+        user_label = str(request.user)
+    WebinarReminderSchedule.objects.using('turso_db').create(
+        event_id=ev.id,
+        event_title=ev.title,
+        scheduled_for=scheduled_for,
+        created_by=user_label[:200],
+    )
+    return Response({'custom_reminders': _custom_reminder_payload(ev)}, status=201)
+
+
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
 @require_webinar_cap('send_emails')
@@ -4563,12 +4689,17 @@ def webinar_auto_certificates(request):
         from webinar_app.joining_email import event_start
         from accounts_app.models import EmailSendLog
         start = event_start(ev)
-        labels = {'24h': 'Reminder — day before', '1h': 'Reminder — last hour'}
+        labels = {'24h': 'Reminder - about 24 hours before', '1h': 'Reminder - about 1 hour before'}
         for key, (lead, _tail) in WINDOWS.items():
             sent = EmailSendLog.objects.filter(context=f'reminder_{key}', event_key=slugify(ev.title)[:200], status__in=['sent', 'delivered']).count()
             reminders.append({'key': key, 'label': labels.get(key, key), 'at': (start - lead).isoformat() if start else '', 'sent_count': sent})
     except Exception:  # noqa: BLE001
         reminders = []
+    try:
+        from webinar_app.joining_email import event_start as _event_start
+        event_start_value = _event_start(ev)
+    except Exception:  # noqa: BLE001
+        event_start_value = None
     return Response({
         'enabled': bool(ev.auto_certificates),
         'audience': ev.auto_certificates_audience,
@@ -4576,6 +4707,7 @@ def webinar_auto_certificates(request):
         'sent_at': ev.auto_certificates_sent_at.isoformat() if ev.auto_certificates_sent_at else '',
         'note': ev.auto_certificates_note or '',
         'due_at': due.isoformat() if due else '',
+        'event_start': event_start_value.isoformat() if event_start_value else '',
         'meeting_start': ev.meeting_start.isoformat() if ev.meeting_start else '',
         'meeting_duration_min': ev.meeting_duration_min,
         'template_id': ev.certificate_template_id or '',
@@ -4584,6 +4716,7 @@ def webinar_auto_certificates(request):
         'attachments': list(ev.auto_certificates_attachments or []),
         'reminders_paused': bool(ev.reminders_paused),
         'reminders': reminders,
+        'custom_reminders': _custom_reminder_payload(ev),
         'delivery': _certificate_delivery(ev),
         **(getattr(request, '_test_result', None) or {}),
     })

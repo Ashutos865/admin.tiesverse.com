@@ -1,10 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { wpGet, wpCreate, wpUpdate, wpDelete, wpUploadMedia, qs, stripHtml } from './wpApi';
+import { useState, useEffect, useCallback, useContext, useRef } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { wpGet, wpCreate, wpUpdate, wpDelete, wpUploadMedia, getWordPressAuthors, qs, stripHtml } from './wpApi';
 import { Plus, Search, Edit2, Trash2, ExternalLink, Loader2, X, Save, Send, Image as ImageIcon, Eye, Code2, Type, Maximize2, Minimize2, Sparkles, Upload, Users } from 'lucide-react';
 import RichTextEditor from './RichTextEditor.jsx';
 import { useMe } from '../../context/MeContext';
+import { AuthContext } from '../../context/AuthContext';
 import { getArticleAccess, setArticleAccess } from '../../apiClient';
+import { articleDraftFields, articleRecoveryKey, canAutoSaveDraft, clearArticleRecovery, readArticleRecovery, writeArticleRecovery } from './articleDraft';
 
 // One-click starting layouts so writers don't face a blank page.
 const TEMPLATES = {
@@ -17,9 +19,28 @@ const field = { width: '100%', padding: '10px 12px', borderRadius: 8, background
 const btn = (bg, fg) => ({ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 14px', borderRadius: 8, border: bg ? 'none' : '1px solid var(--outline-variant)', background: bg || 'var(--surface-container-low)', color: fg || 'var(--text-main)', cursor: 'pointer', fontSize: 13.5, fontWeight: 600 });
 const STATUS_STYLE = { publish: ['#dcfce7', '#166534'], draft: ['#fef3c7', '#92400e'], pending: ['#dbeafe', '#1e40af'], future: ['#ede9fe', '#5b21b6'], private: ['#f3f4f6', '#374151'] };
 
+async function buildPostBody(form, type, status, authorId) {
+  const autoExcerpt = (form.excerpt || '').trim() || stripHtml(form.content || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+  const body = { title: form.title, content: form.content, excerpt: autoExcerpt, status };
+  if (authorId) body.author = authorId;
+  if (type === 'posts') {
+    body.categories = form.categories || [];
+    const names = (form._tagNames || '').split(',').map(s => s.trim()).filter(Boolean);
+    const ids = [];
+    for (const name of names) {
+      const { data: found } = await wpGet(`/tags${qs({ search: name, per_page: 1 })}`);
+      if (found?.[0] && found[0].name.toLowerCase() === name.toLowerCase()) ids.push(found[0].id);
+      else { const { data: created } = await wpCreate('/tags', { name }); if (created?.id) ids.push(created.id); }
+    }
+    body.tags = ids;
+  }
+  if (form.featured_media !== undefined) body.featured_media = form.featured_media || 0;
+  return body;
+}
+
 // This module handles both Posts and Pages (WordPress treats them almost identically).
 export default function Posts({ type = 'posts', label = 'Posts' }) {
-  const { articleAccess, canManageArticles } = useMe();
+  const { canManageArticles } = useMe();
   const canManageAccess = canManageArticles && type === 'posts';   // lead/admin/granter, Posts page
   const [items, setItems] = useState([]);
   const [cats, setCats] = useState([]);
@@ -42,7 +63,10 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
     setLoading(false);
   }, [type, status, search]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(load, 0);
+    return () => window.clearTimeout(timer);
+  }, [load]);
   useEffect(() => { if (type === 'posts') wpGet(`/categories${qs({ per_page: 100 })}`).then(r => setCats(r.data || [])).catch(() => {}); }, [type]);
 
   // deep-link ?edit=<id>
@@ -60,7 +84,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
         const { data: t } = await wpGet(`/tags${qs({ include: data.tags.join(','), per_page: 100 })}`);
         tagNames = (t || []).map(x => x.name).join(', ');
       }
-      setEditing({ ...data, title: data.title?.raw ?? stripHtml(data.title?.rendered), content: data.content?.raw ?? data.content?.rendered ?? '', excerpt: data.excerpt?.raw ?? '', _tagNames: tagNames });
+      setEditing({ ...data, _authorName: it._embedded?.author?.[0]?.name, title: data.title?.raw ?? stripHtml(data.title?.rendered), content: data.content?.raw ?? data.content?.rendered ?? '', excerpt: data.excerpt?.raw ?? '', _tagNames: tagNames });
     } catch (e) { showToast(e.message, true); }
   };
   const closeEdit = () => { setEditing(null); if (params.get('edit')) { params.delete('edit'); setParams(params, { replace: true }); } };
@@ -76,6 +100,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 18, flexWrap: 'wrap' }}>
         <h1 style={{ margin: 0, fontSize: 21, color: 'var(--text-main)' }}>{label}</h1>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <Link to="/wordpress/users" style={{ ...btn(), textDecoration: 'none' }}><Users size={15} /> Authors</Link>
           {canManageAccess && (
             <button onClick={() => setManageAccess(true)} style={btn()}><Users size={15} /> Manage access</button>
           )}
@@ -110,6 +135,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
               <div key={it.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', borderTop: i ? '1px solid var(--outline-variant)' : 'none', background: 'var(--surface-container-low)' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{stripHtml(it.title?.rendered) || '(no title)'}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 3 }}>By {it._embedded?.author?.[0]?.name || `Author #${it.author}`}</div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{new Date(it.modified).toLocaleDateString()} · <span style={{ padding: '1px 7px', borderRadius: 999, background: bg, color: fg }}>{it.status}</span></div>
                 </div>
                 <a href={it.link} target="_blank" rel="noreferrer" title="View" style={btn()}><Eye size={14} /></a>
@@ -121,7 +147,7 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
         </div>
       )}
 
-      {editing && <Editor type={type} label={label} post={editing} cats={cats} onClose={closeEdit} onSaved={(msg) => { showToast(msg); load(); }} />}
+      {editing && <Editor key={`${type}:${editing.id || 'new'}`} type={type} label={label} post={editing} cats={cats} onClose={closeEdit} onSaved={(msg) => { showToast(msg); load(); }} onDraftCreated={load} />}
       {manageAccess && <ManageAccessModal onClose={() => setManageAccess(false)} showToast={showToast} />}
       {toast && <div style={{ position: 'fixed', bottom: 22, left: '50%', transform: 'translateX(-50%)', background: toast.err ? '#dc2626' : '#16a34a', color: '#fff', padding: '10px 18px', borderRadius: 10, fontSize: 13.5, zIndex: 1000, boxShadow: '0 8px 24px rgba(0,0,0,.2)' }}>{toast.m}</div>}
     </div>
@@ -218,10 +244,26 @@ function ManageAccessModal({ onClose, showToast }) {
   );
 }
 
-function Editor({ type, label, post, cats, onClose, onSaved }) {
+function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
   const { articleAccess } = useMe();
+  const { user } = useContext(AuthContext);
+  const userId = user?.user_id;
   const draftOnly = articleAccess === 'draft';   // content writer: no publishing
   const [f, setF] = useState(post);
+  const formRef = useRef(post);
+  const draftIdRef = useRef(post.id || null);
+  const revisionRef = useRef(0);
+  const syncedRevisionRef = useRef(0);
+  const inFlightRef = useRef(null);
+  const manualSaveRef = useRef(false);
+  const mountedRef = useRef(true);
+  const authorChoiceRef = useRef('');
+  const [recovery, setRecovery] = useState(() => {
+    try { return readArticleRecovery(window.localStorage, articleRecoveryKey(userId, type, post.id)); }
+    catch { return null; }
+  });
+  const [autoStatus, setAutoStatus] = useState('');
+  const [localSaved, setLocalSaved] = useState(true);
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = useState('visual');   // 'visual' | 'html'
   const [picker, setPicker] = useState(false);
@@ -229,55 +271,230 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
   const [newCat, setNewCat] = useState('');
   const [localCats, setLocalCats] = useState(cats);
   const [featuredUrl, setFeaturedUrl] = useState(post._featuredUrl || '');
-  const set = (k, v) => setF(p => ({ ...p, [k]: v }));
+  const [authors, setAuthors] = useState(null);
+  const [authorError, setAuthorError] = useState('');
+  const [authorChoice, setAuthorChoice] = useState('');
+  const [authorQuery, setAuthorQuery] = useState('');
+  const storage = () => { try { return window.localStorage; } catch { return null; } };
+  const recoveryKey = (id = post.id) => articleRecoveryKey(userId, type, id);
+  const persist = (next, choice = authorChoiceRef.current) => {
+    if (type !== 'posts' || !userId) return;
+    const ok = writeArticleRecovery(storage(), recoveryKey(draftIdRef.current), next, draftIdRef.current, choice);
+    setLocalSaved(ok);
+    setAutoStatus(ok ? 'Saved on this device' : 'Local recovery unavailable');
+  };
+  const set = (k, v) => {
+    const next = { ...formRef.current, [k]: v };
+    formRef.current = next;
+    setF(next);
+    if (type === 'posts') { revisionRef.current += 1; persist(next); }
+  };
+  const changeAuthorChoice = (choice) => {
+    authorChoiceRef.current = choice;
+    setAuthorChoice(choice);
+    if (type === 'posts') { revisionRef.current += 1; persist(formRef.current, choice); }
+  };
   const isNew = !post.id;
+  const ownMember = authors?.members?.find((member) => member.user_id === authors.me_user_id);
+  const ownAuthor = ownMember?.author;
+  const canSelectAuthor = type === 'posts' && authors?.can_select_author === true;
+  const selectableAuthors = canSelectAuthor ? authors.selectable_authors || [] : [];
+  const selectedAuthorId = Number(authorChoice);
+  const matchingAuthors = selectableAuthors.filter((author) =>
+    (author.name || '').toLocaleLowerCase().includes(authorQuery.trim().toLocaleLowerCase()));
+  const selectedAuthor = selectableAuthors.find((author) => author.id === selectedAuthorId);
+  const visibleAuthors = selectedAuthor && !matchingAuthors.some((author) => author.id === selectedAuthorId)
+    ? [selectedAuthor, ...matchingAuthors] : matchingAuthors;
+  const hasAuthorOverride = canSelectAuthor && authorChoice !== '';
+  const validAuthorOverride = hasAuthorOverride && Number.isInteger(selectedAuthorId) && selectedAuthorId > 0
+    && selectableAuthors.some((author) => author.id === selectedAuthorId);
+  const ownStatus = ownMember?.problem_status;
+  const validOwnAuthor = Number.isInteger(ownAuthor?.id) && ownAuthor.id > 0;
+  const ownConnected = validOwnAuthor && (ownStatus === null || ownStatus === undefined);
+  const ownProblem = authors && !ownConnected
+    ? ownMember?.problem || 'Author directory could not verify your account.' : '';
+  const ownIdentityProblem = ownStatus === 409;
+  const blockingAuthorError = authorError || (ownProblem && !ownIdentityProblem ? ownProblem : '');
+  const authorSaveBlocked = hasAuthorOverride ? !validAuthorOverride || Boolean(blockingAuthorError)
+    : isNew && (!ownConnected || Boolean(authorError));
+  const displayedAuthorError = blockingAuthorError || (hasAuthorOverride && !validAuthorOverride
+    ? 'Choose an available WordPress author.'
+    : isNew && !ownConnected && !hasAuthorOverride ? ownProblem : '');
+  const creditedName = isNew ? ownConnected ? ownAuthor.name || '' : '' : post._authorName || post._embedded?.author?.[0]?.name
+    || selectableAuthors.find((author) => author.id === post.author)?.name
+    || authors?.members?.find((member) => member.author?.id === post.author)?.author?.name
+    || `Author #${post.author}`;
+  const defaultAuthorLabel = isNew
+    ? ownConnected ? `Automatic: ${creditedName}` : 'Automatic: No connected author'
+    : `Keep: ${creditedName}`;
+  useEffect(() => {
+    let active = true;
+    getWordPressAuthors().then(({ data }) => {
+      if (!active) return;
+      setAuthors(data);
+    }).catch((error) => { if (active) setAuthorError(error.message || 'Could not load WordPress authors.'); });
+    return () => { active = false; };
+  }, [post.id]);
 
   useEffect(() => {
     const fm = post.featured_media || post._embedded?.['wp:featuredmedia']?.[0]?.id;
     if (fm) wpGet(`/media/${fm}${qs({ _fields: 'source_url' })}`).then(r => setFeaturedUrl(r.data?.source_url || '')).catch(() => {});
   }, []); // eslint-disable-line
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (type !== 'posts' || !userId || recovery || !canAutoSaveDraft(post)) return;
+    const timer = window.setInterval(async () => {
+      if (manualSaveRef.current || inFlightRef.current || authorSaveBlocked ||
+          revisionRef.current <= syncedRevisionRef.current) return;
+      const snapshot = articleDraftFields(formRef.current);
+      if (!draftIdRef.current && !snapshot.title.trim() && !stripHtml(snapshot.content).trim() && !snapshot.excerpt.trim()) return;
+      const revision = revisionRef.current;
+      const task = (async () => {
+        if (mountedRef.current) setAutoStatus('Saving draft...');
+        const authorId = validAuthorOverride ? Number(authorChoiceRef.current) : null;
+        const body = await buildPostBody(snapshot, type, 'draft', authorId);
+        const oldId = draftIdRef.current;
+        const { data } = oldId ? await wpUpdate(`/${type}/${oldId}`, body) : await wpCreate(`/${type}`, body);
+        if (!oldId) {
+          if (!data?.id) throw new Error('WordPress did not return a draft ID.');
+          draftIdRef.current = data.id;
+          const saved = readArticleRecovery(storage(), recoveryKey(null));
+          if (saved) writeArticleRecovery(storage(), recoveryKey(data.id), saved.form, data.id, saved.authorChoice);
+          clearArticleRecovery(storage(), recoveryKey(null));
+          onDraftCreated();
+        }
+        syncedRevisionRef.current = revision;
+        if (revisionRef.current === revision) {
+          clearArticleRecovery(storage(), recoveryKey(draftIdRef.current));
+          if (mountedRef.current) setAutoStatus('Draft saved to WordPress');
+        } else {
+          persist(formRef.current);
+        }
+      })();
+      inFlightRef.current = task;
+      try { await task; }
+      catch (error) {
+        if (mountedRef.current) setAutoStatus(localSaved ? 'Saved on this device; WordPress is unavailable' : 'Draft could not be saved');
+        console.error('Article autosave failed:', error);
+      } finally { if (inFlightRef.current === task) inFlightRef.current = null; }
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [type, userId, recovery, post, authorSaveBlocked, validAuthorOverride, localSaved]); // eslint-disable-line
+
+  useEffect(() => {
+    if (type !== 'posts') return;
+    const warn = (event) => {
+      if (revisionRef.current > syncedRevisionRef.current && !localSaved) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [type, localSaved]);
+
+  const restore = () => {
+    const next = { ...post, ...recovery.form };
+    formRef.current = next;
+    setF(next);
+    if (next.featured_media !== post.featured_media) {
+      setFeaturedUrl('');
+      if (next.featured_media) wpGet(`/media/${next.featured_media}${qs({ _fields: 'source_url' })}`)
+        .then(({ data }) => setFeaturedUrl(data?.source_url || '')).catch(() => {});
+    }
+    draftIdRef.current = recovery.postId || post.id || null;
+    authorChoiceRef.current = recovery.authorChoice || '';
+    setAuthorChoice(authorChoiceRef.current);
+    revisionRef.current += 1;
+    setAutoStatus('Recovered on this device');
+    setRecovery(null);
+  };
+  const discardRecovery = () => {
+    clearArticleRecovery(storage(), recoveryKey());
+    setRecovery(null);
+  };
+  const closeEditor = () => {
+    if (type === 'posts' && revisionRef.current > syncedRevisionRef.current && !localSaved &&
+        !window.confirm('This draft could not be saved on this device. Close and lose your latest changes?')) return;
+    onClose();
+  };
+
   const save = async (publish) => {
+    if (saving) return;
+    if (authorSaveBlocked) {
+      alert(displayedAuthorError || 'Wait for your credited author to load.');
+      return;
+    }
+    manualSaveRef.current = true;
     setSaving(true);
     try {
-      const autoExcerpt = (f.excerpt || '').trim() || stripHtml(f.content || '').replace(/\s+/g, ' ').trim().slice(0, 220);
-      const body = {
-        title: f.title, content: f.content, excerpt: autoExcerpt,
-        status: publish === true ? 'publish' : publish === false ? 'draft' : f.status,
-      };
+      if (inFlightRef.current) await inFlightRef.current.catch(() => {});
+      const body = await buildPostBody(formRef.current, type, publish === true ? 'publish' : 'draft',
+        validAuthorOverride ? Number(authorChoiceRef.current) : null);
+      const id = draftIdRef.current;
+      if (id) await wpUpdate(`/${type}/${id}`, body);
+      else await wpCreate(`/${type}`, body);
       if (type === 'posts') {
-        body.categories = f.categories || [];
-        // resolve tag names -> ids (creating missing tags)
-        const names = (f._tagNames || '').split(',').map(s => s.trim()).filter(Boolean);
-        const ids = [];
-        for (const name of names) {
-          const { data: found } = await wpGet(`/tags${qs({ search: name, per_page: 1 })}`);
-          if (found?.[0] && found[0].name.toLowerCase() === name.toLowerCase()) ids.push(found[0].id);
-          else { const { data: created } = await wpCreate('/tags', { name }); if (created?.id) ids.push(created.id); }
-        }
-        body.tags = ids;
+        clearArticleRecovery(storage(), recoveryKey(null));
+        clearArticleRecovery(storage(), recoveryKey(draftIdRef.current));
       }
-      if (f.featured_media !== undefined) body.featured_media = f.featured_media || 0;
-      const saved = isNew ? await wpCreate(`/${type}`, body) : await wpUpdate(`/${type}/${post.id}`, body);
-      onSaved(isNew ? `${label.replace(/s$/, '')} created.` : 'Saved.');
+      syncedRevisionRef.current = revisionRef.current;
+      onSaved(id || !isNew ? 'Saved.' : `${label.replace(/s$/, '')} created.`);
       onClose();
     } catch (e) { alert(e.message); }
-    setSaving(false);
+    finally { manualSaveRef.current = false; setSaving(false); }
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 900, display: 'flex', justifyContent: 'center', overflowY: 'auto', padding: full ? 0 : '24px 16px' }} onClick={onClose}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 900, display: 'flex', justifyContent: 'center', overflowY: 'auto', padding: full ? 0 : '24px 16px' }} onClick={closeEditor}>
       <div onClick={e => e.stopPropagation()} style={{ background: 'var(--surface)', borderRadius: full ? 0 : 14, width: '100%', maxWidth: full ? '100%' : 860, height: full ? '100%' : 'fit-content', maxHeight: full ? '100%' : 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column', border: '1px solid var(--outline-variant)' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
           <h2 style={{ margin: 0, fontSize: 16, color: 'var(--text-main)' }}>{isNew ? `New ${label.replace(/s$/, '')}` : `Edit ${label.replace(/s$/, '')}`}</h2>
           <div style={{ display: 'flex', gap: 6 }}>
             <button onClick={() => setFull(v => !v)} title={full ? 'Exit full screen' : 'Full screen'} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>{full ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button>
-            <button onClick={onClose} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}><X size={20} /></button>
+            <button onClick={closeEditor} title="Close editor" style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}><X size={20} /></button>
           </div>
         </div>
 
-        <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14, flex: 1, overflowY: 'auto', minHeight: 0 }}>
+        {recovery && <div role="alert" style={{ padding: '12px 20px', background: '#fff7e8', borderBottom: '1px solid var(--outline-variant)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 13 }}>
+          <span style={{ flex: 1 }}>Unsaved changes from this device were found. Restore them?</span>
+          <button onClick={restore} style={btn('var(--primary)', '#fff')}>Restore</button>
+          <button onClick={discardRecovery} style={btn()}>Discard</button>
+        </div>}
+
+        <div inert={recovery ? true : undefined} style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14, flex: 1, overflowY: 'auto', minHeight: 0 }}>
           <input value={f.title} onChange={e => set('title', e.target.value)} placeholder="Title" style={{ ...field, fontSize: 18, fontWeight: 700 }} />
+          <div style={{ minWidth: 0 }}>
+            <label htmlFor="wp-post-author" style={{ fontSize: 12.5, color: 'var(--text-muted)', fontWeight: 600, display: 'block', marginBottom: 6 }}>Credited author</label>
+            {canSelectAuthor ? (
+              <div style={{ display: 'grid', gap: 8 }}>
+                <div style={{ position: 'relative' }}>
+                  <Search size={15} aria-hidden="true" style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                  <input type="search" aria-label="Search credited authors" value={authorQuery}
+                    onChange={(e) => setAuthorQuery(e.target.value)} placeholder="Search authors by name" disabled={saving}
+                    style={{ ...field, paddingLeft: 36 }} />
+                </div>
+                <select id="wp-post-author" value={authorChoice} onChange={(e) => { changeAuthorChoice(e.target.value); setAuthorQuery(''); }} disabled={saving}
+                  aria-invalid={Boolean(displayedAuthorError)} aria-describedby={displayedAuthorError ? 'wp-post-author-error' : undefined}
+                  style={{ ...field, minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis', cursor: saving ? 'wait' : 'pointer' }}>
+                  <option value="">{defaultAuthorLabel}</option>
+                  {visibleAuthors.map((author) => (
+                    <option key={author.id} value={author.id}>{author.name || `Author #${author.id}`}</option>
+                  ))}
+                </select>
+                {authorQuery.trim() && matchingAuthors.length === 0 &&
+                  <span role="status" style={{ fontSize: 12, color: 'var(--text-muted)' }}>No authors match your search.</span>}
+              </div>
+            ) : (
+              <input id="wp-post-author" style={field} value={creditedName} readOnly placeholder={authorError ? 'Author unavailable' : authors ? 'No connected author' : 'Loading author...'} />
+            )}
+            {displayedAuthorError && <p id="wp-post-author-error" role="alert" style={{ fontSize: 12.5, color: '#b91c1c', marginTop: 6 }}>{displayedAuthorError}</p>}
+          </div>
 
           {isNew && !((f.content || '').trim()) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -363,13 +580,15 @@ function Editor({ type, label, post, cats, onClose, onSaved }) {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, padding: '14px 20px', borderTop: '1px solid var(--outline-variant)', justifyContent: draftOnly ? 'space-between' : 'flex-end', alignItems: 'center', flexWrap: 'wrap' }}>
-          {draftOnly && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Your draft is saved under your name for a lead to review and publish.</span>}
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button onClick={onClose} style={btn()}>Cancel</button>
-            <button onClick={() => save(false)} disabled={saving} style={btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : '')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} Save draft</button>
+        <div inert={recovery ? true : undefined} style={{ display: 'flex', gap: 10, padding: '14px 20px', borderTop: '1px solid var(--outline-variant)', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+          <span role="status" style={{ fontSize: 12, color: autoStatus.includes('unavailable') || autoStatus.includes('could not') ? '#b91c1c' : 'var(--text-muted)' }}>
+            {type === 'posts' ? autoStatus || (canAutoSaveDraft(post) ? 'Draft saves automatically as you write' : 'Changes stay on this device until you update') : ''}
+          </span>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0, maxWidth: '100%' }}>
+            <button onClick={closeEditor} style={{ ...btn(), flexShrink: 0, whiteSpace: 'nowrap' }}>Close</button>
+            <button onClick={() => save(false)} disabled={saving || authorSaveBlocked} style={{ ...btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : ''), flexShrink: 0, whiteSpace: 'nowrap' }}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} Save draft</button>
             {!draftOnly && (
-              <button onClick={() => save(true)} disabled={saving} style={btn('var(--primary)', '#fff')}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Send size={14} />} {f.status === 'publish' ? 'Update' : 'Publish'}</button>
+              <button onClick={() => save(true)} disabled={saving || authorSaveBlocked} style={{ ...btn('var(--primary)', '#fff'), flexShrink: 0, whiteSpace: 'nowrap' }}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Send size={14} />} {f.status === 'publish' ? 'Update' : 'Publish'}</button>
             )}
           </div>
         </div>

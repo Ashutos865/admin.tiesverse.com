@@ -5,7 +5,7 @@ import FormQuestionsTab from '../../components/FormQuestionsTab';
 import { fuzzyMatch } from '../../utils/fuzzySearch';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Award, BarChart3, ChevronDown, ChevronUp, ClipboardList, Download, Edit2, FileQuestion,
+  ArrowLeft, Award, BarChart3, CalendarClock, ChevronDown, ChevronUp, ClipboardList, Download, Edit2, FileQuestion,
   Mail, Mic2, Plus, Save, Send, Trash2, Upload, Users, Video, X,
 } from 'lucide-react';
 import {
@@ -19,7 +19,7 @@ import {
   getEventGuests, createEventSpeaker, deleteEventSpeaker, webinarRegistrationQrUrl,
   getWebinarRegistrationsFull, markAttended, getMasterSheetAudience,
   webinarBroadcast, webinarEmailPreview, getWebinarSendHistory, getWebinarMyAccess,
-  getAutoCertificates, saveAutoCertificates,
+  getAutoCertificates, saveAutoCertificates, saveCustomReminder,
   generateWebinarMeeting, getWebinarMeetingGuests,
   getEmailTemplates, getEmailTemplatesSlim, getSESSenders,
   uploadImage, uploadFile,
@@ -1365,6 +1365,7 @@ function EmailsTab({ item, showToast }) {
   // webinar; the 15-minute job does the sending.
   const [auto, setAuto] = useState(null);
   const [autoBusy, setAutoBusy] = useState(false);
+  const [customReminderAt, setCustomReminderAt] = useState('');
   useEffect(() => {
     let alive = true;
     getAutoCertificates(item.title || eKey, item.id).then((d) => { if (alive && d && !d.error) setAuto(d); });
@@ -1388,6 +1389,30 @@ function EmailsTab({ item, showToast }) {
     if (d?.error) return showToast?.(d.error, 'error');
     setAuto(d);
     if ('enabled' in patch) showToast?.(patch.enabled ? 'Automatic certificates on.' : 'Automatic certificates off.', 'success');
+  };
+  const changeCustomReminder = async (payload) => {
+    setAutoBusy(true);
+    const d = await saveCustomReminder({
+      event_key: item.title || eKey,
+      event_pk: item.id,
+      ...payload,
+    });
+    setAutoBusy(false);
+    if (d?.error) return showToast?.(d.error, 'error');
+    setAuto((current) => ({ ...(current || {}), custom_reminders: d.custom_reminders || [] }));
+    if (payload.action === 'cancel') {
+      showToast?.('Custom reminder cancelled.', 'success');
+    } else {
+      setCustomReminderAt('');
+      showToast?.('Custom reminder scheduled.', 'success');
+    }
+  };
+  const scheduleCustomReminder = () => {
+    const selected = new Date(customReminderAt);
+    if (!customReminderAt || Number.isNaN(selected.getTime())) {
+      return showToast?.('Choose a valid send date and time.', 'error');
+    }
+    return changeCustomReminder({ action: 'schedule', scheduled_for: selected.toISOString() });
   };
   // Extra PDF(s) for the automatic certificate mail — stored on the webinar.
   const [autoUploading, setAutoUploading] = useState(false);
@@ -1594,6 +1619,26 @@ function EmailsTab({ item, showToast }) {
   const fmt = (iso) => { if (!iso) return '—'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 
   // ── custom recipient list (CSV upload + manual entry) ──
+  const dateTimeInputValue = (date) => {
+    if (!date || Number.isNaN(date.getTime())) return '';
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  };
+  const leadLabel = (minutes) => {
+    const n = Number(minutes);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n >= 90) return `About ${Math.max(2, Math.round(n / 60))} hours before the event`;
+    if (n >= 45) return 'About 1 hour before the event';
+    const rounded = Math.round(n);
+    return `About ${rounded} minute${rounded === 1 ? '' : 's'} before the event`;
+  };
+  const selectedLeadMinutes = customReminderAt && auto?.event_start
+    ? (new Date(auto.event_start).getTime() - new Date(customReminderAt).getTime()) / 60000
+    : null;
+  const eventStartDate = auto?.event_start ? new Date(auto.event_start) : null;
+  const maxCustomReminder = eventStartDate
+    ? dateTimeInputValue(new Date(eventStartDate.getTime() - 5 * 60000))
+    : '';
+
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const validCustom = customList.filter(r => EMAIL_RE.test((r.email || '').trim()));
   // Fetched when the tab is opened rather than on every render: it is a
@@ -1771,6 +1816,71 @@ function EmailsTab({ item, showToast }) {
                   </label>
                 )} />
             ))}
+            <AutoRow
+              icon={<CalendarClock size={16} />}
+              title="Custom reminder"
+              when={leadLabel(selectedLeadMinutes) || 'No custom send time selected'}
+              status={(
+                <Pill tone={(auto.custom_reminders || []).some((r) => ['scheduled', 'sending', 'partial'].includes(r.status)) ? 'info' : 'warn'}>
+                  {(auto.custom_reminders || []).filter((r) => ['scheduled', 'sending', 'partial'].includes(r.status)).length || 'None'} active
+                </Pill>
+              )}
+            >
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <label style={{ ...S.label, flex: '1 1 230px', maxWidth: 330 }}>Send at
+                  <input
+                    type="datetime-local"
+                    style={S.input}
+                    value={customReminderAt}
+                    max={maxCustomReminder}
+                    disabled={autoBusy || !auto.event_start}
+                    onChange={(e) => setCustomReminderAt(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="ww-btn ww-btn-primary"
+                  style={{ padding: '8px 12px', fontSize: 12.5 }}
+                  disabled={autoBusy || !customReminderAt || !auto.event_start || selectedLeadMinutes <= 5}
+                  onClick={scheduleCustomReminder}
+                >
+                  <CalendarClock size={14} /> Schedule
+                </button>
+              </div>
+              {(auto.custom_reminders || []).length > 0 && (
+                <div style={{ display: 'grid', gap: 7, marginTop: 10 }}>
+                  {(auto.custom_reminders || []).map((r) => {
+                    const active = ['scheduled', 'partial'].includes(r.status);
+                    const statusText = r.status === 'sent' ? `Sent to ${r.sent_count}`
+                      : r.status === 'partial' ? 'Retry pending'
+                        : r.status === 'sending' ? 'Sending'
+                          : r.status.charAt(0).toUpperCase() + r.status.slice(1);
+                    return (
+                      <div key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: '1px solid #ececf3', paddingTop: 7 }}>
+                        <span style={{ flex: '1 1 220px', fontSize: 12.5, color: '#4b5563' }}>
+                          {fmt(r.scheduled_for)} · {leadLabel(r.lead_minutes)}
+                          {r.note && <span style={{ display: 'block', marginTop: 2, color: '#8a8aa0', fontSize: 11.5 }}>{r.note}</span>}
+                        </span>
+                        <Pill tone={r.status === 'sent' ? 'ok' : ['missed', 'partial'].includes(r.status) ? 'warn' : 'info'}>{statusText}</Pill>
+                        {active && (
+                          <button
+                            type="button"
+                            className="ww-btn ww-btn-ghost"
+                            style={{ width: 30, height: 30, padding: 0, color: '#dc2626' }}
+                            title="Cancel reminder"
+                            aria-label="Cancel reminder"
+                            disabled={autoBusy}
+                            onClick={() => changeCustomReminder({ action: 'cancel', reminder_id: r.id })}
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </AutoRow>
             <AutoRow icon="🎓" title="Certificates" when={auto.due_at ? `${fmt(auto.due_at)} · ${auto.delay_hours} h after the start` : 'Needs a start time on the Details tab'}
               status={deliveryPill(auto, fmt)}
               controls={(

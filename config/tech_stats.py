@@ -56,11 +56,41 @@ def _server_stats():
     try:
         with open('/proc/loadavg') as f:
             out['load_avg'] = [float(x) for x in f.read().split()[:3]]
+        # Load average is a queue length, not a percentage: on a 2-core box a
+        # load of 2.0 means "fully busy". Dividing by the core count turns it
+        # into the figure people actually read, and anything over 100% means
+        # work is queueing rather than running.
+        cores = out.get('cpu_cores') or 1
+        out['load_pct'] = round(out['load_avg'][0] / cores * 100, 1)
     except Exception:  # noqa: BLE001
         pass
     try:
-        with open('/proc/uptime') as f:
-            out['uptime_sec'] = int(float(f.read().split()[0]))
+        # Real CPU utilisation, measured BETWEEN calls rather than inside one.
+        #
+        # The first attempt slept 0.12s and sampled /proc/stat either side.
+        # That reported 0% on a box genuinely running at 76%: the window is
+        # short enough to land entirely inside one idle moment, and sleeping
+        # inside a request hands the worker away so part of what it measures
+        # is whatever ran in its place. Sampling across the gap between two
+        # dashboard loads gives a real average over seconds, and costs nothing.
+        from django.core.cache import cache
+
+        def _cpu_times():
+            with open('/proc/stat') as f:
+                parts = [float(x) for x in f.readline().split()[1:]]
+            idle = parts[3] + (parts[4] if len(parts) > 4 else 0)  # idle + iowait
+            return sum(parts), idle
+
+        total, idle = _cpu_times()
+        prev = cache.get('tech_cpu_sample')
+        cache.set('tech_cpu_sample', (total, idle), 900)
+        if prev:
+            dt, di = total - prev[0], idle - prev[1]
+            # A tick counter resets on reboot, so a negative delta is nonsense.
+            if dt > 0 and di >= 0:
+                out['cpu_pct'] = round(max(0.0, min(100.0, (1 - di / dt) * 100)), 1)
+        # Nothing to compare against on the very first call after a restart:
+        # the page shows the load figure until the next refresh fills this in.
     except Exception:  # noqa: BLE001
         pass
     return out

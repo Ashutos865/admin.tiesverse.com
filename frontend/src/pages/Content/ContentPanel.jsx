@@ -43,7 +43,7 @@ const btnPrimary = { ...btn, background: 'var(--primary)', color: '#fff', border
 const field = { marginBottom: 13 };
 
 const EMPTY = {
-  title: '', brand: '', category: null, assets: [], content_type: 'other', status: 'idea',
+  title: '', brand: '', category: null, assets: [], content_type: 'other', status: 'writing',
   content_assignees: [], editor_assignees: [], graphics_assignees: [], doc_url: '', extra_links: [],
   due_date: '', release_date: '', platforms: [], posting_url: '',
   priority: 'medium', effort: '', notes: '', notify_on_assign: true,

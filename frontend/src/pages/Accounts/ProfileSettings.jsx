@@ -297,7 +297,8 @@ const ProfileSettings = () => {
                   <input 
                     type="email" 
                     value={email} 
-                    onChange={(e) => setEmail(e.target.value)} 
+                    readOnly
+                    title="Account email is managed by an administrator"
                     style={{ ...inputStyle, paddingLeft: '2.5rem' }} 
                     placeholder="admin@tiesverse.com"
                     required

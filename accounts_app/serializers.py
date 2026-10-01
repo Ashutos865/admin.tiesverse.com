@@ -152,6 +152,27 @@ class UserSerializer(serializers.ModelSerializer):
         user.user_permissions.set(perms)
 
 
+class SelfProfileUpdateSerializer(serializers.Serializer):
+    profile = UserProfileSerializer(required=False)
+    email = serializers.EmailField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        extra = set(self.initial_data) - {'profile', 'email'}
+        if extra:
+            raise serializers.ValidationError('Account identity and permissions must be changed in User Management.')
+        if 'email' in attrs and attrs['email'] != self.instance.email:
+            raise serializers.ValidationError({'email': 'Ask an admin to change the account email in User Management.'})
+        return attrs
+
+    def update(self, instance, validated_data):
+        profile_data = validated_data.get('profile', {})
+        profile, _ = UserProfile.objects.get_or_create(user=instance)
+        for key, value in profile_data.items():
+            setattr(profile, key, value)
+        profile.save()
+        return instance
+
+
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     """
     Extends the default JWT serializer to embed user role and

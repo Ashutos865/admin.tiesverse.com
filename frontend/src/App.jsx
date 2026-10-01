@@ -95,6 +95,7 @@ const MailAdmin = lazy(() => import('./pages/Mail/MailAdmin.jsx'));
 
 // Content Calendar
 const ContentCalendar = lazy(() => import('./pages/Content/ContentCalendar.jsx'));
+const SocialPublishing = lazy(() => import('./pages/Content/SocialPublishing.jsx'));
 
 // Finance (advisory / finance / superadmin only)
 const FinancePage = lazy(() => import('./pages/Finance/FinancePage.jsx'));
@@ -133,7 +134,7 @@ const SiteMenuManager = lazy(() => import('./pages/WordPress/SiteMenuManager.jsx
 const WPMedia = lazy(() => import('./pages/WordPress/MediaLibrary.jsx'));
 const WPTaxonomies = lazy(() => import('./pages/WordPress/Taxonomies.jsx'));
 const WPComments = lazy(() => import('./pages/WordPress/CommentsManager.jsx'));
-const WPUsers = lazy(() => import('./pages/WordPress/Users.jsx'));
+const WPAuthors = lazy(() => import('./pages/WordPress/Authors.jsx'));
 
 // Lightweight fallback shown while a route chunk is fetched.
 const RouteFallback = () => (
@@ -202,6 +203,7 @@ function App() {
               <Route path="/mail" element={<MailApp />} />
               <Route path="/mail/admin" element={<MailAdmin />} />
               <Route path="/content/calendar" element={<ContentCalendar />} />
+              <Route path="/content/social" element={<SocialPublishing />} />
               <Route path="/advisory/finance" element={<FinancePage />} />
 
               {/* Accounts Routes */}
@@ -317,7 +319,7 @@ function App() {
               <Route path="/wordpress/media" element={<WPMedia />} />
               <Route path="/wordpress/taxonomies" element={<WPTaxonomies />} />
               <Route path="/wordpress/comments" element={<WPComments />} />
-              <Route path="/wordpress/users" element={<WPUsers />} />
+              <Route path="/wordpress/users" element={<WPAuthors />} />
               <Route path="/wordpress/navigation" element={<SiteNavManager />} />
               <Route path="/wordpress/blog-menu" element={<SiteMenuManager />} />
             </Route>

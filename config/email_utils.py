@@ -11,6 +11,7 @@ SES sender addresses are verified.
 from __future__ import annotations
 
 import re
+from html import unescape
 
 from django.conf import settings
 
@@ -26,6 +27,11 @@ def _text_from_html(html: str) -> str:
     text = re.sub(r'(?i)<br\s*/?>', '\n', text)
     text = re.sub(r'(?i)</(p|div|tr|h[1-6]|li)>', '\n', text)
     text = re.sub(r'<[^>]+>', '', text)
+    # Decode entities LAST. The HTML is escaped before rendering, so without
+    # this an apostrophe in a name or a title reaches the reader as &#x27;.
+    # Doing it after the tags are stripped means an entity that spells a tag
+    # cannot turn into one.
+    text = unescape(text)
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 

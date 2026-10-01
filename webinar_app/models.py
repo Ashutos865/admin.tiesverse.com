@@ -121,6 +121,60 @@ class CalendarEvent(models.Model):
         return f"Calendar sync for {self.webinar.title}"
 
 
+class WebinarReminderSchedule(models.Model):
+    """One administrator-scheduled reminder for a listed webinar or workshop.
+
+    ``event_id`` refers to ``tiesverse_app.EventRegistration``. It is stored as
+    an integer rather than a cross-app foreign key because both apps are routed
+    to the same SQLite database but are also imported independently by the
+    registration sync tools.
+    """
+
+    STATUS_SCHEDULED = 'scheduled'
+    STATUS_SENDING = 'sending'
+    STATUS_PARTIAL = 'partial'
+    STATUS_SENT = 'sent'
+    STATUS_CANCELLED = 'cancelled'
+    STATUS_MISSED = 'missed'
+    STATUS_CHOICES = [
+        (STATUS_SCHEDULED, 'Scheduled'),
+        (STATUS_SENDING, 'Sending'),
+        (STATUS_PARTIAL, 'Retrying failed recipients'),
+        (STATUS_SENT, 'Sent'),
+        (STATUS_CANCELLED, 'Cancelled'),
+        (STATUS_MISSED, 'Missed'),
+    ]
+
+    event_id = models.PositiveBigIntegerField(db_index=True)
+    event_title = models.CharField(max_length=255)
+    scheduled_for = models.DateTimeField(db_index=True)
+    status = models.CharField(
+        max_length=12, choices=STATUS_CHOICES, default=STATUS_SCHEDULED,
+        db_index=True,
+    )
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    sent_count = models.PositiveIntegerField(default=0)
+    failed_count = models.PositiveIntegerField(default=0)
+    note = models.CharField(max_length=300, blank=True)
+    created_by = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'webinar_reminder_schedules'
+        ordering = ['scheduled_for', 'id']
+        indexes = [
+            models.Index(
+                fields=['status', 'scheduled_for'],
+                name='webinar_reminder_due',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.event_title} at {self.scheduled_for}'
+
+
 class ShareEvent(models.Model):
     """One row per press of a share button on the post-registration screen.
 
