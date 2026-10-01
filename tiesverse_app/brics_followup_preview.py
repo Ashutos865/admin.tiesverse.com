@@ -1,8 +1,4 @@
-"""Copy and certificate rendering for the three BRICS follow-up demos.
-
-This module does not select recipients or send mail. The only sending command
-that uses it is locked to the owner's test inbox.
-"""
+"""Approved copy and certificate rendering for BRICS follow-up mail."""
 
 from dataclasses import dataclass
 from html import escape
