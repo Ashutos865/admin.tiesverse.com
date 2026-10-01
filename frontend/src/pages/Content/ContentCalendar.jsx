@@ -499,13 +499,13 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
               </span>
             )}
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{i.content_type}</span>
-            {i.release_date && (
-              <span style={{ fontSize: 12, color: 'var(--text-main)', fontWeight: 600 }}>
-                {fmtDay(i.release_date)}
+            {i.due_date && (
+              <span title={i.is_overdue ? 'Past due' : undefined} style={{
+                fontSize: 12, color: i.is_overdue ? '#b91c1c' : 'var(--text-main)',
+                fontWeight: i.is_overdue ? 700 : 600,
+              }}>
+                Due {fmtDay(i.due_date)}
               </span>
-            )}
-            {i.is_overdue && (
-              <span style={{ fontSize: 10.5, fontWeight: 800, color: '#b91c1c' }}>OVERDUE</span>
             )}
           </div>
           {(i.content_assignees_detail?.length > 0 || i.editor_assignees_detail?.length > 0
@@ -534,12 +534,12 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
     </div>
 
     <div className="cc-table" style={{ ...card, overflowX: 'auto' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1050 }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 980 }}>
         <thead>
           <tr>
             <th style={th}>Content</th><th style={th}>Category</th><th style={th}>Type</th>
             <th style={th}>Stage</th><th style={th}>Writer</th><th style={th}>Editor</th><th style={th}>Graphics</th>
-            <th style={th}>Due</th><th style={th}>Release</th><th style={th}>Platforms</th>
+            <th style={th}>Due</th><th style={th}>Platforms</th>
             <th style={th}>Priority</th>
             {canEdit && onArchive && <th style={th} />}
           </tr>
@@ -551,7 +551,6 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
               onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}>
               <td style={{ ...td, fontWeight: 700, color: 'var(--text-main)', maxWidth: 300 }}>
                 {i.title}
-                {i.is_overdue && <span style={{ marginLeft: 7, fontSize: 10.5, fontWeight: 800, color: '#b91c1c' }}>OVERDUE</span>}
               </td>
               <td style={{ ...td, color: 'var(--text-muted)' }}>{i.category_detail?.name || i.brand || '—'}</td>
               <td style={{ ...td, color: 'var(--text-muted)' }}>{i.content_type}</td>
@@ -559,10 +558,12 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
               <td style={td}><Avatars people={i.content_assignees_detail} role="Writer" /></td>
               <td style={td}><Avatars people={i.editor_assignees_detail} role="Editor" /></td>
               <td style={td}><Avatars people={i.graphics_assignees_detail} role="Graphics" /></td>
-              <td style={{ ...td, color: i.is_overdue ? '#b91c1c' : 'var(--text-muted)', fontWeight: i.is_overdue ? 700 : 400 }}>
+              <td title={i.is_overdue ? 'Past due' : undefined} style={{
+                ...td, color: i.is_overdue ? '#b91c1c' : 'var(--text-muted)',
+                fontWeight: i.is_overdue ? 700 : 400, whiteSpace: 'nowrap',
+              }}>
                 {fmtDay(i.due_date)}
               </td>
-              <td style={{ ...td, color: 'var(--text-main)', fontWeight: 600 }}>{fmtDay(i.release_date)}</td>
               <td style={{ ...td, color: 'var(--text-muted)', fontSize: 12 }}>
                 {(i.platforms || []).join(', ') || '—'}
               </td>
