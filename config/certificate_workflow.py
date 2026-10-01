@@ -347,7 +347,7 @@ def verify_certificate(request):
                 title = ev.title if ev is not None else ''
             if ev is not None or (title and source_type == 'webinar'):
                 ctx = _wc.event_context('', ev.title if ev is not None else title)
-                event = {'title': ctx['event_title'] or title, 'date': ctx['event_date'] or data.get('event_date') or '',
+                event = {'title': ctx['event_title'] or title, 'date': data.get('event_date') or ctx['event_date'] or '',
                          'type': ctx['event_type'], 'speakers': ctx['event_speaker_names'],
                          'poster_url': ctx['event_cover_url']}
                 if type_label in ('', 'Certificate', 'Webinar / workshop certificate'):
