@@ -122,6 +122,7 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:4400",
     "https://tiesverse.com",
     "https://www.tiesverse.com",
+    "https://ties.tiesverse.com",  # WordPress newsroom newsletter form
     "https://docs.tiesverse.com",
     "https://mail.tiesverse.com",     # TIES Mail webmail (standalone frontend)
     "http://localhost:5176",          # …its dev server
