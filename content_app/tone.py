@@ -17,9 +17,10 @@ response and the Android content provider identify the type from the file
 signature, so the browser-provided filename and MIME type are never trusted.
 """
 import logging
+import time
 from pathlib import Path
 
-from django.db import transaction
+from django.db import IntegrityError, OperationalError, router, transaction
 from django.http import HttpResponse
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -32,6 +33,7 @@ MAX_BYTES = 512 * 1024
 ALLOWED = {'audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/x-wav'}
 DEFAULT_TONE_PATH = Path(__file__).resolve().parent / 'assets' / 'faaah.mp3'
 DEFAULT_TONE_NAME = 'faaah.mp3'
+CREATE_ATTEMPTS = 5
 
 
 def _current():
@@ -71,6 +73,40 @@ def _metadata(tone=None):
         'duration_ms': tone.duration_ms,
         'size_bytes': tone.size_bytes,
     }
+
+
+def _create_tone(*, data, filename, duration_ms, uploaded_by_name):
+    """Create the next version on the database selected by the app router.
+
+    The unique version constraint is the final arbiter when two superadmins
+    upload at the same moment. A losing request rereads the newest version and
+    retries instead of returning a server error.
+    """
+    from .models import NotificationTone
+
+    database = router.db_for_write(NotificationTone)
+    for attempt in range(CREATE_ATTEMPTS):
+        try:
+            with transaction.atomic(using=database):
+                tones = NotificationTone.objects.using(database)
+                latest = tones.select_for_update().order_by('-version').first()
+                version = (latest.version + 1) if latest else 1
+                return tones.create(
+                    version=version,
+                    audio=data,
+                    filename=filename,
+                    duration_ms=duration_ms,
+                    size_bytes=len(data),
+                    uploaded_by_name=uploaded_by_name,
+                )
+        except IntegrityError:
+            if attempt + 1 == CREATE_ATTEMPTS:
+                raise
+        except OperationalError as exc:
+            if 'locked' not in str(exc).lower() or attempt + 1 == CREATE_ATTEMPTS:
+                raise
+        time.sleep(0.02 * (attempt + 1))
+    raise RuntimeError('Could not allocate a notification tone version.')
 
 
 class ToneAdminView(APIView):
@@ -126,18 +162,14 @@ class ToneAdminView(APIView):
                 {'error': 'That does not look like an audio file. '
                           'Use an MP3, OGG or WAV.'}, status=400)
 
-        with transaction.atomic():
-            latest = NotificationTone.objects.select_for_update().order_by('-version').first()
-            version = (latest.version + 1) if latest else 1
-            tone = NotificationTone.objects.create(
-                version=version,
-                audio=data,
-                filename=(f.name or 'tone')[:200],
-                duration_ms=int(request.data.get('duration_ms') or 0),
-                size_bytes=len(data),
-                uploaded_by_name=(getattr(request.user, 'get_full_name', lambda: '')()
-                                  or request.user.username or '')[:120],
-            )
+        tone = _create_tone(
+            data=data,
+            filename=(f.name or 'tone')[:200],
+            duration_ms=int(request.data.get('duration_ms') or 0),
+            uploaded_by_name=(getattr(request.user, 'get_full_name', lambda: '')()
+                              or request.user.username or '')[:120],
+        )
+        version = tone.version
         logger.info('notification tone v%s uploaded by %s (%s bytes)',
                     version, request.user.username, len(data))
         return Response({

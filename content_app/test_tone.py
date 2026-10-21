@@ -1,10 +1,16 @@
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import router
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from .models import NotificationTone
-from .push import _message_payload
+from .push import (
+    DATA_NOTIFICATION_CAPABILITY,
+    _message_payload,
+    registration_prefs,
+)
+from .tone import _create_tone
 
 
 class NotificationToneApiTests(TestCase):
@@ -59,13 +65,49 @@ class NotificationToneApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_fcm_message_is_data_only_and_carries_tone_version(self):
+    def test_legacy_fcm_message_keeps_notification_payload(self):
+        payload = _message_payload('legacy-device', 'Title', 'Body', 'assigned', 42)
+        message = payload['message']
+        self.assertEqual(message['notification'], {'title': 'Title', 'body': 'Body'})
+        self.assertEqual(
+            message['android']['notification'],
+            {'channel_id': 'ties_content_v5'},
+        )
+
+    def test_registration_records_only_the_known_native_capability(self):
+        prefs = registration_prefs(
+            {'assigned': False},
+            [DATA_NOTIFICATION_CAPABILITY, 'made_up_capability'],
+        )
+        self.assertEqual(prefs['assigned'], False)
+        self.assertEqual(prefs['_capabilities'], [DATA_NOTIFICATION_CAPABILITY])
+
+    def test_capable_fcm_message_is_data_only_and_carries_tone_version(self):
         NotificationTone.objects.create(
             version=7, audio=b'ID3audio', filename='tone.mp3', size_bytes=8,
         )
-        payload = _message_payload('device', 'Title', 'Body', 'assigned', 42)
+        payload = _message_payload(
+            'device', 'Title', 'Body', 'assigned', 42,
+            data_notifications=True,
+        )
         message = payload['message']
         self.assertNotIn('notification', message)
         self.assertEqual(message['android'], {'priority': 'HIGH'})
         self.assertEqual(message['data']['tone_version'], '7')
         self.assertEqual(message['data']['title'], 'Title')
+
+    def test_tone_creation_uses_the_routed_database_and_increments(self):
+        first = _create_tone(
+            data=b'ID3first', filename='first.mp3', duration_ms=100,
+            uploaded_by_name='Admin',
+        )
+        second = _create_tone(
+            data=b'ID3second', filename='second.mp3', duration_ms=200,
+            uploaded_by_name='Admin',
+        )
+
+        database = router.db_for_write(NotificationTone)
+        self.assertEqual(database, 'turso_db')
+        self.assertEqual(first._state.db, database)
+        self.assertEqual(second._state.db, database)
+        self.assertEqual((first.version, second.version), (1, 2))
