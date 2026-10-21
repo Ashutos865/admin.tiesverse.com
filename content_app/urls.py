@@ -58,6 +58,10 @@ urlpatterns = [
     # The phone app itself, for the crew to install. Signed in only.
     path('app/info/', app_info, name='content-app-info'),
     path('app/download/', app_download, name='content-app-download'),
+    # Stable OTA endpoints used by the native app. The older paths remain for
+    # the web panel and previously distributed builds.
+    path('app/update/', app_info, name='content-app-update'),
+    path('app/update/download/', app_download, name='content-app-update-download'),
     path('whatsapp/', WhatsAppStatusView.as_view(), name='content-whatsapp'),
     path('items/<int:pk>/move/', ContentMoveView.as_view(), name='content-move'),
     path('items/<int:pk>/reschedule/', ContentRescheduleView.as_view(), name='content-reschedule'),
