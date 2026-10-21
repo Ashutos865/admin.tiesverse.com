@@ -724,7 +724,7 @@ class ContentPublishMediaView(APIView):
 class PushDeviceView(APIView):
     """The app registering, updating or removing one phone.
 
-    POST   {token, platform?, device_name?}  → remember this phone
+    POST   {token, platform?, device_name?, capabilities?}  → remember this phone
     PATCH  {token, prefs: {kind: bool}}      → what this person wants to hear
     DELETE {token}                           → forget it (sign-out)
     """
@@ -756,6 +756,13 @@ class PushDeviceView(APIView):
         member = self._member(request)
         if member is None:
             return Response({'error': 'No member record for this account.'}, status=400)
+        from .push import registration_prefs
+        try:
+            capabilities = registration_prefs(
+                {}, request.data.get('capabilities', []),
+            )
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=400)
         # One row per token: a reinstall or a handed-over phone updates the
         # owner rather than leaving the message going to the wrong person.
         device, created = PushDevice.objects.update_or_create(
@@ -767,6 +774,13 @@ class PushDeviceView(APIView):
                 'last_used_at': timezone.now(),
             },
         )
+        # Capabilities are announced by the native build, never inferred from
+        # a token or device name. Registrations from older apps omit this field
+        # and therefore keep receiving Firebase's legacy notification payload.
+        prefs = dict(device.prefs or {})
+        prefs.update(capabilities)
+        device.prefs = prefs
+        device.save(update_fields=['prefs'])
         # Prove it end to end, once, on the phone that just registered.
         #
         # Registering only means the server has an address. Whether a message

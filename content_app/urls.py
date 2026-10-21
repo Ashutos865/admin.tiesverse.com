@@ -4,6 +4,7 @@ from rest_framework.routers import SimpleRouter
 from .app_download import app_download, app_info, app_latest_download
 from .broadcast import PushBroadcastView, PushRecipientsView
 from .push_diag import PushDiagView
+from .tone import ToneAdminView, ToneCurrentView, ToneDownloadView
 from .social_views import SocialItemView, SocialQueueView, SocialSyncView
 from .social_config_views import SocialAutomationSettingsView, SocialPublicAccountView
 from .social_connection_views import (
@@ -55,6 +56,12 @@ urlpatterns = [
     # Sending a notification by hand. Superadmin only, enforced in the view.
     path('push/recipients/', PushRecipientsView.as_view(), name='content-push-recipients'),
     path('push/broadcast/', PushBroadcastView.as_view(), name='content-push-broadcast'),
+    # Superadmins change the sound from tone/. Signed-in phones read current/
+    # and download/. Keeping those concerns separate prevents a phone from
+    # ever gaining access to the administrative upload or audit history.
+    path('push/tone/', ToneAdminView.as_view(), name='content-push-tone'),
+    path('push/tone/current/', ToneCurrentView.as_view(), name='content-push-tone-current'),
+    path('push/tone/download/', ToneDownloadView.as_view(), name='content-push-tone-download'),
     # The phone app itself, for the crew to install. Signed in only.
     path('app/info/', app_info, name='content-app-info'),
     path('app/download/', app_download, name='content-app-download'),
