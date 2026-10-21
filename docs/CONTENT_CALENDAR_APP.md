@@ -239,8 +239,9 @@ Only people who can sign into the panel can download it.
 
 ### How to update a phone that already has it
 
-**If the app is already installed, just open it.** It checks on launch and
-offers the new version itself. Tap **Update**, then open the downloaded file.
+**If the app is already installed, just open it.** It checks on launch and,
+when a newer version is published, keeps the workspace locked while the update
+downloads and is verified. Follow the Android installation prompt to continue.
 
 If you would rather not wait, download it again from the Content Calendar and
 open the file. Android recognises it as the same app and offers **Update**
