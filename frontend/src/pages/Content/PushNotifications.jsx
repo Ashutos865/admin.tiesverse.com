@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Bell, Send, Users, Clock, AlertTriangle, Check } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, Send, Users, Clock, AlertTriangle, Check, Upload, Volume2 } from 'lucide-react';
 import {
   getPushRecipients, getPushBroadcasts, sendPushBroadcast,
+  getNotificationTones, uploadNotificationTone, fetchNotificationTone,
 } from '../../apiClient';
 
 /* Sending a notification to people's phones, by hand.
@@ -17,6 +18,7 @@ import {
 // Android trims beyond roughly these. The counters warn before the server does.
 const MAX_TITLE = 65;
 const MAX_BODY = 240;
+const MAX_TONE_BYTES = 512 * 1024;
 
 export default function PushNotifications() {
   const [people, setPeople] = useState(null);
@@ -29,6 +31,24 @@ export default function PushNotifications() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const [denied, setDenied] = useState(false);
+  const [tone, setTone] = useState(null);
+  const [toneHistory, setToneHistory] = useState([]);
+  const [toneUrl, setToneUrl] = useState(null);
+  const [toneBusy, setToneBusy] = useState(false);
+  const [toneMsg, setToneMsg] = useState(null);
+  const toneInput = useRef(null);
+  const toneObjectUrl = useRef(null);
+
+  const loadTone = async () => {
+    const result = await getNotificationTones();
+    if (result?.error) return;
+    setTone(result.current || null);
+    setToneHistory(result.tones || []);
+    const nextUrl = await fetchNotificationTone();
+    if (toneObjectUrl.current) URL.revokeObjectURL(toneObjectUrl.current);
+    toneObjectUrl.current = nextUrl;
+    setToneUrl(nextUrl);
+  };
 
   const load = async () => {
     const r = await getPushRecipients();
@@ -37,9 +57,15 @@ export default function PushNotifications() {
     setTotals({ withApp: r.total_with_app || 0, members: r.total_members || 0 });
     const h = await getPushBroadcasts();
     if (!h?.error) setHistory(h.sent || []);
+    await loadTone();
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    return () => {
+      if (toneObjectUrl.current) URL.revokeObjectURL(toneObjectUrl.current);
+    };
+  }, []);
 
   const phonesChosen = useMemo(
     () => (people || []).filter((p) => chosen.has(p.member_id))
@@ -76,6 +102,26 @@ export default function PushNotifications() {
     });
     setTitle(''); setBody(''); setChosen(new Set());
     load();
+  };
+
+  const changeTone = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_TONE_BYTES) {
+      setToneMsg({ type: 'error', text: 'Choose an MP3, OGG, or WAV under 512 KB.' });
+      return;
+    }
+    setToneBusy(true);
+    setToneMsg(null);
+    const result = await uploadNotificationTone(file);
+    setToneBusy(false);
+    if (result?.error) {
+      setToneMsg({ type: 'error', text: result.error });
+      return;
+    }
+    setToneMsg({ type: 'ok', text: 'Sound updated. Phones will download it automatically.' });
+    await loadTone();
   };
 
   const card = {
@@ -121,6 +167,36 @@ export default function PushNotifications() {
           color: msg.type === 'error' ? '#b91c1c' : '#067a50',
         }}>{msg.text}</div>
       )}
+
+      <section style={{ ...card, marginBottom: 18 }} aria-labelledby="notification-sound-heading">
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <div style={{ minWidth: 220, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Volume2 size={18} style={{ color: 'var(--primary)' }} />
+              <h2 id="notification-sound-heading" style={{ fontSize: 16, margin: 0 }}>Notification sound</h2>
+            </div>
+            <p style={{ color: 'var(--text-muted)', fontSize: 13, margin: '5px 0 0' }}>
+              {tone ? `${tone.filename} · ${Math.max(1, Math.round((tone.size_bytes || 0) / 1024))} KB${tone.built_in ? ' · app default' : ` · version ${tone.version}`}` : 'Loading the active sound…'}
+            </p>
+          </div>
+          {toneUrl && <audio controls preload="metadata" src={toneUrl} style={{ height: 38, maxWidth: '100%' }} />}
+          <input ref={toneInput} type="file" accept="audio/mpeg,audio/mp3,audio/ogg,audio/wav" hidden onChange={changeTone} />
+          <button
+            type="button" onClick={() => toneInput.current?.click()} disabled={toneBusy}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '10px 16px', borderRadius: 9,
+              border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)',
+              fontSize: 13.5, fontWeight: 700, cursor: toneBusy ? 'wait' : 'pointer' }}
+          >
+            <Upload size={15} /> {toneBusy ? 'Uploading…' : 'Replace sound'}
+          </button>
+        </div>
+        <p style={{ color: 'var(--text-muted)', fontSize: 12, margin: '10px 0 0' }}>
+          MP3, OGG, or WAV, up to 512 KB. The app checks for a new version at sign-in, resume, and notification delivery.
+          {toneHistory.length > 0 && ` ${toneHistory.length} uploaded version${toneHistory.length === 1 ? '' : 's'} kept in history.`}
+        </p>
+        {toneMsg && <p role="status" style={{ margin: '8px 0 0', fontSize: 12.5, fontWeight: 600,
+          color: toneMsg.type === 'error' ? '#b91c1c' : '#067a50' }}>{toneMsg.text}</p>}
+      </section>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,340px)', gap: 18, alignItems: 'start' }}>
         {/* ── what it says ───────────────────────────────────────────── */}

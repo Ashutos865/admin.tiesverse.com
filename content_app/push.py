@@ -74,6 +74,30 @@ def _wants(device, kind):
     return prefs.get(kind, True) is not False
 
 
+def _message_payload(device_token, title, body, kind, item_id=None):
+    """Build a data message so Android always uses the app-managed channel.
+
+    An FCM notification payload bypasses ``onMessageReceived`` while the app is
+    in the background. That would leave Firebase choosing a hard-coded channel
+    and make an admin-selected sound impossible. A high-priority data message
+    reaches the service in foreground and background, where the app can sync
+    the current tone and post the notification itself.
+    """
+    from .tone import current_version
+
+    return {'message': {
+        'token': device_token,
+        'data': {
+            'title': str(title),
+            'body': str(body),
+            'kind': str(kind),
+            'item_id': str(item_id or ''),
+            'tone_version': str(current_version()),
+        },
+        'android': {'priority': 'HIGH'},
+    }}
+
+
 def send_to_member(member, kind, title, body, item_id=None, exclude_user_id=None):
     """Tell one member, on every phone they have registered.
 
@@ -102,25 +126,7 @@ def send_to_member(member, kind, title, body, item_id=None, exclude_user_id=None
                 continue          # they did it; they know
             if not _wants(d, kind):
                 continue          # they asked not to hear about this
-            payload = {'message': {
-                'token': d.token,
-                'notification': {'title': title, 'body': body},
-                # What the app uses to open the right item when tapped. Every
-                # value must be a string here; the API rejects anything else.
-                'data': {'kind': kind, 'item_id': str(item_id or '')},
-                # The channel is named here as well as in the app's manifest.
-                # From Android 8 a notification with no existing channel is
-                # discarded in silence — Firebase reports success and nothing
-                # appears — so it is worth stating twice. The channel is
-                # created by the app at startup (MainActivity), and its name
-                # carries a version because Android fixes a channel's sound
-                # when it is first made: changing the tone means a new channel.
-                # This must match default_notification_channel_id in strings.xml.
-                'android': {
-                    'priority': 'HIGH',
-                    'notification': {'channel_id': 'ties_content_v5'},
-                },
-            }}
+            payload = _message_payload(d.token, title, body, kind, item_id)
             try:
                 req = urllib.request.Request(
                     url, data=json.dumps(payload).encode(),
@@ -192,15 +198,7 @@ def send_to_devices(devices, title, body, kind='announcement'):
     url = f'https://fcm.googleapis.com/v1/projects/{project}/messages:send'
     reached = 0
     for d in devices:
-        payload = {'message': {
-            'token': d.token,
-            'notification': {'title': title, 'body': body},
-            'data': {'kind': kind, 'item_id': ''},
-            'android': {
-                'priority': 'HIGH',
-                'notification': {'channel_id': 'ties_content_v5'},
-            },
-        }}
+        payload = _message_payload(d.token, title, body, kind)
         try:
             req = urllib.request.Request(
                 url, data=json.dumps(payload).encode(),
