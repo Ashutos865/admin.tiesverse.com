@@ -64,7 +64,22 @@ FCM_KEY_FILE = os.environ.get('FCM_KEY_FILE', '')
 # The phone app, offered to signed-in crew from the panel. Empty means "not
 # published yet", which the page says plainly rather than erroring.
 APP_APK_PATH = os.environ.get('APP_APK_PATH', '')
-APP_APK_VERSION = os.environ.get('APP_APK_VERSION', '1.0')
+APP_APK_MANIFEST_PATH = os.environ.get(
+    'APP_APK_MANIFEST_PATH',
+    f'{APP_APK_PATH}.json' if APP_APK_PATH else '',
+)
+APP_APK_VERSION = os.environ.get('APP_APK_VERSION', '1.0.0')
+# Android compares the integer version code, not the display version. Keep this
+# in the release manifest beside the APK so upgrades never depend on parsing a
+# human-facing version such as "1.2.0-beta".
+APP_APK_VERSION_CODE = int(os.environ.get('APP_APK_VERSION_CODE', '0') or 0)
+APP_APK_MIN_SUPPORTED_VERSION_CODE = int(
+    os.environ.get('APP_APK_MIN_SUPPORTED_VERSION_CODE', '0') or 0
+)
+APP_APK_MANDATORY = os.environ.get('APP_APK_MANDATORY', '').lower() in (
+    '1', 'true', 'yes', 'on',
+)
+APP_APK_RELEASE_NOTES = os.environ.get('APP_APK_RELEASE_NOTES', '')
 # Google sign-in on forms.tiesverse.com (its own OAuth client, 29 Aug 2026)
 FORM_PORTAL_GOOGLE_CLIENT_ID = os.environ.get('FORM_PORTAL_GOOGLE_CLIENT_ID', '')
 
