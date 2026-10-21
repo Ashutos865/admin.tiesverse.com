@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework.routers import SimpleRouter
 
-from .app_download import app_download, app_info
+from .app_download import app_download, app_info, app_latest_download
 from .broadcast import PushBroadcastView, PushRecipientsView
 from .push_diag import PushDiagView
 from .social_views import SocialItemView, SocialQueueView, SocialSyncView
@@ -62,6 +62,8 @@ urlpatterns = [
     # the web panel and previously distributed builds.
     path('app/update/', app_info, name='content-app-update'),
     path('app/update/download/', app_download, name='content-app-update-download'),
+    # Public bootstrap download for devices that do not have a portal session.
+    path('app/latest.apk', app_latest_download, name='content-app-latest-download'),
     path('whatsapp/', WhatsAppStatusView.as_view(), name='content-whatsapp'),
     path('items/<int:pk>/move/', ContentMoveView.as_view(), name='content-move'),
     path('items/<int:pk>/reschedule/', ContentRescheduleView.as_view(), name='content-reschedule'),

@@ -1,13 +1,8 @@
-"""Handing the phone app to the crew.
+"""Publish the Android app for authenticated OTA and direct installation.
 
-Two endpoints, both behind a login, so the APK is not simply sitting on the
-open internet for anyone to download:
-
-  GET /api/content/app/info/      what version is available, and how big
-  GET /api/content/app/download/  the file itself
-
-The APK is a plain file on the server (APP_APK_PATH). Nothing here touches the
-calendar, and nothing on the website changes because of it.
+The manifest and OTA download remain behind the portal login. A separate,
+stable ``latest.apk`` route is public so a new device can install the current
+signed build before it has a portal session.
 """
 import hashlib
 import json
@@ -19,7 +14,7 @@ from django.conf import settings
 from django.http import FileResponse, Http404
 from django.urls import reverse
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 logger = logging.getLogger(__name__)
@@ -86,6 +81,7 @@ def _details(request=None):
         minimum_code = max(0, int(release['minimum_supported_version_code']))
         version_name = str(release['version_name']).strip() or '1.0.0'
         download_path = reverse('content-app-update-download')
+        public_download_path = reverse('content-app-latest-download')
         return {
             'available': True,
             'size_bytes': size,
@@ -99,6 +95,10 @@ def _details(request=None):
             'download_url': (
                 request.build_absolute_uri(download_path) if request is not None
                 else download_path
+            ),
+            'public_download_url': (
+                request.build_absolute_uri(public_download_path)
+                if request is not None else public_download_path
             ),
             # So somebody can check the file they downloaded is the file we
             # published, byte for byte.
@@ -127,22 +127,41 @@ def app_info(request):
 @permission_classes([IsAuthenticated])
 def app_download(request):
     """The APK itself. Signed in only — this is an internal tool."""
-    path = _apk_path()
-    if not path or not os.path.isfile(path):
-        raise Http404('The app has not been published yet.')
     details = _details(request)
     if details is None:
         raise Http404('The app has not been published yet.')
-    version = details['version_name']
+    response = _apk_response(
+        details,
+        filename=f'tiesverse-hq-{details["version_name"]}.apk',
+    )
+    logger.info('APK downloaded by %s', getattr(request.user, 'username', '?'))
+    return response
+
+
+def _apk_response(details, *, filename):
+    """Stream the published build with integrity and cache-safety headers."""
+    path = _apk_path()
+    if not path or not os.path.isfile(path):
+        raise Http404('The app has not been published yet.')
     resp = FileResponse(
         open(path, 'rb'),
         as_attachment=True,
-        filename=f'tiesverse-content-{version}.apk',
+        filename=filename,
         content_type='application/vnd.android.package-archive',
     )
     # A phone should not cache a stale build silently.
     resp['Cache-Control'] = 'no-store'
     resp['X-Checksum-SHA256'] = details['sha256']
     resp['ETag'] = f'"sha256:{details["sha256"]}"'
-    logger.info('APK downloaded by %s', getattr(request.user, 'username', '?'))
     return resp
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def app_latest_download(request):
+    """Public, stable URL for the newest production-signed Android build."""
+    details = _details(request)
+    if details is None:
+        raise Http404('The app has not been published yet.')
+    logger.info('Latest APK downloaded from %s', request.META.get('REMOTE_ADDR', '?'))
+    return _apk_response(details, filename='tiesverse-hq-latest.apk')

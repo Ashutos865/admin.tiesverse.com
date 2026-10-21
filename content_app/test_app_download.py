@@ -37,8 +37,10 @@ class AppUpdateApiTests(TestCase):
         self.client.force_authenticate(user=None)
 
         response = self.client.get('/api/content/app/update/')
+        download_response = self.client.get('/api/content/app/update/download/')
 
         self.assertEqual(response.status_code, 401)
+        self.assertEqual(download_response.status_code, 401)
 
     def test_manifest_has_machine_version_checksum_and_download_url(self):
         with override_settings(
@@ -64,6 +66,10 @@ class AppUpdateApiTests(TestCase):
             response.data['download_url'],
             'http://testserver/api/content/app/update/download/',
         )
+        self.assertEqual(
+            response.data['public_download_url'],
+            'http://testserver/api/content/app/latest.apk',
+        )
 
     def test_download_streams_the_same_apk_and_checksum(self):
         with override_settings(APP_APK_PATH=self.apk_path, APP_APK_VERSION='1.2.0'):
@@ -75,7 +81,23 @@ class AppUpdateApiTests(TestCase):
         self.assertEqual(body, b'fake-apk-for-endpoint-contract')
         self.assertEqual(response['X-Checksum-SHA256'], expected)
         self.assertEqual(response['ETag'], f'"sha256:{expected}"')
-        self.assertIn('tiesverse-content-1.2.0.apk', response['Content-Disposition'])
+        self.assertIn('tiesverse-hq-1.2.0.apk', response['Content-Disposition'])
+
+    def test_public_latest_build_streams_without_authentication(self):
+        self.client.force_authenticate(user=None)
+
+        with override_settings(APP_APK_PATH=self.apk_path, APP_APK_VERSION='1.2.0'):
+            response = self.client.get('/api/content/app/latest.apk')
+            body = b''.join(response.streaming_content)
+
+        expected = hashlib.sha256(body).hexdigest()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(body, b'fake-apk-for-endpoint-contract')
+        self.assertEqual(response['Content-Type'], 'application/vnd.android.package-archive')
+        self.assertEqual(response['Cache-Control'], 'no-store')
+        self.assertEqual(response['X-Checksum-SHA256'], expected)
+        self.assertEqual(response['ETag'], f'"sha256:{expected}"')
+        self.assertIn('tiesverse-hq-latest.apk', response['Content-Disposition'])
 
     def test_published_sidecar_overrides_process_environment(self):
         manifest_path = f'{self.apk_path}.json'
