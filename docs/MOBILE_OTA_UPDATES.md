@@ -16,9 +16,10 @@ APP_APK_PATH=/opt/admin/releases/tiesverse-hq.apk
 `APP_APK_MANIFEST_PATH` is optional. By default it is
 `/opt/admin/releases/tiesverse-hq.apk.json`.
 
-The release directory must be readable by the Django service account. The APK
-is not public: both the manifest and download endpoints require the same bearer
-token as the rest of the app.
+The release directory must be readable by the Django service account. The OTA
+manifest and its versioned download require the same bearer token as the rest
+of the app. A separate stable public URL exists for installing the latest build
+on a device that does not have a portal session yet.
 
 ## Publish a release
 
@@ -42,6 +43,13 @@ The authenticated endpoints are:
 
 - `GET /api/content/app/update/`
 - `GET /api/content/app/update/download/`
+
+The public bootstrap endpoint is:
+
+- `GET /api/content/app/latest.apk`
+
+It always serves the current signed APK with a SHA-256 checksum, ETag, and
+`Cache-Control: no-store`. Do not publish debug-signed builds to this path.
 
 The manifest contains an exact byte size and SHA-256 checksum. The app also
 checks the package name, version code, and signing certificate before invoking
