@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import {
   CalendarDays, Table2, LayoutGrid, Plus, RefreshCw, Search, X, Loader2,
   ChevronLeft, ChevronRight, ExternalLink, Trash2, Filter, User, Archive, RotateCcw,
-  Download, BarChart3,
+  BarChart3,
 } from 'lucide-react';
 import {
   getContentBoard, createContentItem, updateContentItem, deleteContentItem,
   moveContentItem, rescheduleContentItem, getContentActivity,
   createContentCategory, archiveContentItem, publishContentToMedia,
-  getAppInfo, downloadApp,
 } from '../../apiClient';
 import ContentPanel from './ContentPanel.jsx';
 import WorkloadView from './WorkloadView.jsx';
@@ -308,7 +306,6 @@ export default function ContentCalendar() {
               }}><I size={14} /> {label}</button>
             ))}
         </div>
-        <GetAppButton />
         <button style={btn} onClick={() => load(mine)} disabled={loading}>
           <RefreshCw size={14} className={loading ? 'nm-spin' : ''} />
         </button>
@@ -807,92 +804,3 @@ function MonthView({ items, month, setMonth, onOpen, onReschedule, canEdit }) {
 }
 
 export { STATUS_COLOR, PRIORITY_COLOR, Pill, Avatars, Face, fmtDay, iso, btn, btnPrimary, input, card };
-
-/* The Android app, offered to anyone who can see this page.
- *
- * Deliberately here rather than on a page of its own: whoever is looking at the
- * calendar is exactly who the app is for, and the panel already decides who may
- * be here. It hides itself entirely when no app has been published, so nothing
- * appears until there is something real to download. */
-function GetAppButton() {
-  const [info, setInfo] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    getAppInfo().then((d) => { if (d && !d.error && d.available) setInfo(d); }).catch(() => {});
-  }, []);
-
-  if (!info) return null;
-
-  const get = async () => {
-    setBusy(true);
-    try { await downloadApp(); } catch { /* the browser shows its own failure */ }
-    setBusy(false);
-  };
-
-  return (
-    <>
-      <button
-        onClick={() => setOpen(true)}
-        title="Get the Content Calendar on your Android phone"
-        style={{
-          display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 36,
-          padding: '7px 12px', borderRadius: 9, cursor: 'pointer', fontSize: 12.5, fontWeight: 700,
-          border: '1px solid color-mix(in srgb, var(--primary) 30%, transparent)',
-          background: 'color-mix(in srgb, var(--primary) 8%, transparent)',
-          color: 'var(--primary)', whiteSpace: 'nowrap',
-        }}
-      >
-        <Download size={14} />
-        <span className="cc-app-label">Phone app</span>
-      </button>
-
-      {open && createPortal((
-        <div onClick={() => setOpen(false)}
-          style={{ position: 'fixed', inset: 0, zIndex: 10400, background: 'rgba(15,20,25,.72)',
-            backdropFilter: 'blur(10px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <div onClick={(e) => e.stopPropagation()}
-            style={{ background: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant)',
-              borderRadius: 14, width: '100%', maxWidth: 460, maxHeight: '90vh', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
-              <Download size={16} style={{ color: 'var(--primary)' }} />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--text-main)' }}>Content Calendar on your phone</div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  Android · version {info.version} · {info.size_mb} MB
-                </div>
-              </div>
-              <button onClick={() => setOpen(false)} aria-label="Close"
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 6, minHeight: 36 }}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <div style={{ padding: '16px 20px' }}>
-              <p style={{ margin: '0 0 14px', fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                Sign in with the same email and password you use here. Only people who can see
-                this calendar can use the app.
-              </p>
-              <ol style={{ margin: '0 0 16px', paddingLeft: 20, fontSize: '0.83rem', color: 'var(--text-muted)', lineHeight: 1.9 }}>
-                <li>Open this page <strong>on your phone</strong> and tap Download.</li>
-                <li>Android warns about installing from outside the Play Store.
-                  <strong style={{ color: 'var(--text-main)' }}> That is expected</strong> — choose to allow it.</li>
-                <li>Tap Install, open <strong>Tiesverse Content</strong>, and sign in once.</li>
-              </ol>
-              <button onClick={get} disabled={busy}
-                style={{ width: '100%', minHeight: 46, borderRadius: 10, border: 'none',
-                  background: 'var(--primary)', color: '#fff', fontWeight: 700, fontSize: '0.9rem',
-                  cursor: busy ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                <Download size={15} /> {busy ? 'Preparing…' : 'Download the app'}
-              </button>
-              <p style={{ margin: '12px 0 0', fontSize: '0.68rem', color: 'var(--text-muted)', fontFamily: 'monospace', wordBreak: 'break-all', opacity: .75 }}>
-                Signed by Tiesverse Foundation<br />SHA-256 {info.sha256}
-              </p>
-            </div>
-          </div>
-        </div>
-      ), document.body)}
-    </>
-  );
-}

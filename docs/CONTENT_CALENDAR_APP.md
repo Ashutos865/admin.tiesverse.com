@@ -1,4 +1,4 @@
-# Content Calendar — phone app
+# Tiesverse HQ — Android app
 
 **File:** `admin/docs/CONTENT_CALENDAR_APP.md`
 **Code:** `tiesverse02/mobile/` — a separate project, sharing no code with the admin panel.
@@ -230,8 +230,9 @@ between an app people keep notifications on for and one they mute in week two.
 
 ### How to install it
 
-Open the admin panel on the phone, go to the Content Calendar, and tap
-**Phone app** at the top right. The file downloads, and tapping it installs.
+Open the admin panel on the phone, go to the main dashboard, and tap
+**Download app** in the dashboard header. The file downloads, and tapping it
+installs.
 Android will ask once whether to allow installing from the browser; that is
 normal for an app that does not come from the Play Store.
 
