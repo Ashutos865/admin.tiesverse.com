@@ -553,6 +553,12 @@ export const getProfile = () => adminFetch('/api/accounts/profile');
 export const updateProfile = (data) => adminFetch('/api/accounts/profile', 'PUT', data);
 export const requestPasswordChange = () => adminFetch('/api/accounts/password-change/request/', 'POST', {});
 export const confirmPasswordChange = (otp, new_password) => adminFetch('/api/accounts/password-change/confirm/', 'POST', { otp, new_password });
+export const requestEmailChange = (new_email, current_password) =>
+    adminFetch('/api/accounts/email-change/request/', 'POST', { new_email, current_password });
+export const getEmailChangeStatus = () => adminFetch('/api/accounts/email-change/request/');
+export const cancelEmailChange = () => adminFetch('/api/accounts/email-change/request/', 'DELETE');
+export const confirmEmailChange = (old_code, new_code, current_password) =>
+    adminFetch('/api/accounts/email-change/confirm/', 'POST', { old_code, new_code, current_password });
 
 // DELEGATED PERMISSIONS (team leads + superusers)
 export const getDelegatablePermissions = () =>
@@ -1034,6 +1040,10 @@ export const fetchNotificationTone = () => fetchDocBlobUrl('/api/content/push/to
 
 export const getContentBoard = (mine = false, archived = false) =>
     adminFetch('/api/content/board/?' + new URLSearchParams({ ...(mine ? { mine: '1' } : {}), ...(archived ? { archived: 'true' } : {}) }));
+export const getContentSheet = () => adminFetch('/api/content/sheet/');
+export const connectContentSheet = (data) => adminFetch('/api/content/sheet/', 'POST', data);
+export const syncContentSheet = () => adminFetch('/api/content/sheet/', 'PUT', {});
+export const disconnectContentSheet = () => adminFetch('/api/content/sheet/', 'DELETE');
 export const getContentWorkload = (range = 'all') =>
     adminFetch('/api/content/workload/?' + new URLSearchParams({ range }));
 export const listContentItems      = (params = '') => adminFetch(`/api/content/items${params ? `?${params}` : ''}`);

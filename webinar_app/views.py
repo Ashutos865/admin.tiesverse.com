@@ -201,6 +201,7 @@ def _release_coupon(code):
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
 def coupons(request):
     """List or create event-specific coupons in hosted Turso."""
     turso_client.setup_tables()
@@ -271,6 +272,7 @@ def coupons(request):
 
 @api_view(['PATCH', 'DELETE'])
 @permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
 def coupon_detail(request, coupon_id):
     turso_client.setup_tables()
     rows = turso_client.execute('SELECT * FROM coupons WHERE id=:id LIMIT 1', {'id': coupon_id})
@@ -723,6 +725,7 @@ def register_for_event(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
 def list_registrations(request):
     """Returns all registrations from Turso. Admin only (JWT required)."""
     if not turso_client.is_configured():
