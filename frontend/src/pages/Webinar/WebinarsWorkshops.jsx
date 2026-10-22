@@ -18,6 +18,7 @@ import {
   deleteFormSection, reorderFormSections,
   getEventGuests, createEventSpeaker, deleteEventSpeaker, webinarRegistrationQrUrl,
   getWebinarRegistrationsFull, markAttended, getMasterSheetAudience,
+  getActiveCrewRegistrationPreview, registerActiveCrewBatch,
   webinarBroadcast, webinarEmailPreview, getWebinarSendHistory, getWebinarMyAccess,
   getAutoCertificates, saveAutoCertificates, saveCustomReminder,
   generateWebinarMeeting, getWebinarMeetingGuests,
@@ -639,7 +640,7 @@ function RefundPanel({ row, paidAmount, eventKey, onDone, setMsg }) {
   );
 }
 
-function RegistrationsTab({ item }) {
+function RegistrationsTab({ item, canRegisterCrew }) {
   const eKey  = toSlug(item.title || '');
 
   const [rows,     setRows]     = useState([]);
@@ -648,6 +649,11 @@ function RegistrationsTab({ item }) {
   const [expanded, setExpanded] = useState(new Set());
   const [marking,  setMarking]  = useState(false);
   const [msg,      setMsg]      = useState('');
+  const [crewOpen, setCrewOpen] = useState(false);
+  const [crewPreview, setCrewPreview] = useState(null);
+  const [crewBusy, setCrewBusy] = useState(false);
+  const [crewError, setCrewError] = useState('');
+  const [crewStats, setCrewStats] = useState(null);
   // Filters. Everything is cut client-side: one event's list is small.
   const [q,        setQ]        = useState('');
   const [payF,     setPayF]     = useState('all');
@@ -723,6 +729,50 @@ function RegistrationsTab({ item }) {
     setMarking(false);
   };
 
+  const openCrewPreview = async () => {
+    setCrewBusy(true);
+    setCrewError('');
+    setCrewStats(null);
+    setCrewPreview(null);
+    setCrewOpen(true);
+    try {
+      const preview = await getActiveCrewRegistrationPreview(item.id);
+      if (preview?.error) throw new Error(preview.error);
+      setCrewPreview(preview);
+    } catch (error) {
+      setCrewError(error.message || 'Unable to check crew registrations.');
+    } finally {
+      setCrewBusy(false);
+    }
+  };
+
+  const registerCrew = async () => {
+    if (!crewPreview || crewBusy) return;
+    setCrewBusy(true);
+    setCrewError('');
+    const totals = { processed: 0, registered: 0, skipped: 0, emailed: 0, email_failed: 0 };
+    let afterId = 0;
+    try {
+      for (;;) {
+        const batch = await registerActiveCrewBatch(item.id, afterId, crewPreview.max_member_id);
+        if (batch?.error) throw new Error(batch.error);
+        for (const key of Object.keys(totals)) totals[key] += Number(batch[key] || 0);
+        setCrewStats({ ...totals });
+        if (batch.done) break;
+        if (Number(batch.next_after_id) <= afterId) throw new Error('Crew registration made no progress.');
+        afterId = Number(batch.next_after_id);
+      }
+      await load();
+      const preview = await getActiveCrewRegistrationPreview(item.id);
+      if (preview?.error) throw new Error(preview.error);
+      setCrewPreview(preview);
+    } catch (error) {
+      setCrewError(`${error.message || 'Crew registration stopped.'} Reopen the preview to resume safely.`);
+    } finally {
+      setCrewBusy(false);
+    }
+  };
+
   const fmtMoney = (n) => parseInt(n || 0) > 0 ? `₹${parseInt(n).toLocaleString('en-IN')}` : 'Free';
   const fmtDate  = (s) => {
     if (!s) return '—';
@@ -740,6 +790,11 @@ function RegistrationsTab({ item }) {
           {sel.size > 0 && <strong> · {sel.size} selected</strong>}
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {canRegisterCrew && item.status === 'upcoming' && (
+            <button type="button" className="ww-btn ww-btn-ghost" onClick={openCrewPreview}>
+              <Users size={15} /> Register crew
+            </button>
+          )}
           {sel.size > 0 && (<>
             <button className="ww-btn ww-btn-ghost" onClick={() => handleMark(true)} disabled={marking}>
               {marking ? 'Saving…' : '✓ Mark attended'}
@@ -753,6 +808,53 @@ function RegistrationsTab({ item }) {
       </div>
 
       {msg && <p className="ww-err" style={{ margin: '0 0 12px' }}>{msg}</p>}
+
+      {crewOpen && (
+        <div className="ww-inner-overlay" onClick={() => { if (!crewBusy) setCrewOpen(false); }}>
+          <div className="ww-inner-modal" role="dialog" aria-modal="true" aria-label="Register active crew"
+            onClick={event => event.stopPropagation()}>
+            <div className="ww-inner-modal-head">
+              <h4>Register active crew</h4>
+              <button type="button" onClick={() => setCrewOpen(false)} disabled={crewBusy} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="ww-inner-modal-body">
+              {crewError && <p className="ww-err" role="alert">{crewError}</p>}
+              {crewPreview && (
+                <>
+                  <p className="ww-tab-hint">
+                    {crewPreview.to_register} new seats, {crewPreview.email_retry} confirmation retries,
+                    {' '}{crewPreview.already_registered} already registered.
+                    {crewPreview.email_review > 0 && (
+                      <> {crewPreview.email_review} email outcomes need manual review.</>
+                    )}
+                  </p>
+                  {Number(item.price) > 0 && crewPreview.to_register > 0 && (
+                    <p className="ww-tab-hint">New crew seats are complimentary. No payment will be collected.</p>
+                  )}
+                </>
+              )}
+              {crewStats && (
+                <p className="ww-tab-hint" role="status">
+                  {crewStats.registered} registered, {crewStats.emailed} confirmations sent,
+                  {' '}{crewStats.skipped} skipped, {crewStats.email_failed} email failures.
+                </p>
+              )}
+              {crewBusy && <p className="ww-loading" role="status">Processing crew registrations...</p>}
+            </div>
+            <div className="ww-inner-modal-foot">
+              <button type="button" className="ww-btn ww-btn-ghost" onClick={() => setCrewOpen(false)} disabled={crewBusy}>
+                Close
+              </button>
+              <button type="button" className="ww-btn ww-btn-primary" onClick={registerCrew}
+                disabled={crewBusy || !crewPreview || (!crewPreview.to_register && !crewPreview.email_retry)}>
+                <Send size={14} /> Register and email
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <SourceBreakdown rows={rows} active={srcF} onPick={setSrcF} />
 
@@ -2788,7 +2890,8 @@ const WebinarsWorkshops = () => {
             <div className="ww-tab-content">
               {activeTab === 'details'       && <DetailsTab key={selected.item.id} item={selected.item} onSaved={load} showToast={showToast} canEdit={can('edit_event')} onManageGuests={() => setActiveTab('speaker')} />}
               {activeTab === 'questions'     && <FormQuestionsTab key={selected.item.id} item={selected.item} />}
-              {activeTab === 'registrations' && <RegistrationsTab key={selected.item.id} item={selected.item} />}
+              {activeTab === 'registrations' && <RegistrationsTab key={selected.item.id} item={selected.item}
+                canRegisterCrew={can('manage_registrations') && can('send_emails')} />}
               {activeTab === 'meeting'       && <MeetingTab key={selected.item.id} item={selected.item} showToast={showToast} />}
               {activeTab === 'emails'        && <EmailsTab key={selected.item.id} item={selected.item} showToast={showToast} />}
               {activeTab === 'speaker'       && <GuestSpeakerTab key={selected.item.id} item={selected.item} />}

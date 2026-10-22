@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ChevronDown, ChevronUp, Edit2, FileQuestion, Plus, Trash2, X } from 'lucide-react';
 import {
   getFormQuestions, createFormQuestion, updateFormQuestion,
   deleteFormQuestion, reorderFormQuestions,
   getFormSections, createFormSection, updateFormSection, deleteFormSection,
+  reorderFormSections,
 } from '../apiClient';
 
 /* The registration form builder.
@@ -32,6 +34,7 @@ const FIELD_TYPES = [
 
 const toSlug = (str) =>
   String(str || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const badge = (kind) => kind === 'event' ? 'Event' : kind === 'webinar' ? 'Webinar' : 'Workshop';
 
 const makeDefaultQuestions = (eKey, eType) => [
   { label: 'Full Name',                    field_type: 'text',     required: true,  order: 0, section: 1, maps_to: 'name',             placeholder: 'Your full name',                   event_key: eKey, event_type: eType },
@@ -56,6 +59,7 @@ export default function FormQuestionsTab({ item }) {
   const [form, setForm]           = useState(EMPTY_Q);
   const [saving, setSaving]       = useState(false);
   const [msg, setMsg]             = useState('');
+  const [loadError, setLoadError] = useState('');
   const eKey  = toSlug(item.title || '');
   /* Which kind of listing this form belongs to.
      'event' is a city event; a webinar and a workshop keep their own names, so
@@ -68,24 +72,22 @@ export default function FormQuestionsTab({ item }) {
   const [secModal, setSecModal] = useState(null);   // null | {mode, sec}
   const [secForm, setSecForm]   = useState({ title: '', subtitle: '' });
 
-  const load = useCallback(async (autoSeed = false) => {
+  const load = useCallback(async () => {
     setLoading(true);
-    const [data, secs] = await Promise.all([
-      getFormQuestions(eKey, eType),
-      getFormSections(eKey, eType),
-    ]);
-    setSections(Array.isArray(secs) ? secs : []);
-    const qs = Array.isArray(data) ? data : [];
-    if (qs.length === 0 && autoSeed) {
-      // First time this event has no questions — seed defaults silently
-      const defaults = makeDefaultQuestions(eKey, eType);
-      await Promise.all(defaults.map(q => createFormQuestion(q)));
-      const seeded = await getFormQuestions(eKey, eType);
-      setQuestions(Array.isArray(seeded) ? seeded : []);
-    } else {
-      setQuestions(qs);
+    setLoadError('');
+    try {
+      const [data, secs] = await Promise.all([
+        getFormQuestions(eKey, eType),
+        getFormSections(eKey, eType),
+      ]);
+      setQuestions(data);
+      setSections(secs);
+      setMsg('');
+    } catch (error) {
+      setLoadError(error.message || 'Unable to load form questions.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, [eKey, eType]);
 
   /* Section handling. The server assigns section numbers and refuses to
@@ -93,11 +95,16 @@ export default function FormQuestionsTab({ item }) {
   const saveSection = async () => {
     const title = secForm.title.trim();
     if (!title) return setMsg('A section needs a title.');
-    const res = secModal.mode === 'add'
-      ? await createFormSection({ event_key: eKey, event_type: eType, title, subtitle: secForm.subtitle })
-      : await updateFormSection(secModal.sec.id, { title, subtitle: secForm.subtitle });
-    if (res?.error) return setMsg(res.error);
-    setSecModal(null); setMsg(''); load();
+    try {
+      const res = secModal.mode === 'add'
+        ? await createFormSection({ event_key: eKey, event_type: eType, title, subtitle: secForm.subtitle })
+        : await updateFormSection(secModal.sec.id, { title, subtitle: secForm.subtitle });
+      if (res?.error) throw new Error(res.error);
+      setSecModal(null);
+      await load();
+    } catch (error) {
+      setMsg(error.message || 'Unable to save step.');
+    }
   };
 
   const removeSection = async (sec) => {
@@ -106,9 +113,13 @@ export default function FormQuestionsTab({ item }) {
       ? `Delete “${sec.title}”?\n\n${inIt} question${inIt === 1 ? '' : 's'} will move to the first section — nothing is deleted.`
       : `Delete “${sec.title}”?`;
     if (!window.confirm(warn)) return;
-    const res = await deleteFormSection(sec.id);
-    if (res?.error) return setMsg(res.error);
-    setMsg(''); load();
+    try {
+      const res = await deleteFormSection(sec.id);
+      if (res?.error) throw new Error(res.error);
+      await load();
+    } catch (error) {
+      setMsg(error.message || 'Unable to delete step.');
+    }
   };
 
   const moveSection = async (idx, dir) => {
@@ -116,9 +127,13 @@ export default function FormQuestionsTab({ item }) {
     const swap = idx + dir;
     if (swap < 0 || swap >= next.length) return;
     [next[idx], next[swap]] = [next[swap], next[idx]];
-    setSections(next);
-    await reorderFormSections(next.map((sec, i) => ({ id: sec.id, order: i })));
-    load();
+    try {
+      const res = await reorderFormSections(next.map((sec, i) => ({ id: sec.id, order: i })));
+      if (res?.error) throw new Error(res.error);
+      await load();
+    } catch (error) {
+      setMsg(error.message || 'Unable to reorder steps.');
+    }
   };
 
   /* Sections as the admin sees them, with their questions attached. An
@@ -136,17 +151,42 @@ export default function FormQuestionsTab({ item }) {
   const orphans = questions.filter(
     q => !sections.some(sec => Number(sec.number) === Number(q.section || 1)));
 
-  useEffect(() => { load(true); }, [load]);
+  useEffect(() => {
+    let active = true;
+    Promise.all([getFormQuestions(eKey, eType), getFormSections(eKey, eType)])
+      .then(([data, secs]) => {
+        if (!active) return;
+        setQuestions(data);
+        setSections(secs);
+        setMsg('');
+      })
+      .catch(error => {
+        if (active) setLoadError(error.message || 'Unable to load form questions.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [eKey, eType]);
 
-  const openAdd  = () => { setForm(EMPTY_Q); setModal({ mode: 'add' }); };
-  const openEdit = (q) => { setForm({ ...q }); setModal({ mode: 'edit', q }); };
+  const openAdd  = () => { setMsg(''); setForm(EMPTY_Q); setModal({ mode: 'add' }); };
+  const openEdit = (q) => { setMsg(''); setForm({ ...q }); setModal({ mode: 'edit', q }); };
 
   const seedDefaults = async () => {
     setSeeding(true);
-    const defaults = makeDefaultQuestions(eKey, eType);
-    await Promise.all(defaults.map(q => createFormQuestion(q)));
-    await load();
-    setSeeding(false);
+    try {
+      const existing = await getFormQuestions(eKey, eType);
+      for (const question of makeDefaultQuestions(eKey, eType)) {
+        if (existing.some(q => q.maps_to === question.maps_to)) continue;
+        const result = await createFormQuestion(question);
+        if (result?.error) throw new Error(result.error);
+      }
+      await load();
+    } catch (error) {
+      setMsg(error.message || 'Unable to add default questions.');
+    } finally {
+      setSeeding(false);
+    }
   };
 
   const save = async () => {
@@ -158,34 +198,47 @@ export default function FormQuestionsTab({ item }) {
       // A new question joins the end of the form; an edited one keeps its place.
       ...(modal.mode === 'add' ? { order: questions.length } : {}),
     };
-    let res;
-    if (modal.mode === 'add') {
-      res = await createFormQuestion(payload);
-    } else {
-      res = await updateFormQuestion(modal.q.id, payload);
+    try {
+      const res = modal.mode === 'add'
+        ? await createFormQuestion(payload)
+        : await updateFormQuestion(modal.q.id, payload);
+      if (res?.error) throw new Error(res.error);
+      setModal(null);
+      await load();
+    } catch (error) {
+      setMsg(error.message || 'Unable to save question.');
+    } finally {
+      setSaving(false);
     }
-    if (res?.error) { setMsg(res.error); } else { setModal(null); load(); }
-    setSaving(false);
   };
 
   const remove = async (id) => {
     if (!window.confirm('Delete this question?')) return;
-    const res = await deleteFormQuestion(id);
-    // The server refuses to remove the questions the mail automation depends
-    // on; say why rather than appearing to do nothing.
-    if (res?.error) return setMsg(res.error);
-    setMsg('');
-    load();
+    try {
+      const res = await deleteFormQuestion(id);
+      if (res?.error) throw new Error(res.error);
+      await load();
+    } catch (error) {
+      setMsg(error.message || 'Unable to delete question.');
+    }
   };
 
-  const move = async (idx, dir) => {
-    const next = [...questions];
-    const swap = idx + dir;
-    if (swap < 0 || swap >= next.length) return;
-    [next[idx], next[swap]] = [next[swap], next[idx]];
-    const items = next.map((q, i) => ({ id: q.id, order: i }));
-    setQuestions(next);
-    await reorderFormQuestions(items);
+  const move = async (question, dir) => {
+    const peers = questions.filter(q => Number(q.section || 1) === Number(question.section || 1))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const index = peers.findIndex(q => q.id === question.id);
+    const other = peers[index + dir];
+    if (!other) return;
+    try {
+      const res = await reorderFormQuestions([
+        { id: question.id, order: other.order },
+        { id: other.id, order: question.order },
+      ]);
+      if (res?.error) throw new Error(res.error);
+      await load();
+    } catch (error) {
+      setMsg(error.message || 'Unable to reorder questions.');
+    }
   };
 
   return (
@@ -200,7 +253,7 @@ export default function FormQuestionsTab({ item }) {
               {seeding ? 'Seeding…' : <><Plus size={14}/> Seed defaults</>}
             </button>
           )}
-          <button className="ww-btn ww-btn-ghost" onClick={() => { setSecForm({ title: '', subtitle: '' }); setSecModal({ mode: 'add' }); }}>
+          <button className="ww-btn ww-btn-ghost" onClick={() => { setMsg(''); setSecForm({ title: '', subtitle: '' }); setSecModal({ mode: 'add' }); }}>
             <Plus size={14} /> Add Step
           </button>
           <button className="ww-btn ww-btn-primary" onClick={openAdd}>
@@ -209,8 +262,15 @@ export default function FormQuestionsTab({ item }) {
         </div>
       </div>
 
+      {msg && !modal && !secModal && <p className="ww-err" role="alert">{msg}</p>}
+
       {loading ? (
         <p className="ww-loading">Loading questions…</p>
+      ) : loadError ? (
+        <div className="ww-empty" role="alert">
+          <p>{loadError}</p>
+          <button className="ww-btn ww-btn-ghost" onClick={load}>Try again</button>
+        </div>
       ) : questions.length === 0 ? (
         <div className="ww-empty">
           <FileQuestion size={36} strokeWidth={1.3} />
@@ -262,8 +322,8 @@ export default function FormQuestionsTab({ item }) {
                     </span>
                   </div>
                   <div className="ww-q-actions">
-                    <button onClick={() => move(questions.indexOf(q), -1)} disabled={idx === 0} title="Move up"><ChevronUp size={14}/></button>
-                    <button onClick={() => move(questions.indexOf(q), 1)} disabled={idx === sec.questions.length - 1} title="Move down"><ChevronDown size={14}/></button>
+                    <button onClick={() => move(q, -1)} disabled={idx === 0} title="Move up"><ChevronUp size={14}/></button>
+                    <button onClick={() => move(q, 1)} disabled={idx === sec.questions.length - 1} title="Move down"><ChevronDown size={14}/></button>
                     <button onClick={() => openEdit(q)} title="Edit"><Edit2 size={14}/></button>
                     <button onClick={() => remove(q.id)} title={q.is_locked ? 'This question cannot be removed' : 'Delete'}
                       disabled={q.is_locked} className="ww-btn-danger-icon"><Trash2 size={14}/></button>

@@ -4,6 +4,8 @@ import logging
 import re
 from decimal import Decimal, InvalidOperation
 
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from django.utils.text import slugify
@@ -35,7 +37,7 @@ except Exception:  # noqa: BLE001
 from . import razorpay_client
 from .ses_email import send_registration_confirmation
 from .webinar_access import (
-    require_webinar_cap, member_capabilities, can_grant, WebinarEventPermission,
+    require_webinar_cap, member_capabilities, can_grant, webinar_can, WebinarEventPermission,
     CAPABILITIES, CAP_KEYS,
 )
 
@@ -2438,6 +2440,187 @@ def list_registrations_extended(request):
     except turso_client.TursoError as exc:
         logger.error('list_registrations_extended query failed: %s', exc)
         return Response({'rows': [], 'count': 0, 'error': str(exc)}, status=503)
+
+
+def _active_crew_for_registration(max_id=None):
+    from career_app.models import OnboardingSubmission
+
+    members = OnboardingSubmission.objects.order_by('-id').values(
+        'id', 'candidate_name', 'candidate_email', 'crew_id', 'role_offered',
+        'status', 'account_status',
+    )
+    seen = set()
+    eligible = []
+    for member in members:
+        email = str(member['candidate_email'] or '').strip().lower()
+        try:
+            validate_email(email)
+        except ValidationError:
+            continue
+        if email in seen:
+            continue
+        seen.add(email)
+        if (member['status'] == OnboardingSubmission.STATUS_VERIFIED
+                and member['account_status'] == 'ACTIVE'
+                and (max_id is None or member['id'] <= max_id)):
+            eligible.append({**member, 'email': email})
+    return sorted(eligible, key=lambda member: member['id'])
+
+
+def _crew_registration_context(event):
+    keys = _slug_variants(event.title)
+    placeholders = ', '.join(f':key{i}' for i in range(len(keys)))
+    params = {f'key{i}': key for i, key in enumerate(keys)}
+    cutoff = event.created_at.isoformat() if event.created_at else '1970-01-01T00:00:00+00:00'
+    params['cutoff'] = cutoff
+    settled = (
+        "(payment_status NOT IN ('pending','failed','cancelled') "
+        "OR (payment_status IS NULL AND COALESCE(payment_required,0)=0))"
+    )
+    matching = (
+        f"event_id IN ({placeholders}) AND {settled} "
+        "AND (registered_at IS NULL OR datetime(registered_at) IS NULL "
+        "OR datetime(registered_at)>=datetime(:cutoff))"
+    )
+    rows = turso_client.execute(
+        f'SELECT id,email,source,email_sent FROM registrations WHERE {matching} ORDER BY id DESC',
+        params,
+    )
+    existing = {}
+    for row in rows:
+        existing.setdefault(str(row.get('email') or '').strip().lower(), row)
+    return matching, params, existing
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
+def register_active_crew(request):
+    """Preview or register current crew in bounded, retryable batches."""
+    if request.method == 'POST' and not webinar_can(request.user, 'send_emails'):
+        return Response({'error': 'You do not have permission to send webinar emails.'}, status=403)
+    try:
+        event_id = int(request.query_params.get('event_id') or request.data.get('event_id'))
+    except (TypeError, ValueError):
+        return Response({'error': 'A valid event_id is required.'}, status=400)
+
+    from tiesverse_app.models import EventRegistration
+    event = EventRegistration.objects.using('turso_db').filter(pk=event_id).first()
+    if not event or event.kind not in ('webinar', 'workshop') or event.status != 'upcoming':
+        return Response({'error': 'This event is unavailable for crew registration.'}, status=404)
+    if not turso_client.is_configured():
+        return Response({'error': 'Registration store unavailable.'}, status=503)
+
+    try:
+        turso_client.setup_tables()
+        matching, params, existing = _crew_registration_context(event)
+    except turso_client.TursoError:
+        logger.exception('Could not inspect crew registrations for event %s', event_id)
+        return Response({'error': 'Registrations could not be checked.'}, status=503)
+
+    if request.method == 'GET':
+        members = _active_crew_for_registration()
+        waiting = [m for m in members if m['email'] not in existing]
+        retry = [m for m in members if m['email'] in existing
+                 and str(existing[m['email']].get('source') or '').startswith('TIES crew batch ')
+                 and str(existing[m['email']].get('email_sent') or '0') == '0']
+        review = [m for m in members if m['email'] in existing
+                  and str(existing[m['email']].get('source') or '').startswith('TIES crew batch ')
+                  and str(existing[m['email']].get('email_sent')) == '2']
+        return Response({
+            'eligible': len(members),
+            'already_registered': len(members) - len(waiting) - len(retry) - len(review),
+            'to_register': len(waiting), 'email_retry': len(retry), 'email_review': len(review),
+            'max_member_id': max((m['id'] for m in members), default=0),
+        })
+
+    try:
+        after_id = int(request.data.get('after_id', 0))
+        max_id = int(request.data.get('max_member_id'))
+        if after_id < 0 or max_id < 1:
+            raise ValueError
+    except (TypeError, ValueError):
+        return Response({'error': 'A valid preview is required.'}, status=400)
+
+    pending = [m for m in _active_crew_for_registration(max_id) if m['id'] > after_id]
+    batch = pending[:5]
+    result = {'processed': 0, 'registered': 0, 'skipped': 0, 'emailed': 0,
+              'email_failed': 0, 'next_after_id': after_id, 'done': len(pending) <= len(batch)}
+    event_key = re.sub(r'^-|-$', '', re.sub(r'[^a-z0-9]+', '-', event.title.lower().strip()))
+    for member in batch:
+        email = member['email']
+        row = existing.get(email)
+        is_retry = (row is not None
+                    and str(row.get('source') or '').startswith('TIES crew batch ')
+                    and str(row.get('email_sent') or '0') == '0')
+        if row and not is_retry:
+            result['skipped'] += 1
+        else:
+            if not is_retry:
+                insert_params = {
+                    **params, 'event_id': event_key, 'event_title': event.title,
+                    'event_type': event.kind, 'event_date': event.date or '',
+                    'name': member['candidate_name'], 'email': email,
+                    'role': member['role_offered'] or '', 'organization': 'TIESVERSE',
+                    'source': f"TIES crew batch ({member['crew_id'] or member['id']})",
+                    'registered_at': _utcnow().isoformat(),
+                    'amount': int(event.price or 0) * 100,
+                }
+                try:
+                    inserted = turso_client.execute(
+                        'INSERT INTO registrations '
+                        '(event_id,event_title,event_type,event_date,name,email,role,organization,source,'
+                        'registered_at,payment_required,amount,payment_status,coupon_code,discount_amount,final_amount) '
+                        'SELECT :event_id,:event_title,:event_type,:event_date,:name,:email,:role,:organization,'
+                        ":source,:registered_at,0,:amount,'free','TIES-CREW',:amount,0 "
+                        f'WHERE NOT EXISTS (SELECT 1 FROM registrations WHERE lower(email)=:email AND {matching}) '
+                        'RETURNING id',
+                        insert_params,
+                    )
+                except turso_client.TursoError:
+                    logger.exception('Could not register crew member for event %s', event_id)
+                    return Response({'error': 'Crew registration stopped. Reopen the preview to resume.'}, status=503)
+                if not inserted:
+                    result['skipped'] += 1
+                    result['processed'] += 1
+                    result['next_after_id'] = member['id']
+                    continue
+                row = {'id': inserted[0]['id'], 'email': email,
+                       'source': insert_params['source'], 'email_sent': 0}
+                existing[email] = row
+                result['registered'] += 1
+
+            try:
+                # Claim before SES. If a worker stops after sending but before
+                # recording success, status 2 needs review instead of a blind resend.
+                claim = turso_client.execute(
+                    'UPDATE registrations SET email_sent=2 '
+                    'WHERE id=:id AND COALESCE(email_sent,0)=0 RETURNING id',
+                    {'id': row['id']},
+                )
+                if not claim:
+                    result['skipped'] += 1
+                else:
+                    link = _deliver_meeting_link(event_key, event.title, email)
+                    try:
+                        sent = send_registration_confirmation(
+                            email, member['candidate_name'], event.title, event.kind,
+                            event.date or '', meeting_link=link,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception('Crew confirmation failed for event %s', event_id)
+                        sent = False
+                    turso_client.execute(
+                        'UPDATE registrations SET email_sent=:sent WHERE id=:id AND email_sent=2',
+                        {'id': row['id'], 'sent': 1 if sent else 0},
+                    )
+                    result['emailed' if sent else 'email_failed'] += 1
+            except turso_client.TursoError:
+                logger.exception('Crew email state could not be recorded for event %s', event_id)
+                result['email_failed'] += 1
+        result['processed'] += 1
+        result['next_after_id'] = member['id']
+    return Response(result)
 
 
 # ─── Event Certificate Link ───────────────────────────────────────────────────

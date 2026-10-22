@@ -463,20 +463,28 @@ export const markAttended = (ids, attended) =>
   adminFetch('/api/webinar/mark-attended', 'POST', { ids, attended });
 
 // WEBINAR — Form Questions (custom registration fields per event/webinar)
-export const getFormQuestions = (event_key, event_type) =>
-  adminFetch(`/api/webinar/form-questions/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`)
-    .then(r => (Array.isArray(r) ? r : []))
-    .catch(() => []);
+export const getFormQuestions = async (event_key, event_type) => {
+  const data = await adminFetch(`/api/webinar/form-questions/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`);
+  if (!Array.isArray(data)) throw new Error(data?.error || 'Unable to load form questions.');
+  return data;
+};
 export const createFormQuestion = (data) => adminFetch('/api/webinar/form-questions', 'POST', data);
 export const updateFormQuestion = (id, data) => adminFetch(`/api/webinar/form-questions/${id}`, 'PATCH', data);
 export const deleteFormQuestion = (id) => adminFetch(`/api/webinar/form-questions/${id}`, 'DELETE');
 export const reorderFormQuestions = (items) => adminFetch('/api/webinar/form-questions/reorder', 'POST', { items });
 
 // WEBINAR — Form sections (the steps of the registration form)
-export const getFormSections = (event_key, event_type) =>
-  adminFetch(`/api/webinar/form-sections/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`)
-    .then(r => (Array.isArray(r) ? r : []))
-    .catch(() => []);
+export const getFormSections = async (event_key, event_type) => {
+  const data = await adminFetch(`/api/webinar/form-sections/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`);
+  if (!Array.isArray(data)) throw new Error(data?.error || 'Unable to load form steps.');
+  return data;
+};
+export const getActiveCrewRegistrationPreview = (eventId) =>
+  adminFetch(`/api/webinar/register-active-crew/?event_id=${encodeURIComponent(eventId)}`);
+export const registerActiveCrewBatch = (eventId, afterId, maxMemberId) =>
+  adminFetch('/api/webinar/register-active-crew/', 'POST', {
+    event_id: eventId, after_id: afterId, max_member_id: maxMemberId,
+  });
 export const createFormSection = (data) => adminFetch('/api/webinar/form-sections/', 'POST', data);
 export const updateFormSection = (id, data) => adminFetch(`/api/webinar/form-sections/${id}/`, 'PATCH', data);
 export const deleteFormSection = (id) => adminFetch(`/api/webinar/form-sections/${id}/`, 'DELETE');

@@ -16,7 +16,7 @@ from .views import (
     coupons, coupon_detail, validate_coupon,
     form_questions, form_question_detail, reorder_form_questions,
     form_sections, form_section_detail, reorder_form_sections,
-    mark_attended, list_registrations_extended,
+    mark_attended, list_registrations_extended, register_active_crew,
     event_certificate_link,
     list_public_events,
     share_click, share_analytics,
@@ -41,6 +41,7 @@ urlpatterns = [
     path('registrations/', list_registrations, name='webinar-registrations'),
     path('answers-summary/', answers_summary, name='answers-summary'),
     path('registrations-full/', list_registrations_extended, name='webinar-registrations-full'),
+    path('register-active-crew/', register_active_crew, name='webinar-register-active-crew'),
 
     # Coupons
     path('coupons/', coupons, name='webinar-coupons'),
