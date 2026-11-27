@@ -465,6 +465,54 @@ WHATSAPP_TEMPLATE_LANG = os.environ.get('WHATSAPP_TEMPLATE_LANG', 'en')
 SES_INBOUND_BUCKET = os.environ.get('SES_INBOUND_BUCKET', 'tiesverse-portal-mail')
 SES_INBOUND_PREFIX = os.environ.get('SES_INBOUND_PREFIX', 'inbox/')
 
+# TIES Mail (mail.tiesverse.com). Person-to-person portal mail is tagged with its
+# own SES configuration set so its reputation/metrics stay separate from
+# transactional mail (offer letters, certificates). Optional — blank = unset.
+SES_PORTAL_MAIL_CONFIG_SET = os.environ.get('SES_PORTAL_MAIL_CONFIG_SET', '')
+
+# ── One-time codes (OTP) ─────────────────────────────────────────────────────
+# Email codes are sent from the mail subdomain, which is already a verified SES
+# identity, so no extra AWS setup is needed.
+OTP_FROM_EMAIL = os.environ.get('OTP_FROM_EMAIL', 'noreply@mail.tiesverse.com')
+# WhatsApp authentication template used for codes (see WHATSAPP_* below).
+WHATSAPP_TEMPLATE_OTP = os.environ.get('WHATSAPP_TEMPLATE_OTP', 'otp_verification')
+# MSG91 for SMS. Dormant until filled in — and SMS to Indian numbers ALSO needs
+# DLT registration with TRAI, without which carriers block the message.
+MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '')
+MSG91_OTP_TEMPLATE_ID = os.environ.get('MSG91_OTP_TEMPLATE_ID', '')
+# 'msg91' (cheap, needs DLT) or 'fast2sms' (dearer, but sends without DLT, so
+# it can be switched on the same day). Indian numbers only on Fast2SMS.
+# 'msg91' | 'fast2sms' | '2factor'
+SMS_PROVIDER = os.environ.get('SMS_PROVIDER', 'msg91')
+FAST2SMS_API_KEY = os.environ.get('FAST2SMS_API_KEY', '')
+# 2Factor bills per DELIVERED OTP and refunds anything undelivered in 15s.
+# Leave the template name blank to use its no-DLT route.
+TWOFACTOR_API_KEY = os.environ.get('TWOFACTOR_API_KEY', '')
+TWOFACTOR_TEMPLATE_NAME = os.environ.get('TWOFACTOR_TEMPLATE_NAME', '')
+
+# ── WhatsApp (official Meta WhatsApp Cloud API) ──────────────────────────────
+# Dormant until these are filled in: with no token/phone id the sender records
+# every notification as 'skipped (not configured)' and nothing is sent, so the
+# feature can ship and be exercised long before the Meta account exists.
+# To go live, set these in .env and restart — no code change:
+#   WHATSAPP_ACCESS_TOKEN   permanent System User token (whatsapp_business_messaging)
+#   WHATSAPP_PHONE_NUMBER_ID  from WhatsApp Manager → API Setup
+#   WHATSAPP_ENABLED=True
+WHATSAPP_ACCESS_TOKEN = os.environ.get('WHATSAPP_ACCESS_TOKEN', '')
+WHATSAPP_PHONE_NUMBER_ID = os.environ.get('WHATSAPP_PHONE_NUMBER_ID', '')
+WHATSAPP_BUSINESS_ACCOUNT_ID = os.environ.get('WHATSAPP_BUSINESS_ACCOUNT_ID', '')
+WHATSAPP_API_VERSION = os.environ.get('WHATSAPP_API_VERSION', 'v21.0')
+WHATSAPP_ENABLED = os.environ.get('WHATSAPP_ENABLED', 'False').lower() == 'true'
+# Meta charges per message, so cap the blast radius of a bug or a bad loop.
+WHATSAPP_DAILY_CAP = int(os.environ.get('WHATSAPP_DAILY_CAP', '200'))
+# Approved template used for "you've been assigned content" (Utility category).
+WHATSAPP_TEMPLATE_ASSIGNED = os.environ.get('WHATSAPP_TEMPLATE_ASSIGNED', 'content_assigned')
+WHATSAPP_TEMPLATE_LANG = os.environ.get('WHATSAPP_TEMPLATE_LANG', 'en')
+# Inbound: SES writes received mail here; `ingest_portal_mail` drains it into the
+# portal and deletes each object (the bucket is a staging area, not storage).
+SES_INBOUND_BUCKET = os.environ.get('SES_INBOUND_BUCKET', 'tiesverse-portal-mail')
+SES_INBOUND_PREFIX = os.environ.get('SES_INBOUND_PREFIX', 'inbox/')
+
 # Developer/infra dashboard — only these emails (plus superusers) can see /technical
 DEVELOPER_EMAILS = [
     e.strip().lower()

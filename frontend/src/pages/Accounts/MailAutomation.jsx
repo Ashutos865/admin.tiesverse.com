@@ -421,6 +421,12 @@ export default function MailAutomation() {
 
     const doSend = async (testTo) => {
         if (!template) { showToast('Pick a template first', true); return; }
+        // SES only accepts verified senders — an unverified From is a guaranteed
+        // MessageRejected for every recipient, so stop before sending anything.
+        if (!senderVerified(fromEmail)) {
+            showToast(`"${fromEmail || 'empty'}" is not a verified sender — SES will reject every email. Use a @tiesverse.com address.`, true);
+            return;
+        }
         if (attachCert && !certTemplate) { showToast('Pick a certificate template (or turn off Attach certificate)', true); return; }
         if (attachCert && certTemplate && certVerifyQR && !certDocType) {
             showToast('Pick which document this certificate is (or turn off "Issue as verifiable certificates")', true);

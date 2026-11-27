@@ -654,6 +654,14 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
         from config.webinar_vars import webinar_context
         webinar_ctx = webinar_context(request.data.get('event_key') or '')
 
+        # The webinar's own title/date/time/speakers/link fill the template's
+        # {{webinar_*}} tokens. Resolved BEFORE the campaign row is created,
+        # because that row's representative body renders with them: importing
+        # it further down made the name local and the earlier use raised
+        # UnboundLocalError, which surfaced as a 500 on every campaign send.
+        from config.webinar_vars import webinar_context
+        webinar_ctx = webinar_context(request.data.get('event_key') or '')
+
         # Create the campaign up front so every per-recipient log can link to it.
         campaign = EmailCampaign.objects.create(
             name=request.data.get('name', ''),
