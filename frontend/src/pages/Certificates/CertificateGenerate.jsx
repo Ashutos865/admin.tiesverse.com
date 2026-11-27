@@ -17,15 +17,15 @@ import {
   downloadCertificateAsset,
   downloadCertificateRecordsCsv,
   emailCertificateBatch,
-  generateCertificate,
-  generateCertificateBatch,
+  renderCertificates,
   getCertificateImportRows,
   getCertificateSources,
   getCertificateTemplate,
   importCertificateRecords,
   markCertificateRecordsEmailed,
 } from './certificateApi';
-import { readCsvHeaders, buildCertificateData, parseCsvRows, toCsv } from './certificateUtils';
+import { readCsvHeaders, buildCertificateData, parseCsvRows } from './certificateUtils';
+import CertificateFitReport from './CertificateFitReport';
 import './Certificates.css';
 
 const defaultMailTemplate = {
@@ -63,6 +63,7 @@ const CertificateGenerate = () => {
   const [mode, setMode] = useState('single');
   const [values, setValues] = useState({});
   const [csvFile, setCsvFile] = useState(null);
+  const [csvRows, setCsvRows] = useState([]);   // parsed for the fit report + rendering
   const [mailFile, setMailFile] = useState(null);
   const [mailHeaders, setMailHeaders] = useState([]);
   const [mailTemplate, setMailTemplate] = useState(defaultMailTemplate);
@@ -233,7 +234,7 @@ const CertificateGenerate = () => {
     setResult(null);
     try {
       // Fill every declared variable (value -> default -> blank) so the PDF never shows a raw token.
-      const generated = await generateCertificate(id, buildCertificateData(template?.variables, values));
+      const generated = await renderCertificates(id, [buildCertificateData(template?.variables, values)]);
       setResult({ type: 'single', ...generated });
     } catch (caught) {
       setError(caught?.message || 'Certificate generation failed.');
@@ -249,7 +250,9 @@ const CertificateGenerate = () => {
     setError('');
     setResult(null);
     try {
-      const generated = await generateCertificateBatch(id, csvFile, setProgress);
+      const rows = csvRows.length ? csvRows : parseCsvRows(await csvFile.text()).rows;
+      if (!rows.length) throw new Error('That CSV has no data rows.');
+      const generated = await renderCertificates(id, rows.map((row) => buildCertificateData(template?.variables, row)));
       setResult({ type: 'batch', ...generated });
       setProgress(100);
     } catch (caught) {
@@ -261,6 +264,12 @@ const CertificateGenerate = () => {
   };
 
   const dsActive = dsList.find((s) => s.id === dsId) || null;
+  // The connected rows as the template sees them: {variable: value} per row.
+  const connPreviewRows = useMemo(
+    () => connRows.map((r) => Object.fromEntries(manualVariables.map((v) => [v.name, r[connMapping[v.name]] ?? '']))),
+    [connRows, connMapping, manualVariables],
+  );
+  const singlePreviewRows = useMemo(() => [buildCertificateData(template?.variables, values)], [template, values]);
 
   const applyConn = (columns, rows) => {
     setConnHeaders(columns); setConnRows(rows);
@@ -293,17 +302,9 @@ const CertificateGenerate = () => {
     if (!connRows.length) return;
     setBusy(true); setProgress(2); setError(''); setResult(null);
     try {
-      const varNames = manualVariables.map((v) => v.name);
-      const allCols = (template?.variables || []).map((v) => v.name);
-      const cols = allCols.length ? allCols : varNames;
-      // Map each row's chosen columns to the variable names, fill defaults, then hand a
-      // normalized CSV (headers = variable names) to the batch generator.
-      const normalized = connRows.map((r) => {
-        const mapped = Object.fromEntries(varNames.map((n) => [n, r[connMapping[n]] ?? '']));
-        return buildCertificateData(template?.variables, mapped);
-      });
-      const file = new File([toCsv(cols, normalized)], 'connected-data.csv', { type: 'text/csv' });
-      const generated = await generateCertificateBatch(id, file, setProgress);
+      // Map each row's chosen columns to the variable names, fill defaults, then
+      // render every row through the admin's own renderer (the one every send uses).
+      const generated = await renderCertificates(id, connPreviewRows.map((row) => buildCertificateData(template?.variables, row)));
       setResult({ type: 'batch', ...generated });
       setProgress(100);
     } catch (caught) {
@@ -459,6 +460,9 @@ const CertificateGenerate = () => {
             ))}
             {manualVariables.length === 0 && <p className="certificate-muted">All values are generated automatically by this template.</p>}
           </div>
+          {Object.values(values).some((v) => String(v || '').trim()) && (
+            <CertificateFitReport template={template} rows={singlePreviewRows} rowLabel={() => 'This certificate'} />
+          )}
           <button type="button" className="certificate-primary-action" disabled={busy} onClick={runSingle}>{busy ? <LoaderCircle className="certificate-spin" /> : <Sparkles />} Generate certificate</button>
         </div>
       )}
@@ -514,6 +518,8 @@ const CertificateGenerate = () => {
                   ))}
                   {manualVariables.length === 0 && <p className="certificate-muted">This template has no fields to map.</p>}
                 </div>
+                <CertificateFitReport template={template} rows={connPreviewRows}
+                  rowLabel={(row, i) => row?.name || connRows[i]?.name || connRows[i]?.email || `Row ${i + 1}`} />
                 <button type="button" className="certificate-primary-action" style={{ marginTop: 14 }} disabled={busy} onClick={runConnected}>{busy ? <LoaderCircle className="certificate-spin" /> : <Sparkles />} Generate {connRows.length} certificate{connRows.length === 1 ? '' : 's'}</button>
               </div>
             )}
@@ -525,8 +531,19 @@ const CertificateGenerate = () => {
               <FileSpreadsheet />
               <strong>{csvFile?.name || 'Choose CSV file'}</strong>
               <span>Required columns: {manualVariables.map((variable) => variable.name).join(', ') || 'none'}</span>
-              <input hidden type="file" accept=".csv,text/csv" onChange={(event) => setCsvFile(event.target.files?.[0] || null)} />
+              <input hidden type="file" accept=".csv,text/csv" onChange={async (event) => {
+                const file = event.target.files?.[0] || null;
+                setCsvFile(file);
+                setCsvRows([]);
+                if (file) {
+                  try { setCsvRows(parseCsvRows(await file.text()).rows); } catch { setCsvRows([]); }
+                }
+              }} />
             </label>
+            {csvRows.length > 0 && (
+              <CertificateFitReport template={template} rows={csvRows}
+                rowLabel={(row, i) => row?.name || row?.Name || `Row ${i + 1}`} />
+            )}
             <button type="button" className="certificate-primary-action" disabled={!csvFile || busy} onClick={runBatch}>{busy ? <LoaderCircle className="certificate-spin" /> : <Sparkles />} Generate batch</button>
           </div>
         </>

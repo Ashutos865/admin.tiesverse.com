@@ -89,6 +89,10 @@ class ContentItemSerializer(serializers.ModelSerializer):
             rows.append({
                 'id': t.id, 'status': t.status, 'priority': t.priority,
                 'due_date': t.due_date, 'progress': t.progress,
+                # What that person wrote about their own work. The percentage
+                # says how far; this says what — and without it the board shows
+                # a number with no account of it.
+                'note': (t.completion_note or '')[:2000],
                 'track': t.assigned_to_department or '',
                 'assigned_to_name': (getattr(t.assigned_to, 'candidate_name', '')
                                      if t.assigned_to_id else ''),

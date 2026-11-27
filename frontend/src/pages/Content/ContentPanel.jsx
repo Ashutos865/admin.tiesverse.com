@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import RichText from '../../components/RichText';
 import CategoryPicker from './CategoryPicker.jsx';
+import { addContentComment } from '../../apiClient';
 import AssetsSection from './AssetsSection.jsx';
 import {
   X, Trash2, Save, Loader2, ExternalLink, History, ListChecks,
@@ -41,7 +43,7 @@ const btnPrimary = { ...btn, background: 'var(--primary)', color: '#fff', border
 const field = { marginBottom: 13 };
 
 const EMPTY = {
-  title: '', brand: '', category: null, assets: [], content_type: 'other', status: 'idea',
+  title: '', brand: '', category: null, assets: [], content_type: 'other', status: 'writing',
   content_assignees: [], editor_assignees: [], graphics_assignees: [], doc_url: '', extra_links: [],
   due_date: '', release_date: '', platforms: [], posting_url: '',
   priority: 'medium', effort: '', notes: '', notify_on_assign: true,
@@ -76,23 +78,33 @@ function Face({ person, size = 24, ring }) {
    Rendering every member as an always-visible chip does not scale — with ~30
    people it buried the rest of the form, twice over. This shows only who is
    actually assigned, and opens a filtered list on demand. */
-function AssigneePicker({ title, members, selected, disabled, onToggle, onClear }) {
+function AssigneePicker({ title, members, extra = [], selected, disabled, onToggle, onClear }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const boxRef = useRef(null);
 
+  // Everyone this field can name: the picker roster (Content / Graphics /
+  // Social Media) plus whoever is ALREADY assigned even if they sit outside
+  // it — before, such a person kept their face on the row but vanished from
+  // this list, so nobody could see who it was or remove them.
+  const rosterIds = useMemo(() => new Set(members.map((m) => m.id)), [members]);
+  const people = useMemo(() => {
+    const out = [...members];
+    (extra || []).forEach((m) => { if (m && m.id != null && !rosterIds.has(m.id)) out.push({ ...m, outside: true }); });
+    return out;
+  }, [members, extra, rosterIds]);
   const chosen = useMemo(
-    () => members.filter((m) => selected.includes(m.id)),
-    [members, selected],
+    () => people.filter((m) => selected.includes(m.id)),
+    [people, selected],
   );
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return members;
-    return members.filter((m) => (m.name || '').toLowerCase().includes(q)
+    if (!q) return people;
+    return people.filter((m) => (m.name || '').toLowerCase().includes(q)
       || (m.email || '').toLowerCase().includes(q)
       || (m.crew_id || '').toLowerCase().includes(q));
-  }, [members, query]);
+  }, [people, query]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -129,6 +141,7 @@ function AssigneePicker({ title, members, selected, disabled, onToggle, onClear 
           }}>
             <Face person={m} size={19} />
             {m.name}
+            {m.outside && <span title="Not in the Content, Graphics or Social Media teams" style={{ fontSize: 10, fontWeight: 700, opacity: .8 }}>· outside team</span>}
             {!disabled && (
               <span role="button" title="Remove"
                 onClick={(e) => { e.stopPropagation(); onToggle(m.id); }}
@@ -186,6 +199,7 @@ function AssigneePicker({ title, members, selected, disabled, onToggle, onClear 
                         {m.crew_id}
                       </span>
                     )}
+                    {m.outside && <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>outside team</span>}
                   </span>
                   {on && <Check size={14} style={{ color: 'var(--primary)', flex: 'none' }} />}
                 </button>
@@ -220,6 +234,20 @@ export default function ContentPanel({
   const [saving, setSaving] = useState(false);
   const [activity, setActivity] = useState(null);
   const [dirty, setDirty] = useState(false);
+  // Comments: written to the item's history with the 'commented' verb, which
+  // the model always had but nothing ever wrote.
+  const [comment, setComment] = useState('');
+  const [posting, setPosting] = useState(false);
+  const postComment = async () => {
+    const text = comment.trim();
+    if (!text || !item?.id) return;
+    setPosting(true);
+    const res = await addContentComment(item.id, text);
+    setPosting(false);
+    if (res?.error) { window.alert(res.error); return; }
+    if (res?.activity) setActivity((list) => [res.activity, ...(list || [])]);
+    setComment('');
+  };
 
   useEffect(() => {
     setForm(item ? { ...EMPTY, ...item } : EMPTY);
@@ -268,16 +296,13 @@ export default function ContentPanel({
     }
   };
 
-  const MemberChips = ({ k, title }) => (
-    <AssigneePicker
-      title={title}
-      members={members}
-      selected={form[k] || []}
-      disabled={!canEdit}
-      onToggle={(id) => toggleIn(k, id)}
-      onClear={() => set(k, [])}
-    />
-  );
+  // A stable component (defined at module level) keeps the picker mounted
+  // across re-renders; the old inline definition remounted it on every
+  // keystroke elsewhere in the panel and lost the search text.
+  const trackProps = (k) => ({
+    members, extra: item?.[`${k}_detail`] || [], selected: form[k] || [], disabled: !canEdit,
+    onToggle: (id) => toggleIn(k, id), onClear: () => set(k, []),
+  });
 
   return (
     <div style={overlay} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -338,9 +363,9 @@ export default function ContentPanel({
           </div>
         </div>
 
-        <MemberChips k="content_assignees" title="Assignee · Writer" />
-        <MemberChips k="editor_assignees" title="Assignee · Editor" />
-        <MemberChips k="graphics_assignees" title="Assignee · Graphics" />
+        <AssigneePicker title="Assignee · Writer" {...trackProps('content_assignees')} />
+        <AssigneePicker title="Assignee · Editor" {...trackProps('editor_assignees')} />
+        <AssigneePicker title="Assignee · Graphics" {...trackProps('graphics_assignees')} />
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
           <div style={field}>
@@ -468,21 +493,58 @@ export default function ContentPanel({
               </a>
             </div>
             {item.task_detail.map((t) => (
-              <div key={t.id} style={{
-                display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0',
-                fontSize: 12.5, color: 'var(--text-muted)',
-              }}>
-                <span style={{
-                  fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
-                  background: 'color-mix(in srgb, var(--primary) 12%, transparent)',
-                  color: 'var(--primary)',
-                }}>{t.track || '—'}</span>
-                <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
-                  {t.assigned_to_name || 'Unassigned'}
-                </span>
-                <span style={{ marginLeft: 'auto' }}>
-                  #{t.id} · <b style={{ color: 'var(--text-main)' }}>{t.status}</b>
-                </span>
+              <div key={t.id} style={{ padding: '6px 0' }}>
+                <div style={{
+                  display: 'flex', alignItems: 'center', gap: 8,
+                  fontSize: 12.5, color: 'var(--text-muted)',
+                }}>
+                  <span style={{
+                    fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
+                    background: 'color-mix(in srgb, var(--primary) 12%, transparent)',
+                    color: 'var(--primary)',
+                  }}>{t.track || '—'}</span>
+                  <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
+                    {t.assigned_to_name || 'Unassigned'}
+                  </span>
+                  <span style={{ marginLeft: 'auto' }}>
+                    #{t.id} · <b style={{ color: 'var(--text-main)' }}>{t.status}</b>
+                  </span>
+                </div>
+
+                {/* How far that person has got, and what they said about it.
+                    Reported by them in My Work; shown here so the board answers
+                    "where is this?" without anybody having to ask. */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 5 }}>
+                  <div style={{
+                    flex: 1, height: 5, borderRadius: 99,
+                    background: 'var(--surface-container-high)', overflow: 'hidden',
+                  }}>
+                    <div style={{
+                      width: `${Math.max(0, Math.min(100, Number(t.progress) || 0))}%`,
+                      height: '100%', borderRadius: 99,
+                      background: (Number(t.progress) || 0) >= 100 ? '#0f7b4f' : 'var(--primary)',
+                      transition: 'width .25s ease',
+                    }} />
+                  </div>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', minWidth: 30, textAlign: 'right' }}>
+                    {Number(t.progress) || 0}%
+                  </span>
+                </div>
+
+                {t.note ? (
+                  <div style={{
+                    marginTop: 5, padding: '6px 8px', borderRadius: 7,
+                    background: 'var(--surface-container-lowest)',
+                    border: '1px solid var(--outline-variant)',
+                  }}>
+                    <RichText text={t.note}
+                      style={{ fontSize: 12, color: 'var(--text-main)', lineHeight: 1.5 }} />
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                    No update yet.
+                  </div>
+                )}
               </div>
             ))}
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 8,
@@ -508,7 +570,15 @@ export default function ContentPanel({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 9 }}>
               <History size={13} style={{ color: 'var(--text-muted)' }} />
-              <span style={{ ...label, marginBottom: 0 }}>History</span>
+              <span style={{ ...label, marginBottom: 0 }}>Comments & history</span>
+            </div>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+              <input value={comment} placeholder="Write a comment for the team…" onChange={(e) => setComment(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); postComment(); } }}
+                style={{ ...input, flex: 1, fontSize: 12.5 }} />
+              <button type="button" onClick={postComment} disabled={posting || !comment.trim()} style={{ ...btnPrimary, padding: '6px 12px', fontSize: 12 }}>
+                {posting ? <Loader2 size={13} className="nm-spin" /> : <MessageCircle size={13} />} Post
+              </button>
             </div>
             {activity === null ? (
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Loading…</div>
@@ -519,9 +589,11 @@ export default function ContentPanel({
                 {activity.map((a) => (
                   <div key={a.id} style={{
                     fontSize: 12, color: 'var(--text-main)', paddingLeft: 9,
-                    borderLeft: '2px solid var(--outline-variant)',
+                    borderLeft: `2px solid ${a.verb === 'commented' ? 'var(--primary)' : 'var(--outline-variant)'}`,
+                    background: a.verb === 'commented' ? 'color-mix(in srgb, var(--primary) 6%, transparent)' : 'transparent',
+                    borderRadius: a.verb === 'commented' ? 6 : 0, padding: a.verb === 'commented' ? '5px 8px' : '0 0 0 9px',
                   }}>
-                    <div>{a.detail || a.verb}</div>
+                    <div style={{ whiteSpace: 'pre-wrap' }}>{a.verb === 'commented' ? <><MessageCircle size={11} style={{ verticalAlign: -1, marginRight: 4, color: 'var(--primary)' }} />{a.detail}</> : (a.detail || a.verb)}</div>
                     <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
                       {a.actor_name} · {new Date(a.created_at).toLocaleString()}
                     </div>

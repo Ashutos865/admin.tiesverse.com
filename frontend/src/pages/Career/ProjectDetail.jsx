@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import RichText from '../../components/RichText';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   getProject, getTasks, createTask, updateTask, getOnboardingList,
@@ -573,7 +574,10 @@ function TaskPanel({ task, canEdit, onClose, onError }) {
           {task.assigned_to_name || task.assigned_to_department || 'Unassigned'} · <span style={{ color: PRIORITY_COLOR[task.priority], fontWeight: 700 }}>{task.priority}</span> · {cap(task.status)}
           {task.estimated_hours ? <> · ⏱ <strong style={{ color: (task.actual_hours || 0) > task.estimated_hours ? '#dc2626' : 'var(--text-main)' }}>{task.actual_hours || 0}/{task.estimated_hours}h</strong></> : null}
         </div>
-        {task.description && <p style={{ fontSize: 13.5, color: 'var(--text-main)', marginTop: 8, whiteSpace: 'pre-wrap' }}>{task.description}</p>}
+        {task.description && (
+          <RichText text={task.description}
+            style={{ fontSize: 13.5, color: 'var(--text-main)', marginTop: 8, lineHeight: 1.55 }} />
+        )}
       </div>
       <div style={{ borderTop: '1px solid var(--outline-variant)', paddingTop: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>

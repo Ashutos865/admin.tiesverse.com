@@ -66,6 +66,12 @@ const adminFetch = async (path, method = 'GET', body = null) => {
     }
 
     // For DELETE or 204 No Content
+    if (res.status === 403) {
+        // Signed in, but not allowed. Say so plainly: the screens that call
+        // this show the message, and "forbidden" sends people to the right
+        // person instead of to a support ticket about missing data.
+        return { error: 'You do not have permission to view this. Ask an admin to give your account access.' };
+    }
     if (res.status === 204) return { success: true };
 
     const text = await res.text();
@@ -185,6 +191,13 @@ export const downloadFile = async (path, filename) => {
 };
 
 // EVENTS 
+// RSVP guest list and the door. The pass image is a plain <img> src, so it is
+// built from API_URL rather than fetched here.
+export const getRsvpGuests = (store, q = '') =>
+  adminFetch(`/api/rsvp/guests/?store=${encodeURIComponent(store)}&q=${encodeURIComponent(q)}`);
+export const rsvpCheckIn = (pass, arrived = false) =>
+  adminFetch('/api/rsvp/check-in/', 'POST', { pass, arrived });
+
 export const getEvents = () => adminFetch('/api/landing/events');
 export const createEvent = (data) => adminFetch('/api/landing/events', 'POST', data);
 export const updateEvent = (id, data) => adminFetch(`/api/landing/events/${id}`, 'PATCH', data);
@@ -307,6 +320,18 @@ export const getResearchReport = (id) => adminFetch(`/api/landing/research-repor
 export const updateResearchReport = (id, data) => adminFetch(`/api/landing/research-reports/${id}`, 'PATCH', data);
 export const deleteResearchReport = (id) => adminFetch(`/api/landing/research-reports/${id}`, 'DELETE');
 
+// Blogs — Advisory members and admin-granted members write; see blog_views.py.
+export const getBlogAccess = () => adminFetch('/api/landing/blog/access/');
+export const getBlogPosts = () => adminFetch('/api/landing/blog/posts/');
+export const createBlogPost = (data) => adminFetch('/api/landing/blog/posts/', 'POST', data);
+export const getBlogPost = (id) => adminFetch(`/api/landing/blog/posts/${id}/`);
+export const updateBlogPost = (id, data) => adminFetch(`/api/landing/blog/posts/${id}/`, 'PATCH', data);
+export const deleteBlogPost = (id) => adminFetch(`/api/landing/blog/posts/${id}/`, 'DELETE');
+export const searchBlogAuthors = (q = '') => adminFetch(`/api/landing/blog/authors/${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+export const getBlogGrants = (q = '') => adminFetch(`/api/landing/blog/grants/${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+export const addBlogGrant = (member_id) => adminFetch('/api/landing/blog/grants/', 'POST', { member_id });
+export const removeBlogGrant = (member_id) => adminFetch('/api/landing/blog/grants/', 'DELETE', { member_id });
+
 // EVENT REGISTRATIONS
 export const getEventRegistrations = () => adminFetch('/api/landing/event_registrations');
 export const createEventRegistration = (data) => adminFetch('/api/landing/event_registrations', 'POST', data);
@@ -322,6 +347,12 @@ export const deletePosition = (id) => adminFetch(`/api/career/positions/${id}`, 
 export const getCandidates = () => adminFetch('/api/career/enrollments').catch(() => []);
 export const getEnrollments = getCandidates;
 export const updateCandidateStatus = (id, data) => adminFetch(`/api/career/enrollments/${id}/update_status`, 'PATCH', data);
+// Remarks on a candidate: one row each, with author + time, saved the moment
+// they are posted. The tracker list already carries them (candidate.remarks).
+export const getCandidateRemarks = (id) => adminFetch(`/api/career/enrollments/${id}/remarks`);
+export const addCandidateRemark = (id, data) => adminFetch(`/api/career/enrollments/${id}/remarks`, 'POST', data);
+export const updateCandidateRemark = (id, remarkId, data) => adminFetch(`/api/career/enrollments/${id}/remarks/${remarkId}`, 'PATCH', data);
+export const deleteCandidateRemark = (id, remarkId) => adminFetch(`/api/career/enrollments/${id}/remarks/${remarkId}`, 'DELETE');
 export const scheduleInterview = (id, data) => adminFetch(`/api/career/enrollments/${id}/schedule_interview`, 'POST', data);
 /* Moves an interview KEEPING the same Meet link — the link a candidate already
    has stays valid. Scheduling again would mint a new one. */
@@ -366,6 +397,11 @@ export const webinarRegistrationQrUrl = (eventPk, size = 10, download = false) =
     `${API_URL}/api/webinar/registration-qr/?event_pk=${encodeURIComponent(eventPk)}&size=${size}`
     + (download ? '&download=1' : '') + `&token=${encodeURIComponent(getApiToken() || '')}`;
 
+// WEBINAR — Google-Forms-style summary of the ANSWERS for one event
+export const getAnswersSummary = (event_key) =>
+  adminFetch(`/api/webinar/answers-summary/?event_key=${encodeURIComponent(event_key)}`)
+    .catch(() => ({ error: 'Could not load summary' }));
+
 // WEBINAR — Registrations (extended, with attended column)
 export const getWebinarRegistrationsFull = (event_key = '', event_pk = '') =>
   adminFetch(`/api/webinar/registrations-full/${event_key ? `?event_key=${encodeURIComponent(event_key)}${event_pk ? `&event_pk=${encodeURIComponent(event_pk)}` : ''}` : ''}`)
@@ -373,6 +409,19 @@ export const getWebinarRegistrationsFull = (event_key = '', event_pk = '') =>
     .catch(() => []);
 
 // WEBINAR — Master sheet: the same registrations grouped one row per person.
+// Announce one published item to newsletter subscribers; see accounts_app/announce.py.
+export const announcePreview = (params) => {
+  const qs = new URLSearchParams(params).toString();
+  return adminFetch(`/api/mail/announce/?${qs}`);
+};
+export const announceSend = (body) => adminFetch('/api/mail/announce/', 'POST', body);
+
+// Newsletter subscribers (website "Subscribe free"); see accounts_app/newsletter.py.
+export const getSubscribers = (params = {}) => {
+  const qs = new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v)).toString();
+  return adminFetch(`/api/mail/subscribers/${qs ? `?${qs}` : ''}`);
+};
 export const getWebinarMasterSheet = (params = {}) => {
   const qs = new URLSearchParams(
     Object.entries(params).filter(([, v]) => v)).toString();
@@ -391,9 +440,15 @@ export const getWebinarSourceAnalytics = (eventKey = '') =>
     .catch(() => ({ sources: [], totals: {} }));
 
 // WEBINAR — How many people a master-sheet broadcast would actually reach.
-export const getMasterSheetAudience = (eventKey = '') =>
-  adminFetch(`/api/webinar/master-sheet-audience/${eventKey ? `?event_key=${encodeURIComponent(eventKey)}` : ''}`)
-    .catch(() => ({}));
+export const getMasterSheetAudience = (eventKey = '', templateKey = '') => {
+  const q = new URLSearchParams();
+  if (eventKey) q.set('event_key', eventKey);
+  // With a template the server also reports how many of this audience already
+  // had this email FOR THIS EVENT, so an interrupted send can be resumed.
+  if (templateKey) q.set('template_key', templateKey);
+  const qs = q.toString();
+  return adminFetch(`/api/webinar/master-sheet-audience/${qs ? `?${qs}` : ''}`).catch(() => ({}));
+};
 
 // MAIL — put someone back on the list, or mark them off it.
 export const setMailContactStatus = (email, status) =>
@@ -408,20 +463,28 @@ export const markAttended = (ids, attended) =>
   adminFetch('/api/webinar/mark-attended', 'POST', { ids, attended });
 
 // WEBINAR — Form Questions (custom registration fields per event/webinar)
-export const getFormQuestions = (event_key, event_type) =>
-  adminFetch(`/api/webinar/form-questions/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`)
-    .then(r => (Array.isArray(r) ? r : []))
-    .catch(() => []);
+export const getFormQuestions = async (event_key, event_type) => {
+  const data = await adminFetch(`/api/webinar/form-questions/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`);
+  if (!Array.isArray(data)) throw new Error(data?.error || 'Unable to load form questions.');
+  return data;
+};
 export const createFormQuestion = (data) => adminFetch('/api/webinar/form-questions', 'POST', data);
 export const updateFormQuestion = (id, data) => adminFetch(`/api/webinar/form-questions/${id}`, 'PATCH', data);
 export const deleteFormQuestion = (id) => adminFetch(`/api/webinar/form-questions/${id}`, 'DELETE');
 export const reorderFormQuestions = (items) => adminFetch('/api/webinar/form-questions/reorder', 'POST', { items });
 
 // WEBINAR — Form sections (the steps of the registration form)
-export const getFormSections = (event_key, event_type) =>
-  adminFetch(`/api/webinar/form-sections/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`)
-    .then(r => (Array.isArray(r) ? r : []))
-    .catch(() => []);
+export const getFormSections = async (event_key, event_type) => {
+  const data = await adminFetch(`/api/webinar/form-sections/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`);
+  if (!Array.isArray(data)) throw new Error(data?.error || 'Unable to load form steps.');
+  return data;
+};
+export const getActiveCrewRegistrationPreview = (eventId) =>
+  adminFetch(`/api/webinar/register-active-crew/?event_id=${encodeURIComponent(eventId)}`);
+export const registerActiveCrewBatch = (eventId, afterId, maxMemberId) =>
+  adminFetch('/api/webinar/register-active-crew/', 'POST', {
+    event_id: eventId, after_id: afterId, max_member_id: maxMemberId,
+  });
 export const createFormSection = (data) => adminFetch('/api/webinar/form-sections/', 'POST', data);
 export const updateFormSection = (id, data) => adminFetch(`/api/webinar/form-sections/${id}/`, 'PATCH', data);
 export const deleteFormSection = (id) => adminFetch(`/api/webinar/form-sections/${id}/`, 'DELETE');
@@ -432,6 +495,11 @@ export const getEventCertificateLink = (event_key, event_type) =>
   adminFetch(`/api/webinar/event-certificate/?event_key=${encodeURIComponent(event_key)}&event_type=${encodeURIComponent(event_type)}`)
     .catch(() => ({ template_id: '', template_name: '' }));
 export const saveEventCertificateLink = (data) => adminFetch('/api/webinar/event-certificate', 'POST', data);
+// Automatic certificates after the webinar ends (setting + where it stands).
+export const getAutoCertificates = (event_key, event_pk) =>
+  adminFetch(`/api/webinar/auto-certificates/?event_key=${encodeURIComponent(event_key)}&event_pk=${event_pk || ''}`).catch((e) => ({ error: e?.message || 'Could not load.' }));
+export const saveAutoCertificates = (data) => adminFetch('/api/webinar/auto-certificates/', 'POST', data).catch((e) => ({ error: e?.message || 'Could not save.' }));
+export const saveCustomReminder = (data) => adminFetch('/api/webinar/custom-reminders/', 'POST', data).catch((e) => ({ error: e?.message || 'Could not save reminder.' }));
 
 // WEBINAR — Meeting (one Google Meet per event)
 export const generateWebinarMeeting = (payload) => adminFetch('/api/webinar/generate-meeting/', 'POST', payload);
@@ -441,9 +509,18 @@ export const getWebinarMeetingGuests = (event_pk) =>
 
 // WEBINAR — Per-webinar mail automation (broadcast) + send analytics
 export const webinarBroadcast = (payload) => adminFetch('/api/webinar/broadcast/', 'POST', payload);
-export const getWebinarSendHistory = (event_key) =>
-  adminFetch(`/api/webinar/send-history/?event_key=${encodeURIComponent(event_key)}`)
+// Rendered by the same code as the real send, so the preview cannot drift.
+export const webinarEmailPreview = (payload) => adminFetch('/api/webinar/email-preview/', 'POST', payload);
+// The certificate warehouse: every webinar certificate with its mail log,
+// per event (event_key) or searched across events (q).
+export const getWebinarCertificates = ({ event_key = '', q = '', limit = 1000 } = {}) =>
+  adminFetch(`/api/webinar/certificates/?event_key=${encodeURIComponent(event_key)}&q=${encodeURIComponent(q)}&limit=${limit}`)
+    .catch((e) => ({ error: e?.message || 'Could not load certificates.', events: [], certificates: [], people: [], total: 0, summary: {} }));
+export const getWebinarSendHistory = (event_key, limit = 300) =>
+  adminFetch(`/api/webinar/send-history/?event_key=${encodeURIComponent(event_key)}&limit=${limit}`)
     .catch(() => ({ summary: {}, recipients: [], log: [] }));
+// key/name/subject only — the pickers never need 109 KB of template bodies.
+export const getEmailTemplatesSlim = () => adminFetch('/api/accounts/email-templates?slim=1');
 
 // Refunds (Razorpay). The server re-reads the payment before refunding, so
 // the browser never decides how much money moves.
@@ -456,6 +533,10 @@ export const manageMeetingGuest = (payload) =>
   adminFetch('/api/webinar/meeting-guests/manage/', 'POST', payload);
 
 // Webinar granular access control
+// Career Portal access (capabilities; see career_app/career_access.py)
+export const getCareerMyAccess = () => adminFetch('/api/career/my-access/').catch(() => ({ capabilities: [], can_grant: false, all_capabilities: [] }));
+export const getCareerAccessGrants = () => adminFetch('/api/career/access/').catch(() => ({ members: [], all_capabilities: [] }));
+export const setCareerAccess = (member_id, capabilities) => adminFetch('/api/career/access/', 'POST', { member_id, capabilities }).catch((e) => ({ error: e?.message || 'Failed.' }));
 export const getWebinarMyAccess = () =>
   adminFetch('/api/webinar/my-access/').catch(() => ({ capabilities: [], can_grant: false, all_capabilities: [] }));
 export const getWebinarAccessGrants = () =>
@@ -472,6 +553,12 @@ export const getProfile = () => adminFetch('/api/accounts/profile');
 export const updateProfile = (data) => adminFetch('/api/accounts/profile', 'PUT', data);
 export const requestPasswordChange = () => adminFetch('/api/accounts/password-change/request/', 'POST', {});
 export const confirmPasswordChange = (otp, new_password) => adminFetch('/api/accounts/password-change/confirm/', 'POST', { otp, new_password });
+export const requestEmailChange = (new_email, current_password) =>
+    adminFetch('/api/accounts/email-change/request/', 'POST', { new_email, current_password });
+export const getEmailChangeStatus = () => adminFetch('/api/accounts/email-change/request/');
+export const cancelEmailChange = () => adminFetch('/api/accounts/email-change/request/', 'DELETE');
+export const confirmEmailChange = (old_code, new_code, current_password) =>
+    adminFetch('/api/accounts/email-change/confirm/', 'POST', { old_code, new_code, current_password });
 
 // DELEGATED PERMISSIONS (team leads + superusers)
 export const getDelegatablePermissions = () =>
@@ -532,6 +619,8 @@ export const deleteHRDepartment = (id) => adminFetch(`/api/career/hr-departments
 // ONBOARDING
 export const initiateOnboarding = (data) => adminFetch('/api/career/onboarding/initiate', 'POST', data);
 export const getOnboardingList = () => adminFetch('/api/career/onboarding').catch(() => []);
+// Everyone who can be picked as an interviewer (org-wide, names + emails only).
+export const getInterviewers = () => adminFetch('/api/career/interviewers/').catch(() => ({ interviewers: [] }));
 export const getOnboardingDetail = (id) => adminFetch(`/api/career/onboarding/${id}`);
 export const verifyOnboarding = (id, data) => adminFetch(`/api/career/onboarding/${id}/verify`, 'PATCH', data);
 export const getOnboardingDocUrl = (id, docType) => `${API_URL}/api/career/onboarding/${id}/doc/${docType}/`;
@@ -615,12 +704,25 @@ export const searchDirectory = (q) => adminFetch(`/api/career/directory?q=${enco
 
 // FORMS (custom form builder — HR/Advisory build; members + public fill)
 export const getForms = () => adminFetch('/api/career/forms');
+// forms.tiesverse.com portal management (panel side)
+export const getPortalAccess = () => adminFetch('/api/career/form-portal-access/');
+export const addPortalAccess = (email, can_create = true) => adminFetch('/api/career/form-portal-access/', 'POST', { email, can_create });
+export const updatePortalAccess = (id, data) => adminFetch(`/api/career/form-portal-access/${id}/`, 'PATCH', data);
+export const removePortalAccess = (id) => adminFetch(`/api/career/form-portal-access/${id}/`, 'DELETE');
+export const setFormResponseStage = (id, data) =>
+    adminFetch(`/api/career/form-responses/${id}/stage/`, 'POST', data);
+export const scheduleFormResponseInterview = (id, data) =>
+    adminFetch(`/api/career/form-responses/${id}/interview/`, 'POST', data);
+export const getFormPortalShares = (id) => adminFetch(`/api/career/forms/${id}/portal-shares/`);
+export const addFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'POST', { email });
+export const removeFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'DELETE', { email });
 export const getForm = (id) => adminFetch(`/api/career/forms/${id}`);
 export const createForm = (data) => adminFetch('/api/career/forms', 'POST', data);
 export const updateForm = (id, data) => adminFetch(`/api/career/forms/${id}`, 'PATCH', data);
 export const deleteForm = (id) => adminFetch(`/api/career/forms/${id}`, 'DELETE');
 export const submitForm = (id, data) => adminFetch(`/api/career/forms/${id}/submit`, 'POST', data);
-export const getFormResponses = (id) => adminFetch(`/api/career/forms/${id}/responses`);
+export const getFormResponses = (id, page = 1) => adminFetch(`/api/career/forms/${id}/responses/?page=${page}`);
+export const getFormSummary = (id) => adminFetch(`/api/career/forms/${id}/summary/`).catch(() => ({ error: 'Could not load summary' }));
 // Google Sheets mirror for one form.
 export const connectFormSheet = (id, data) => adminFetch(`/api/career/forms/${id}/sheet-connect`, 'POST', data);
 export const syncFormSheet = (id) => adminFetch(`/api/career/forms/${id}/sheet-sync`, 'POST', {});
@@ -684,6 +786,8 @@ export const deleteFeatured = (id) => adminFetch(`/api/accounts/featured/${id}`,
 // CERTIFICATES & AUDIT LOG
 export const issueCertificate = (memberId, data) =>
     adminFetch(`/api/career/onboarding/${memberId}/certificate`, 'PATCH', data);
+export const generateCertificateNumber = (memberId, cert_key) =>
+    adminFetch(`/api/career/onboarding/${memberId}/certificate-number`, 'POST', { cert_key });
 export const sendCertificateEmail = (memberId, data) =>
     adminFetch(`/api/career/onboarding/${memberId}/send-certificate`, 'POST', data);
 export const getDocumentAuditLog = (memberId) =>
@@ -743,6 +847,9 @@ export const reactivateOffboardedMember = (id) => adminFetch(`/api/career/offboa
 /* HR-initiated removal: creates the request, approves it and revokes access in
    one server-side transaction, so a member can never end up half offboarded. */
 export const terminateMember = (data) => adminFetch('/api/career/offboarding/terminate', 'POST', data);
+// Probation & internship terms
+export const getTenure = () => adminFetch('/api/career/tenure/').catch((e) => ({ error: e?.message || 'Could not load.', members: [] }));
+export const tenureAction = (id, data) => adminFetch(`/api/career/tenure/${id}/`, 'POST', data).catch((e) => ({ error: e?.message || 'Failed.' }));
 
 // ASSET MANAGEMENT
 export const getAssets = (params = {}) => {
@@ -805,6 +912,22 @@ export const updateTaskStep = (id, data) => adminFetch(`/api/career/task-steps/$
 export const deleteTaskStep = (id) => adminFetch(`/api/career/task-steps/${id}/`, 'DELETE');
 
 export const getProjectNotifications = () => adminFetch('/api/career/project-notifications/').catch(() => []);
+// Conditional variant for the bell: presents the last ETag so the server can
+// answer an empty 304 when nothing changed, which is the common case.
+export const getProjectNotificationsFresh = async (etag) => {
+    try {
+        const res = await fetch(`${API_URL}/api/career/project-notifications/`, {
+            headers: {
+                'Authorization': `Bearer ${getToken()}`,
+                ...(etag ? { 'If-None-Match': etag } : {}),
+            },
+        });
+        if (res.status === 304) return { changed: false, etag };
+        if (!res.ok) return { changed: false, etag };
+        const rows = await res.json();
+        return { changed: true, etag: res.headers.get('ETag') || '', rows };
+    } catch { return { changed: false, etag }; }
+};
 export const markProjectNotificationsRead = (ids) => adminFetch('/api/career/project-notifications/mark-read/', 'POST', ids ? { ids } : {});
 
 // Projects — teams, milestones, attachments, assign-team, export
@@ -888,9 +1011,52 @@ export const monitorCsvUrl        = ()          => `${API_URL}/api/nimble/export
 // ─────────────────────────────────────────────────────────────────────────────
 // CONTENT CALENDAR (content_app) — the Content team's planning workspace.
 // ─────────────────────────────────────────────────────────────────────────────
+// The phone app, offered to signed-in crew (content_app/app_download.py).
+export const getAppInfo = () => adminFetch('/api/content/app/info/').catch((e) => ({ error: e?.message || 'Could not check.' }));
+export const downloadApp = () => downloadFile('/api/content/app/download/', 'tiesverse-content.apk');
+// Sending a notification by hand. Superadmin only — the server checks, so a
+// non-superadmin gets a 403 here rather than a hidden button being the guard.
+export const getPushRecipients = () => adminFetch('/api/content/push/recipients/');
+export const getPushBroadcasts = () => adminFetch('/api/content/push/broadcast/');
+export const sendPushBroadcast = (data) => adminFetch('/api/content/push/broadcast/', 'POST', data);
+// The notification sound. Uploading is superadmin only (the server checks);
+// the download is signed-in, so the panel can play it before anybody's phone
+// receives it.
+export const getNotificationTones = () => adminFetch('/api/content/push/tone/');
+export const uploadNotificationTone = async (file) => {
+    const form = new FormData();
+    form.append('audio', file);
+    const res = await fetch(`${API_URL}/api/content/push/tone/`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${getToken()}` },
+        body: form,
+    });
+    const text = await res.text();
+    try { return JSON.parse(text); }
+    catch { return { error: `Upload failed (${res.status}).` }; }
+};
+export const notificationToneUrl = () => `${API_URL}/api/content/push/tone/download/`;
+export const fetchNotificationTone = () => fetchDocBlobUrl('/api/content/push/tone/download/');
+
 export const getContentBoard = (mine = false, archived = false) =>
     adminFetch('/api/content/board/?' + new URLSearchParams({ ...(mine ? { mine: '1' } : {}), ...(archived ? { archived: 'true' } : {}) }));
+export const getContentSheet = () => adminFetch('/api/content/sheet/');
+export const connectContentSheet = (data) => adminFetch('/api/content/sheet/', 'POST', data);
+export const syncContentSheet = () => adminFetch('/api/content/sheet/', 'PUT', {});
+export const disconnectContentSheet = () => adminFetch('/api/content/sheet/', 'DELETE');
+export const getContentWorkload = (range = 'all') =>
+    adminFetch('/api/content/workload/?' + new URLSearchParams({ range }));
 export const listContentItems      = (params = '') => adminFetch(`/api/content/items${params ? `?${params}` : ''}`);
+
+// CONTENT CALENDAR ACCESS — who may edit the board. my-access/ is what the
+// board itself reads; the other two drive the Content Portal Access page.
+export const getContentMyAccess = () =>
+    adminFetch('/api/content/my-access/').catch(() => ({ tier: 'none', capabilities: [], can_grant: false }));
+export const getContentAccessGrants = () =>
+    adminFetch('/api/content/access/').catch(() => ({ members: [], all_capabilities: [] }));
+export const setContentAccess = (member_id, capabilities) =>
+    adminFetch('/api/content/access/', 'POST', { member_id, capabilities })
+        .catch((e) => ({ error: e?.message || 'Failed.' }));
 
 // CONTENT CATEGORIES (brands / projects) + archive + publish-to-media
 export const getContentCategories  = ()         => adminFetch('/api/content/categories');
@@ -904,6 +1070,21 @@ export const deleteContentItem     = (id)         => adminFetch(`/api/content/it
 export const moveContentItem       = (id, data)   => adminFetch(`/api/content/items/${id}/move`, 'POST', data);
 export const rescheduleContentItem = (id, date)   => adminFetch(`/api/content/items/${id}/reschedule`, 'POST', { release_date: date });
 export const getContentActivity    = (id)         => adminFetch(`/api/content/items/${id}/activity`);
+export const getSocialQueue        = (status = 'review', page = 1) => adminFetch(`/api/content/social/?status=${encodeURIComponent(status)}&page=${page}`);
+export const syncSocialQueue       = ()           => adminFetch('/api/content/social/sync/', 'POST', {});
+export const getSocialConnections  = ()           => adminFetch('/api/content/social/connections/');
+export const saveSocialApp         = (provider, data) => adminFetch(`/api/content/social/apps/${provider}/`, 'POST', data);
+export const startSocialOAuth      = (provider, data = {}) => adminFetch(`/api/content/social/oauth/${provider}/start/`, 'POST', data);
+export const getSocialSettings     = () => adminFetch('/api/content/social/settings/');
+export const saveSocialSettings    = (data) => adminFetch('/api/content/social/settings/', 'PATCH', data);
+export const addPublicSocialAccount = (profile) => adminFetch('/api/content/social/public-accounts/', 'POST', { profile });
+export const createSocialRoute     = (data)       => adminFetch('/api/content/social/routes/', 'POST', data);
+export const updateSocialRoute     = (id, data)   => adminFetch(`/api/content/social/routes/${id}/`, 'PATCH', data);
+export const deleteSocialRoute     = (id)         => adminFetch(`/api/content/social/routes/${id}/`, 'DELETE');
+export const disconnectSocialAccount = (id)       => adminFetch(`/api/content/social/accounts/${id}/disconnect/`, 'POST', {});
+export const socialItemAction      = (id, action, body = {}) =>
+    adminFetch(`/api/content/social/${id}/${action}/`, 'POST', body);
+export const addContentComment     = (id, text)   => adminFetch(`/api/content/items/${id}/activity/`, 'POST', { text }).catch((e) => ({ error: e?.message || 'Could not post the comment.' }));
 export const getMyNotificationPrefs    = ()      => adminFetch('/api/career/me/notifications');
 export const updateMyNotificationPrefs = (data)  => adminFetch('/api/career/me/notifications', 'PATCH', data);
 export const getWhatsAppStatus         = ()      => adminFetch('/api/content/whatsapp');
@@ -926,15 +1107,52 @@ export const updateFinanceRequest = (id, d)     => adminFetch(`/api/finance/requ
 export const approveFinanceRequest= (id, d)     => adminFetch(`/api/finance/requests/${id}/approve`, 'POST', d);
 export const rejectFinanceRequest = (id, d)     => adminFetch(`/api/finance/requests/${id}/reject`, 'POST', d);
 export const payFinanceRequest    = (id, d)     => adminFetch(`/api/finance/requests/${id}/paid`, 'POST', d);
+/* Correcting the invoice and payment details after the fact. Separate from
+   /paid because it changes no status: these details usually arrive later than
+   the payment, and every change is written to the finance audit log. */
+export const updateFinancePayment = (id, d)     => adminFetch(`/api/finance/requests/${id}/payment`, 'POST', d);
+/* The invoice file itself. Sent as multipart to the Tiesverse Google Drive;
+   the saved request, with its new link, comes back. adminFetch is not used
+   here because it sets a JSON content type, and multipart must set its own
+   boundary — so this mirrors its auth handling and nothing else. */
+export const uploadFinanceInvoice = async (id, file) => {
+  const body = new FormData();
+  body.append('file', file);
+  const res = await fetch(`${API_URL}/api/finance/requests/${id}/invoice/upload/`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${getToken()}` },  // no Content-Type: the browser sets the boundary
+    body,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `The upload failed (${res.status}).`);
+  return data;
+};
+/* An uploaded invoice, fetched as a blob so it can be opened.
+   The endpoint needs the JWT in a header, so a plain link to it would 401 —
+   the same reason fetchDocBlobUrl exists for onboarding documents. */
+export const fetchFinanceInvoiceUrl = (id) =>
+  fetchDocBlobUrl(`/api/finance/requests/${id}/invoice/`);
 export const getExchangeRates     = ()          => adminFetch('/api/finance/rates');
 export const setExchangeRate      = (d)         => adminFetch('/api/finance/rates', 'POST', d);
 export const getFinanceAudit      = ()          => adminFetch('/api/finance/audit');
+
+/* Certificate automation — which design each automatic document uses.
+   Superadmin only; the server enforces it. */
+export const getCertificateSlots  = ()          => adminFetch('/api/career/cert-slots');
+export const setCertificateSlot   = (key, d)    => adminFetch(`/api/career/cert-slots/${key}`, 'POST', d);
+export const checkCertificateSlot = (key, d)    => adminFetch(`/api/career/cert-slots/${key}/check`, 'POST', d);
 export const listFinanceCategories  = ()       => adminFetch('/api/finance/categories');
 export const createFinanceCategory  = (d)      => adminFetch('/api/finance/categories', 'POST', d);
 export const updateFinanceCategory  = (id, d)  => adminFetch(`/api/finance/categories/${id}`, 'PATCH', d);
 export const deleteFinanceCategory  = (id)     => adminFetch(`/api/finance/categories/${id}`, 'DELETE');
 export const getFinanceTeam         = ()       => adminFetch('/api/finance/team');
 export const setFinanceTeam         = (member, action) => adminFetch('/api/finance/team', 'POST', { member, action });
+// The finance record mirrored into a Google Sheet: read the link, connect one
+// (new or existing by URL), rewrite it, or forget it.
+export const getFinanceSheet        = ()       => adminFetch('/api/finance/sheet');
+export const connectFinanceSheet    = (body)   => adminFetch('/api/finance/sheet', 'POST', body || {});
+export const syncFinanceSheet       = ()       => adminFetch('/api/finance/sheet', 'PUT', {});
+export const disconnectFinanceSheet = ()       => adminFetch('/api/finance/sheet', 'DELETE');
 export const getCertDocTypes = () => adminFetch('/api/accounts/cert-doc-types');
 export const saveCertDocType = (d) => adminFetch('/api/accounts/cert-doc-types', 'POST', d);
 export const mailSsoTicket = () => adminFetch('/api/mail/sso-ticket', 'POST', {});

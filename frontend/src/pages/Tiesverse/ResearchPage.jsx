@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import SeoCoach from '../../components/SeoCoach';
+import AnnounceButtons from '../../components/AnnounceButtons';
 import {
     BookOpen, Plus, Upload, X, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Save,
     FileText, Link2, ExternalLink, Pencil,
@@ -122,6 +123,7 @@ function ReportsCard({ flash, onEdit }) {
                     <button style={iconBtn} title={r.is_active ? 'Shown on the site — click to hide' : 'Hidden — click to show'} onClick={() => toggle(r)}>
                         {r.is_active ? <Eye size={15} /> : <EyeOff size={15} />}
                     </button>
+                    {r.is_active && <AnnounceButtons kind="research" itemRef={r.slug} compact />}
                     <button style={{ ...iconBtn, color: '#dc2626' }} title="Delete" onClick={() => remove(r)}><Trash2 size={15} /></button>
                 </div>
             ))}

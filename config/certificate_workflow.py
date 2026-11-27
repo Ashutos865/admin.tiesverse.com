@@ -19,7 +19,7 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 from django.http import HttpResponse, JsonResponse, Http404
-from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.throttling import SimpleRateThrottle
 
@@ -52,11 +52,13 @@ def _certificate_id(source_type: str, subject: str, source_ref: str) -> str:
 
 def record_certificate(cert_id, person_name, subject_title, *, source_type='hr',
                        source_ref='', person_email='', template_id='', template_name='',
-                       position='', extra=None):
+                       position='', extra=None, email_status='sent'):
     """Insert one certificate into `certificate_records` so the public verify page
     can confirm it. Idempotent on certificate_id (skips duplicates). Safe no-op if
     Turso isn't configured. `position` and any `extra` go into data_json so the
-    verify page can show the person's role. Returns True if written."""
+    verify page can show the person's role. `email_status` defaults to 'sent';
+    pass 'not_sent' when the number is minted without delivering anything.
+    Returns True if written."""
     cert_id = (cert_id or '').strip()
     if not cert_id or not turso_client.is_configured():
         return False
@@ -72,7 +74,7 @@ def record_certificate(cert_id, person_name, subject_title, *, source_type='hr',
                 subject_title,template_id,template_name,data_json,email_status,
                 created_at,updated_at)
                VALUES (:id,:certificate_id,:source_type,:source_ref,:person_name,:person_email,
-                       :subject_title,:template_id,:template_name,:data_json,'sent',
+                       :subject_title,:template_id,:template_name,:data_json,:email_status,
                        :created_at,:updated_at)""",
             {
                 'id': str(uuid4()), 'certificate_id': cert_id, 'source_type': source_type,
@@ -80,6 +82,7 @@ def record_certificate(cert_id, person_name, subject_title, *, source_type='hr',
                 'person_email': person_email or '', 'subject_title': subject_title or '',
                 'template_id': str(template_id or ''), 'template_name': template_name or '',
                 'data_json': json.dumps(data, ensure_ascii=False),
+                'email_status': email_status or 'sent',
                 'created_at': now, 'updated_at': now,
             },
         )
@@ -288,6 +291,10 @@ def _verify_date(iso_value) -> str:
 
 
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 @throttle_classes([VerifyRateThrottle])
 def verify_certificate(request):
@@ -303,7 +310,8 @@ def verify_certificate(request):
     try:
         turso_client.setup_tables()
         rows = turso_client.execute(
-            """SELECT certificate_id, source_type, person_name, subject_title, created_at, data_json
+            """SELECT certificate_id, source_type, source_ref, person_name, subject_title,
+                      template_name, created_at, data_json
                FROM certificate_records WHERE UPPER(certificate_id)=:cid LIMIT 1""",
             {'cid': cert_id},
         )
@@ -325,6 +333,27 @@ def verify_certificate(request):
     type_label = doc_type or _VERIFY_TYPE_LABEL.get(source_type, 'Certificate')
     # The holder's profile picture — a public Cloudinary URL stored at record time.
     photo_url = data.get('avatar_url') or ''
+    # A webinar certificate says WHICH webinar: title, date, speakers and the
+    # event poster, resolved from the event record. Rows the worker filed as
+    # a generic 'Certificate' before the paths were unified get the same.
+    event = None
+    if source_type in ('webinar', 'campaign'):
+        try:
+            from webinar_app import certificates as _wc
+            title = _wc.record_event_title(r)
+            ev = _wc.find_event('', title) if title else None
+            if ev is None and not title and source_type == 'campaign':
+                ev = _wc.find_event_by_template_name(r.get('template_name'))
+                title = ev.title if ev is not None else ''
+            if ev is not None or (title and source_type == 'webinar'):
+                ctx = _wc.event_context('', ev.title if ev is not None else title)
+                event = {'title': ctx['event_title'] or title, 'date': data.get('event_date') or ctx['event_date'] or '',
+                         'type': ctx['event_type'], 'speakers': ctx['event_speaker_names'],
+                         'poster_url': ctx['event_cover_url']}
+                if type_label in ('', 'Certificate', 'Webinar / workshop certificate'):
+                    type_label = _wc.DOC_TYPE
+        except Exception:  # noqa: BLE001 — the certificate is still genuine without it
+            event = None
     return JsonResponse({
         'valid': True,
         'certificate_id': r.get('certificate_id') or cert_id,
@@ -334,10 +363,12 @@ def verify_certificate(request):
         'photo_url': photo_url,
         'issued_on': _verify_date(r.get('created_at')),
         'issuer': 'TIESVERSE',
+        'event': event,
     })
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 @throttle_classes([VerifyRateThrottle])
 def verify_certificate_photo(request):
@@ -609,3 +640,240 @@ def certificate_records_csv(request):
     for data in record_data:
         writer.writerow({key: data.get(key, '') for key in fieldnames})
     return HttpResponse(buffer.getvalue(), content_type='text/csv')
+
+
+# ── Rendering through the ONE renderer ───────────────────────────────────────
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def certificate_render(request):
+    """Render certificates from the studio's Generate screen with the same
+    renderer every send uses (accounts_app.campaign_jobs.render_certificate):
+    the template's blank original with every element drawn by us, so a
+    download here is the PDF a campaign or webinar send would attach.
+
+    Body: { template_id, rows: [{variable: value}, ...], filename_var?: 'name' }
+    One row answers with the PDF; several answer with a ZIP of PDFs. The
+    X-Generated-Count / X-Generation-Error-Count headers match the generator's
+    batch endpoint the screen used before. Nothing is recorded: this is the
+    manual download path, not an issue. Capped at 500 rows per call.
+    """
+    import zipfile
+    from accounts_app.campaign_jobs import render_certificate, template_and_original
+
+    data = request.data or {}
+    template_id = str(data.get('template_id') or '').strip()
+    rows = data.get('rows') or []
+    if not template_id or not isinstance(rows, list) or not rows:
+        return JsonResponse({'detail': 'template_id and at least one row are required.'}, status=400)
+    if len(rows) > 500:
+        return JsonResponse({'detail': 'At most 500 certificates per call.'}, status=400)
+    try:
+        template, original = template_and_original(template_id)
+    except Exception as exc:  # noqa: BLE001
+        return JsonResponse({'detail': f'Template could not be loaded: {exc}'[:300]}, status=502)
+
+    variables = template.get('variables') or []
+    filename_var = str(data.get('filename_var') or '').strip().lower()
+    if not filename_var:
+        names = [str(v.get('name') or '').lower() for v in variables]
+        filename_var = next((n for n in names if 'name' in n), names[0] if names else 'name')
+
+    def one(row):
+        values = {}
+        for v in variables:
+            name = str(v.get('name') or '').lower()
+            raw = row.get(name)
+            if raw is None:
+                raw = next((val for key, val in row.items() if str(key).lower() == name), None)
+            if raw is None or str(raw).strip() == '':
+                raw = v.get('default_value') or ''
+            values[name] = str(raw)
+        cert_id = ''
+        for v in variables:
+            name = str(v.get('name') or '').lower()
+            if 'id' in name and 'email' not in name and values.get(name):
+                cert_id = values[name]
+                break
+        return render_certificate(template_id, values, cert_id=cert_id, template=template, original=original)
+
+    if len(rows) == 1:
+        try:
+            pdf = one(rows[0] if isinstance(rows[0], dict) else {})
+        except Exception as exc:  # noqa: BLE001
+            return JsonResponse({'detail': f'Could not render: {exc}'[:300]}, status=502)
+        resp = HttpResponse(pdf, content_type='application/pdf')
+        resp['Content-Disposition'] = 'attachment; filename="certificate.pdf"'
+        resp['X-Generated-Count'] = '1'
+        resp['X-Generation-Error-Count'] = '0'
+        return resp
+
+    buf = io.BytesIO()
+    generated = errors = 0
+    used = set()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for i, row in enumerate(rows):
+            try:
+                pdf = one(row if isinstance(row, dict) else {})
+            except Exception:  # noqa: BLE001
+                errors += 1
+                continue
+            label = _slug(str((row or {}).get(filename_var) or ''), fallback='') or f'certificate-{i + 1}'
+            name = f'{label}.pdf'
+            n = 2
+            while name in used:
+                name = f'{label}-{n}.pdf'
+                n += 1
+            used.add(name)
+            zf.writestr(name, pdf)
+            generated += 1
+    resp = HttpResponse(buf.getvalue(), content_type='application/zip')
+    resp['Content-Disposition'] = 'attachment; filename="certificates.zip"'
+    resp['X-Generated-Count'] = str(generated)
+    resp['X-Generation-Error-Count'] = str(errors)
+    return resp
+
+
+# ── Import a designed PDF as a laid-out template ─────────────────────────────
+
+def _generator_upload_pdf(pdf_bytes, filename):
+    """Upload a PDF to the generator as a new template; returns its JSON."""
+    from urllib.request import Request, urlopen
+    from accounts_app.campaign_jobs import _gen_base
+    boundary = f'----tiesverse-{uuid4().hex}'
+    body = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f'Content-Type: application/pdf\r\n\r\n'
+    ).encode() + pdf_bytes + f'\r\n--{boundary}--\r\n'.encode()
+    req = Request(f'{_gen_base()}/api/templates/upload', data=body,
+                  headers={'Content-Type': f'multipart/form-data; boundary={boundary}'}, method='POST')
+    with urlopen(req, timeout=240) as r:
+        return json.loads(r.read())
+
+
+def _generator_save_layout(template_id, name, elements, variables):
+    from urllib.request import Request, urlopen
+    from accounts_app.campaign_jobs import _gen_base
+    req = Request(f'{_gen_base()}/api/templates/{template_id}/save-layout',
+                  data=json.dumps({'name': name, 'text_elements': elements, 'variables': variables}).encode(),
+                  headers={'Content-Type': 'application/json'}, method='POST')
+    with urlopen(req, timeout=120) as r:
+        return json.loads(r.read())
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def certificate_import_pdf(request):
+    """Turn an uploaded design PDF (a Canva export) into a template that is
+    already laid out: the placeholders typed in the design ("NAME HERE",
+    "WEBINAR TITLE", "{{date}}") become fields at their exact position, font,
+    size, colour and alignment, and are blanked out of the artwork.
+
+    multipart: file (PDF), name (optional), dry_run ('1' to analyse only)
+    Returns { report, template? }. With dry_run the design is analysed and
+    nothing is stored; otherwise the cleaned artwork is uploaded to the
+    generator and the fields saved, and `template` is the stored template.
+    A flattened PDF (no text layer) imports as a plain artwork, as before.
+    """
+    from config.certificate_import import analyse
+    from accounts_app.campaign_jobs import _load_generator_fonts
+
+    upload = request.FILES.get('file')
+    if not upload:
+        return JsonResponse({'detail': 'Choose a PDF.'}, status=400)
+    pdf_bytes = upload.read()
+    if not pdf_bytes.startswith(b'%PDF'):
+        return JsonResponse({'detail': 'That file is not a PDF.'}, status=400)
+    if len(pdf_bytes) > 40 * 1024 * 1024:
+        return JsonResponse({'detail': 'The PDF is over 40 MB.'}, status=400)
+    name = str(request.POST.get('name') or '').strip() or re.sub(r'\.pdf$', '', upload.name or 'Template', flags=re.I)
+    dry_run = str(request.POST.get('dry_run') or '').lower() in ('1', 'true', 'yes')
+    # selection: JSON {line_key: variable} chosen on the review screen — the
+    # designer's sample name or title, pointed at and named. Absent = auto.
+    selection = None
+    raw_selection = request.POST.get('selection')
+    if raw_selection:
+        try:
+            parsed = json.loads(raw_selection)
+            if isinstance(parsed, dict):
+                selection = {str(k): str(v or '') for k, v in parsed.items()}
+        except ValueError:
+            return JsonResponse({'detail': 'selection must be JSON.'}, status=400)
+
+    families = list(_load_generator_fonts().keys())
+    # The generator lists families in their own case; the font map is lower-case.
+    try:
+        from urllib.request import urlopen
+        from accounts_app.campaign_jobs import _gen_base
+        with urlopen(f'{_gen_base()}/api/editor/fonts', timeout=30) as r:
+            families = sorted({str(f.get('family') or '') for f in json.loads(r.read()) if f.get('family')})
+    except Exception:  # noqa: BLE001 — the cached map is a fine fallback
+        pass
+
+    # substitutions: JSON {design family: stand-in family} chosen on the review
+    # screen for a font Google Fonts does not have (a Canva-only face).
+    substitutions = {}
+    raw_subs = request.POST.get('substitutions')
+    if raw_subs:
+        try:
+            parsed = json.loads(raw_subs)
+            if isinstance(parsed, dict):
+                substitutions = {str(k): str(v) for k, v in parsed.items() if v}
+        except ValueError:
+            return JsonResponse({'detail': 'substitutions must be JSON.'}, status=400)
+
+    from config.certificate_import import _match_family
+    from config.certificate_fonts import fetch_missing_fonts
+
+    try:
+        result = analyse(pdf_bytes, families, selection=selection, substitutions=substitutions)
+    except ValueError as exc:
+        return JsonResponse({'detail': str(exc)}, status=400)
+    report = result['report']
+
+    # Every font the design uses — not only the chosen lines' — is looked up
+    # now, so the review can already say which faces are ready. Most Canva
+    # fonts are Google Fonts: fetch those into the studio, plus any stand-in
+    # the person picked, then read the design again with them known.
+    wanted = {l['font'] for l in report.get('lines', []) if l.get('font')} | set(substitutions.values())
+    unknown = sorted(f for f in wanted if not _match_family(f, families))
+    fonts = fetch_missing_fonts(unknown, families) if unknown else {'fetched': {}, 'not_found': []}
+    if fonts.get('fetched'):
+        families = sorted(set(families) | {name for names in fonts['fetched'].values() for name in names})
+    if fonts.get('fetched') or substitutions:
+        result = analyse(pdf_bytes, families, selection=selection, substitutions=substitutions)
+        report = result['report']
+    still_missing = sorted(f for f in wanted if not _match_family(f, families) and f not in substitutions)
+    report['fonts_fetched'] = fonts.get('fetched', {})
+    report['fonts_not_found'] = still_missing
+    report['fonts_substituted'] = {k: v for k, v in substitutions.items() if _match_family(v, families)}
+    # Stand-ins the screen may offer for a face that cannot be fetched.
+    report['stand_ins'] = {
+        'script': ['Great Vibes', 'Alex Brush', 'Allura', 'Dancing Script', 'Parisienne', 'Sacramento'],
+        'serif': ['Playfair Display', 'Cormorant Garamond', 'Libre Baskerville', 'Cinzel', 'Radley'],
+        'sans': ['Montserrat', 'Poppins', 'Open Sans', 'Lato', 'Raleway'],
+    }
+    if dry_run:
+        return JsonResponse({'report': report, 'name': name})
+
+    # The generator is an external service that answers an occasional 500 to
+    # a perfectly good request; one retry after a short pause covers that.
+    import time as _time
+
+    def _twice(call, *args):
+        try:
+            return call(*args)
+        except Exception:  # noqa: BLE001
+            _time.sleep(2)
+            return call(*args)
+
+    try:
+        template = _twice(_generator_upload_pdf, result['cleaned_pdf'], (upload.name or 'template.pdf'))
+        if result['elements']:
+            template = _twice(_generator_save_layout, template['id'], name, result['elements'], result['variables'])
+        elif name and template.get('name') != name:
+            template = _twice(_generator_save_layout, template['id'], name, [], [])
+    except Exception as exc:  # noqa: BLE001
+        logger.error('certificate import upload failed: %s', exc)
+        return JsonResponse({'detail': f'The template could not be stored: {exc}'[:300]}, status=502)
+    return JsonResponse({'report': report, 'template': template, 'name': name})

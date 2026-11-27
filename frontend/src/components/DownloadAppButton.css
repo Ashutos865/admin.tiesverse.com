@@ -1,0 +1,199 @@
+.tv-download-app-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 17px;
+  border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--outline-variant));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--primary) 8%, var(--surface-container-lowest));
+  color: var(--primary);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.tv-download-app-button:hover {
+  transform: translateY(-1px);
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 13%, var(--surface-container-lowest));
+}
+
+.download-app-backdrop {
+  position: fixed;
+  z-index: 10400;
+  inset: 0;
+  display: grid;
+  padding: 20px;
+  background: rgba(15, 20, 25, 0.72);
+  backdrop-filter: blur(10px);
+  place-items: center;
+}
+
+.download-app-dialog {
+  width: min(100%, 500px);
+  max-height: min(90vh, 720px);
+  overflow-y: auto;
+  border: 1px solid var(--outline-variant);
+  border-radius: 18px;
+  background: var(--surface-container-lowest);
+  color: var(--text-main);
+  box-shadow: 0 28px 80px rgba(15, 23, 42, 0.28);
+}
+
+.download-app-dialog__header {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 13px;
+  padding: 20px 22px;
+  border-bottom: 1px solid var(--outline-variant);
+}
+
+.download-app-dialog__icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+  place-items: center;
+}
+
+.download-app-dialog__header h2,
+.download-app-dialog__header p {
+  margin: 0;
+}
+
+.download-app-dialog__header h2 {
+  font-size: 18px;
+}
+
+.download-app-dialog__header p {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.download-app-dialog__close {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  place-items: center;
+}
+
+.download-app-dialog__close:hover {
+  background: var(--surface-container-low);
+  color: var(--text-main);
+}
+
+.download-app-dialog__body {
+  padding: 22px;
+}
+
+.download-app-dialog__body > p {
+  margin: 18px 0 10px;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.download-app-dialog__trust {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--tertiary) 10%, transparent);
+  color: var(--tertiary);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.download-app-dialog__body ol {
+  margin: 0 0 20px;
+  padding-left: 22px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.85;
+}
+
+.download-app-dialog__body strong {
+  color: var(--text-main);
+}
+
+.download-app-dialog__error {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--error, #b4231d) 11%, transparent);
+  color: var(--error, #b4231d);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.download-app-dialog__download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--primary);
+  color: #fff;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.download-app-dialog__download:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.download-app-dialog__checksum {
+  margin: 14px 0 0 !important;
+  overflow-wrap: anywhere;
+  font-family: monospace;
+  font-size: 10px !important;
+  opacity: 0.72;
+}
+
+.download-app-spin {
+  animation: download-app-spin 800ms linear infinite;
+}
+
+@keyframes download-app-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 560px) {
+  .tv-download-app-button {
+    width: 100%;
+  }
+
+  .download-app-backdrop {
+    align-items: end;
+    padding: 12px;
+  }
+
+  .download-app-dialog {
+    border-radius: 18px 18px 14px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .download-app-spin {
+    animation: none;
+  }
+}

@@ -1,7 +1,7 @@
 """Content Calendar business logic: task linking, status sync, activity log.
 
-The content board has production stages a generic task does not (Scripting,
-Design, Editing…). Rather than force one vocabulary on both, the two statuses are
+The content board has production stages a generic task does not. Rather than
+force one vocabulary on both, the two statuses are
 mapped: a content item's stage implies a task state, and a task moving to Done
 implies the content is Published.
 
@@ -9,28 +9,27 @@ Every mutation here is defensive — a failure on the task side must never block
 content save. The content row is the user's work; the task is a convenience.
 """
 from .models import (
-    ContentActivity, ContentItem,
-    STATUS_IDEA, STATUS_SCRIPTING, STATUS_DESIGN, STATUS_EDITING,
-    STATUS_REVIEW, STATUS_SCHEDULED, STATUS_PUBLISHED,
+    ContentActivity, ContentItem, STATUS_CHOICES,
+    STATUS_WRITING, STATUS_EDITING, STATUS_DESIGNING, STATUS_PUBLISHED,
+    STATUS_REJECTED, STATUS_REASSIGNED,
 )
 
 # content stage → task state
 CONTENT_TO_TASK = {
-    STATUS_IDEA: 'todo',
-    STATUS_SCRIPTING: 'todo',
-    STATUS_DESIGN: 'in_progress',
+    STATUS_WRITING: 'todo',
     STATUS_EDITING: 'in_progress',
-    STATUS_REVIEW: 'review',
-    STATUS_SCHEDULED: 'in_progress',
+    STATUS_DESIGNING: 'in_progress',
     STATUS_PUBLISHED: 'done',
+    STATUS_REJECTED: 'todo',
+    STATUS_REASSIGNED: 'todo',
 }
 
 # task state → content stage, used only when the task is moved from the task
-# tracker. Deliberately conservative: we never demote a specific stage
-# (Editing, Scheduled…) to a vague one, we only react to the decisive moves.
+# tracker. Deliberately conservative: only explicit review/done moves change
+# the content stage, not a generic "in progress" task update.
 TASK_TO_CONTENT = {
     'done': STATUS_PUBLISHED,
-    'review': STATUS_REVIEW,
+    'review': STATUS_EDITING,
 }
 
 
@@ -170,6 +169,128 @@ def sync_task_status(item, actor=None):
                 task.save(update_fields=['status'])
     except Exception:  # noqa: BLE001
         pass
+
+
+def items_for_task(task_id):
+    """Every content item a task belongs to. One Q, see sync_from_task."""
+    from django.db.models import Q
+    return ContentItem.objects.filter(
+        Q(tasks__id=task_id) | Q(task_id=task_id)).distinct()
+
+
+def set_stage_from_task(task, stage, actor=None):
+    """Move the content item to an exact stage, chosen on the task itself.
+
+    `sync_from_task` only reacts to 'done' and 'review', because a task has
+    five blunt states and guessing a content stage from them would drag a piece
+    backwards — a task saying 'in progress' cannot tell Writing from Editing
+    or Designing. So somebody working on content had to leave the task
+    tracker and open the calendar to say where the piece actually was.
+
+    This is the way round that: the stage is named outright rather than
+    inferred, so all six are reachable from the task. The task's own state
+    follows via CONTENT_TO_TASK, which keeps the two from contradicting each
+    other on the card.
+
+    Publishing is NOT gated on the other assignees here. Choosing 'Published'
+    by name is a deliberate act by someone who can see the whole piece, unlike
+    'done' on one person's task, which only ever meant "my part is finished".
+    """
+    try:
+        stage = (stage or '').strip()
+        if stage not in dict(STATUS_CHOICES):
+            return 0
+        changed = 0
+        for item in items_for_task(task.id):
+            if item.status == stage:
+                continue
+            old = item.status
+            item.status = stage
+            item.save(update_fields=['status', 'updated_at'])
+            log(item, 'status_changed',
+                f'{old} → {stage} (from task #{task.id}).', actor)
+            changed += 1
+            # Keep every sibling task honest about the new stage, the same way
+            # a move on the board does.
+            sync_task_status(item, actor)
+        return changed
+    except Exception as exc:  # noqa: BLE001 — never break the caller's task save
+        print(f'[content set_stage_from_task] task={task.id}: {exc}')
+        return 0
+
+
+def _first_doc_link(text):
+    """The first Google Docs/Drive link in some text, or ''.
+
+    People paste the draft they just wrote into 'What you did'. That link is the
+    single most useful thing on the whole card, and it was landing somewhere the
+    calendar never read.
+    """
+    if not text:
+        return ''
+    import re
+    m = re.search(r'https?://(?:docs|drive)\.google\.com/\S+', text)
+    return m.group(0).rstrip('.,;)') if m else ''
+
+
+def sync_progress_from_task(task, actor=None, note=None):
+    """Carry a task update onto the content item: the note, and the draft link.
+
+    `ensure_task` copies a piece of work OUT to each assignee, and
+    `sync_from_task` brings the decisive status moves back. Neither carried the
+    thing people actually write: the update note. Somebody finishes a script,
+    pastes the Google Doc into 'What you did', and whoever plans the content
+    never learns the draft exists — they see 0% and an untouched card.
+
+    So the note is written to the item's activity feed, where the rest of its
+    history already lives, and a Doc link inside it fills `doc_url` when the
+    item has none — the field was built for exactly that and was being filled by
+    hand, if at all.
+
+    Status is NOT handled here; `sync_from_task` owns that and is deliberately
+    conservative about it.
+    """
+    try:
+        note = (note if note is not None else (task.completion_note or '')).strip()
+        if not note:
+            return 0
+        from django.db.models import Q
+
+        changed = 0
+        items = ContentItem.objects.filter(
+            Q(tasks__id=task.id) | Q(task_id=task.id)).distinct()
+        who = actor_name(actor) or 'A member'
+        pct = task.progress if task.progress is not None else 0
+        line = f'{who} on task #{task.id} ({pct}%): {note}'[:2000]
+
+        for item in items:
+            # Don't write the same update twice — a task saved again for some
+            # other reason must not repost what it already said.
+            #
+            # Compared whole, and only against THIS task's own last note. A
+            # substring test looked equivalent and was not: posting "Draft:
+            # <link>" and later just "<link>" would have silently dropped the
+            # second one, because the shorter note sits inside the longer.
+            last = (item.activity.filter(verb='commented',
+                                         detail__contains=f'task #{task.id} ')
+                    .order_by('-created_at').first())
+            if last and (last.detail or '') == line:
+                continue
+
+            log(item, 'commented', line, actor)
+            changed += 1
+
+            # A draft link is worth more than a log line — put it where the
+            # calendar shows it. Never overwrite a doc somebody set by hand.
+            link = _first_doc_link(note)
+            if link and not (item.doc_url or '').strip():
+                item.doc_url = link[:1000]
+                item.save(update_fields=['doc_url', 'updated_at'])
+                log(item, 'updated', f'Draft link set from task #{task.id}.', actor)
+        return changed
+    except Exception as exc:  # noqa: BLE001 — never break the caller's task save
+        print(f'[content sync_progress_from_task] task={task.id}: {exc}')
+        return 0
 
 
 def sync_from_task(task, actor=None):

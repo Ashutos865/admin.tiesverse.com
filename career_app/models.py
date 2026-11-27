@@ -46,6 +46,18 @@ class HRDepartment(models.Model):
     description = models.TextField(blank=True)
     lead_name = models.CharField(max_length=255, blank=True)
     co_lead_name = models.CharField(max_length=255, blank=True)
+    # Leadership by LINK, not by spelling. The *_name text fields above remain
+    # the editor's input and the display value, but access is resolved through
+    # these links (dept_links.py keeps them in sync from the names): a member
+    # who is renamed keeps every lead power, which the lower-cased string
+    # comparison silently lost (access audit, gap R1). db_constraint=False
+    # matches the codebase style on turso_db, where FK enforcement is off.
+    lead = models.ForeignKey('OnboardingSubmission', null=True, blank=True,
+                             on_delete=models.SET_NULL, related_name='+',
+                             db_constraint=False)
+    co_lead = models.ForeignKey('OnboardingSubmission', null=True, blank=True,
+                                on_delete=models.SET_NULL, related_name='+',
+                                db_constraint=False)
     is_active = models.BooleanField(default=True)
     # A restricted department is invisible to HR: it is filtered out of the
     # department list and cannot be assigned to a member by anyone except a
@@ -143,6 +155,16 @@ class OnboardingSubmission(models.Model):
     candidate_id = models.CharField(max_length=100)
     candidate_name = models.CharField(max_length=255)
     candidate_email = models.EmailField()
+
+    # Which of the two letter designs this person's documents use.
+    #
+    # Never inferred from a name. Indian names are frequently ambiguous, and a
+    # wrong guess prints the wrong pronoun into somebody's permanent
+    # professional record. Blank means "not recorded yet": the release screen
+    # asks once and saves the answer, so nothing has to be back-filled for the
+    # people already in the system.
+    GENDER_CHOICES = [('', 'Not recorded'), ('male', 'Male'), ('female', 'Female')]
+    gender = models.CharField(max_length=10, choices=GENDER_CHOICES, blank=True)
     role_offered = models.CharField(max_length=255, blank=True)
 
     # ── Proper structured fields (replacing hr_notes JSON blob) ───────────────
@@ -174,6 +196,24 @@ class OnboardingSubmission(models.Model):
     # change / offboarding / rejoin). null until minted so existing rows are
     # valid pre-backfill (SQLite treats multiple NULLs as distinct under UNIQUE).
     crew_id = models.CharField(max_length=12, unique=True, null=True, blank=True, db_index=True)
+    # Probation and internship term — the clock that starts at approval
+    # (career_app.tenure). Statuses: probation on_probation/confirmed/released;
+    # internship active/ended_awaiting/ended/released. The *_at stamps make
+    # the nightly notices idempotent.
+    probation_days = models.PositiveSmallIntegerField(default=15)
+    probation_ends_on = models.DateField(null=True, blank=True)
+    probation_status = models.CharField(max_length=16, blank=True, default='')
+    probation_lead_notified_at = models.DateTimeField(null=True, blank=True)
+    probation_escalated_at = models.DateTimeField(null=True, blank=True)
+    internship_term_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    internship_ends_on = models.DateField(null=True, blank=True)
+    internship_status = models.CharField(max_length=16, blank=True, default='')
+    internship_lead_notified_at = models.DateTimeField(null=True, blank=True)
+    # The evening-before warning: 'tomorrow is their last day'. Separate
+    # from the 7-day notice so one cannot suppress the other, and so the
+    # automatic ending can refuse to run when this was never delivered.
+    internship_final_notice_at = models.DateTimeField(null=True, blank=True)
+    internship_escalated_at = models.DateTimeField(null=True, blank=True)
     identity_class = models.CharField(max_length=3, choices=IDENTITY_CLASS_CHOICES, blank=True)
     account_status = models.CharField(max_length=12, choices=ACCOUNT_STATUS_CHOICES, default='PENDING')
     legacy_id = models.CharField(max_length=100, blank=True)  # old id at migration; never replaces crew_id
@@ -306,6 +346,7 @@ class DocumentAuditLog(models.Model):
     DOC_CREW_ID = 'crew_id'
     DOC_IDENTITY_CLASS = 'identity_class'
     DOC_ACCOUNT_STATUS = 'account_status'
+    DOC_TENURE = 'tenure'
     DOC_CHOICES = [
         (DOC_OFFER_LETTER, 'Offer Letter'),
         (DOC_INTERNSHIP_CERT, 'Internship Certificate'),
@@ -314,6 +355,7 @@ class DocumentAuditLog(models.Model):
         (DOC_CREW_ID, 'Crew ID'),
         (DOC_IDENTITY_CLASS, 'Identity Class'),
         (DOC_ACCOUNT_STATUS, 'Account Status'),
+        (DOC_TENURE, 'Probation / Internship'),
     ]
     ACTION_ISSUED = 'issued'
     ACTION_REVOKED = 'revoked'
@@ -753,6 +795,9 @@ class SelfSignup(models.Model):
 
     name = models.CharField(max_length=255)
     email = models.EmailField()
+    # Carried to the member record on approval, so the letter designs have it
+    # from the start rather than being asked for at the end.
+    gender = models.CharField(max_length=10, blank=True)
     photo_url = models.URLField(blank=True)
     otp_code = models.CharField(max_length=6, blank=True)
     otp_expires_at = models.DateTimeField(null=True, blank=True)
@@ -1168,6 +1213,54 @@ class PersonalNote(models.Model):
         return f"note#{self.id} by user {self.owner_user_id}"
 
 
+class CareerAccess(models.Model):
+    """Per-member access to the Career Portal (positions, applications, offer
+    letters, form gates, onboarding), granted on its Portal Access page by a
+    superadmin or the Career/Recruitment lead — the Career twin of
+    WebinarAccess. See career_app/career_access.py."""
+    member = models.OneToOneField(
+        OnboardingSubmission, on_delete=models.CASCADE, related_name='career_access',
+    )
+    capabilities = models.JSONField(default=list, blank=True)
+    granted_by_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,
+        related_name='career_access_grants',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'career_access'
+
+    def __str__(self):
+        return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"
+
+
+class ContentAccess(models.Model):
+    """Per-member access to the Content Calendar, granted on its Portal Access
+    page by a superadmin or the Content lead - the Content twin of
+    CareerAccess / WebinarAccess.
+
+    Before this existed, a Content-department member could open the calendar
+    but could only edit items they were personally assigned to, with no way to
+    widen that short of making them the lead. See content_app/content_access.py.
+    """
+    member = models.OneToOneField(
+        OnboardingSubmission, on_delete=models.CASCADE, related_name='content_access',
+    )
+    capabilities = models.JSONField(default=list, blank=True)
+    granted_by_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,
+        related_name='content_access_grants',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_access'
+
+    def __str__(self):
+        return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"
+
+
 class WebinarAccess(models.Model):
     """Per-member granular access to the Webinar portal, granted by the Webinar
     lead (or admin). Webinar-department members get 'view' by default; explicit
@@ -1269,6 +1362,10 @@ class Form(models.Model):
     schema = models.JSONField(default=list, blank=True)      # [{id,type,label,help,required,options,...}]
     theme = models.JSONField(default=dict, blank=True)       # {bg_type,bg_color,bg_image,accent,font,layout,button_text}
     settings = models.JSONField(default=dict, blank=True)    # {accepting,require_login,one_response,thank_you,close_date,collect_email}
+    # form.tiesverse.com: who owns this form on the portal (empty = panel-only)
+    # and where it was born, so the panel can label portal-created forms.
+    owner_email = models.EmailField(blank=True, db_index=True)
+    created_via = models.CharField(max_length=10, default='admin')   # 'admin' | 'portal'
     visibility = models.CharField(max_length=10, choices=VISIBILITY_CHOICES, default=VIS_INTERNAL)
     is_published = models.BooleanField(default=False)
     token = models.CharField(max_length=64, unique=True, blank=True)
@@ -1291,6 +1388,46 @@ class Form(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class FormPortalAccess(models.Model):
+    """A portal-wide key for form.tiesverse.com: this email may sign in, and
+    (with can_create) build forms of their own. Granted from the admin panel
+    only. Deactivation takes effect on the holder's next request."""
+    email = models.EmailField(unique=True)
+    can_create = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
+    granted_by_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'form_portal_access'
+
+    def save(self, *args, **kwargs):
+        self.email = (self.email or '').lower().strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.email} ({"create" if self.can_create else "edit-only"})'
+
+
+class FormShare(models.Model):
+    """A single-form key: this email may open ONE form — edit it and read its
+    responses. The share itself is an invitation; no portal-wide key needed."""
+    form = models.ForeignKey('Form', on_delete=models.CASCADE,
+                             related_name='portal_shares')
+    email = models.EmailField()
+    can_edit = models.BooleanField(default=True)
+    created_by_email = models.EmailField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'form_portal_shares'
+        unique_together = [('form', 'email')]
+
+    def save(self, *args, **kwargs):
+        self.email = (self.email or '').lower().strip()
+        super().save(*args, **kwargs)
 
 
 class FormResponse(models.Model):
@@ -1318,9 +1455,115 @@ class FormResponse(models.Model):
     utm_content = models.CharField(max_length=120, blank=True, default='')
     referrer = models.CharField(max_length=300, blank=True, default='')
 
+    # --- shortlisting & interviews -------------------------------------
+    # A response is not only data to read: for a hiring form it is a person to
+    # decide about. These live on the response rather than in a separate table
+    # so a reviewer sees the decision and the answers in one place, and so
+    # deleting a response cannot orphan its interview.
+    STAGE_NEW = 'new'
+    STAGE_SHORTLISTED = 'shortlisted'
+    STAGE_INTERVIEW = 'interview'
+    STAGE_SELECTED = 'selected'
+    STAGE_REJECTED = 'rejected'
+    STAGE_CHOICES = [
+        (STAGE_NEW, 'New'), (STAGE_SHORTLISTED, 'Shortlisted'),
+        (STAGE_INTERVIEW, 'Interview scheduled'), (STAGE_SELECTED, 'Selected'),
+        (STAGE_REJECTED, 'Not selected'),
+    ]
+    stage = models.CharField(max_length=16, choices=STAGE_CHOICES, default=STAGE_NEW,
+                             db_index=True)
+    interview_at = models.DateTimeField(null=True, blank=True)
+    interview_duration_min = models.PositiveSmallIntegerField(default=30)
+    interview_link = models.CharField(max_length=500, blank=True, default='')
+    interview_event_id = models.CharField(max_length=255, blank=True, default='')
+    interviewer_name = models.CharField(max_length=255, blank=True, default='')
+    interviewer_email = models.CharField(max_length=500, blank=True, default='')
+    reviewer_note = models.TextField(blank=True, default='')
+    stage_changed_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = 'form_responses'
         ordering = ['-submitted_at']
 
     def __str__(self):
         return f"Response to {self.form_id} @ {self.submitted_at}"
+
+
+class HRAccess(models.Model):
+    """Per-member access to the HR Portal (team directory, onboarding,
+    attendance, leave, offboarding, certificates, assets), granted on its
+    Portal Access page by a superadmin or the HR lead — the HR twin of
+    CareerAccess. See career_app/hr_access.py.
+
+    Being in the HR department already implies read access; this row is what
+    grants anything beyond looking."""
+    member = models.OneToOneField(
+        OnboardingSubmission, on_delete=models.CASCADE, related_name='hr_access',
+    )
+    capabilities = models.JSONField(default=list, blank=True)
+    granted_by_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,
+        related_name='hr_access_grants',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'hr_access'
+
+    def __str__(self):
+        return f"{self.member_id}: {', '.join(self.capabilities or []) or 'none'}"
+
+
+class CertificateSlot(models.Model):
+    """Which certificate design each automated document uses.
+
+    Every automation that issues a certificate reads its template id from here
+    instead of carrying one in code or in a server environment variable. Before
+    this, the internship certificate's design lived in an env var — changing it
+    meant a developer and a deploy — while the offer letter had no design at
+    all and was refused for having no verifiable id.
+
+    Slots are created by the code that needs them (see `ensure_slots`), so a
+    future automation registers a key and appears on the Super Admin page by
+    itself, with nothing new to build.
+
+    Only a superadmin may change these. A certificate lands in somebody's
+    permanent professional record, so the set of people who can decide which
+    design that is stays as small as possible.
+    """
+    key = models.CharField(max_length=60, unique=True)
+    label = models.CharField(max_length=120)
+    # What this document is for, shown on the page so somebody choosing a
+    # design knows what they are choosing it for.
+    description = models.CharField(max_length=255, blank=True)
+    # Which portal it belongs to, purely for grouping on the page.
+    area = models.CharField(max_length=40, default='hr')
+
+    template_id = models.CharField(max_length=120, blank=True)
+    template_name = models.CharField(max_length=200, blank=True)
+
+    # The variable the generator turns into the certificate id. Left blank to
+    # let the generator pick its first auto-generated variable, which is what
+    # every existing path does.
+    id_var = models.CharField(max_length=60, blank=True)
+
+    # The last render check: what it said, and when. Stored rather than
+    # recomputed so the page loads without calling the generator five times.
+    last_check_ok = models.BooleanField(null=True, blank=True)
+    last_check_note = models.TextField(blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+
+    updated_by_name = models.CharField(max_length=120, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'certificate_slots'
+        ordering = ['area', 'label']
+
+    def __str__(self):
+        return f'{self.key} → {self.template_name or "(not set)"}'
+
+    @property
+    def is_ready(self):
+        """Usable for a real send: a design is chosen and its last check passed."""
+        return bool(self.template_id) and self.last_check_ok is not False

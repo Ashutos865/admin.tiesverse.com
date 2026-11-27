@@ -5,13 +5,15 @@ import {
   Palette, Settings2, Globe, Lock, Link2, Check, Image as ImageIcon, Loader2,
   Layers, ChevronDown,
 } from 'lucide-react';
-import { getForm, updateForm, uploadImage, getFormSenders } from '../../apiClient';
+import { getForm, updateForm, uploadImage, getFormSenders, getEmailTemplates } from '../../apiClient';
 import {
   FIELD_TYPES, FIELD_META, newField, newPage, hasOptions, isStatic,
   mergeTheme, mergeSettings, FONT_OPTIONS, pageCount, fieldPage, PUBLIC_FORMS_ORIGIN,
 } from './formConfig';
 import FormRenderer from './FormRenderer';
+import ReceiptEmailPanel from './ReceiptEmailPanel';
 import { useMe } from '../../context/MeContext';
+import useIsMobile from '../../hooks/useIsMobile';
 
 const GRADIENTS = [
   'linear-gradient(135deg,#fff7ed,#ffedd5)',
@@ -22,10 +24,19 @@ const GRADIENTS = [
   'linear-gradient(160deg,#1e293b,#0f172a)',
 ];
 
-export default function FormBuilder() {
+export default function FormBuilder({ api } = {}) {
+  // The form-portal (form.tiesverse.com) reuses this whole builder by
+  // injecting its own data layer; the admin panel passes nothing and gets
+  // the original behaviour.
+  const A = { getForm, updateForm, uploadImage, getFormSenders, getEmailTemplates,
+              exitPath: '/hr/forms', portal: false, ...(api || {}) };
   const { id } = useParams();
   const navigate = useNavigate();
-  const { scope } = useMe();
+  const { scope } = useMe() || {};   // portal renders outside MeContext
+  // Below 860px the three columns stop fitting, so they become tabs in
+  // one column instead of a layout nobody can use.
+  const isMobile = useIsMobile();
+  const [mTab, setMTab] = useState('build');   // 'add' | 'build' | 'setup'
 
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -40,12 +51,12 @@ export default function FormBuilder() {
 
   useEffect(() => {
     (async () => {
-      const res = await getForm(id).catch(() => ({ error: 'Failed' }));
+      const res = await A.getForm(id).catch(() => ({ error: 'Failed' }));
       if (res?.id) {
         setForm({ ...res, theme: mergeTheme(res.theme), settings: mergeSettings(res.settings), schema: res.schema || [] });
       } else {
         alert(res?.error || 'Form not found.');
-        navigate('/hr/forms');
+        navigate(A.exitPath);
       }
       setLoading(false);
     })();
@@ -64,6 +75,9 @@ export default function FormBuilder() {
 
   // ---- field ops --------------------------------------------------------
   const addField = (type) => {
+    // On a phone the new field appears in a pane the user is not looking at,
+    // so the tap reads as having done nothing. Show them the canvas.
+    if (isMobile) setMTab('build');
     const nf = { ...newField(type), page: multiPage ? Math.min(activePage, total - 1) : 0 };
     patch({ schema: [...form.schema, nf] });
     setActiveField(nf.id);
@@ -127,7 +141,7 @@ export default function FormBuilder() {
       theme: form.theme, settings: form.settings, visibility: form.visibility,
       is_published: form.is_published, ...extra,
     };
-    const res = await updateForm(id, payload).catch(() => ({ error: 'Failed' }));
+    const res = await A.updateForm(id, payload).catch(() => ({ error: 'Failed' }));
     setSaving(false);
     if (res?.id) { setForm(f => ({ ...f, ...res, theme: mergeTheme(res.theme), settings: mergeSettings(res.settings) })); setDirty(false); return true; }
     alert(res?.error || 'Could not save.');
@@ -135,6 +149,18 @@ export default function FormBuilder() {
   };
   const togglePublish = async () => {
     const next = !form.is_published;
+    // Unpublishing is a big red switch wearing a status badge's clothes: the
+    // green "Published" pill reads as a label, and one accidental click took
+    // the live Scriptwriter form offline mid-recruitment — an applicant lost
+    // a completed submission to "This form is not available." Publishing
+    // stays one click; UNpublishing states its consequences and asks.
+    if (!next) {
+      const sure = window.confirm(
+        'Unpublish this form?\n\n'
+        + 'Its public link stops working immediately, and anyone filling it '
+        + 'right now will fail when they submit.');
+      if (!sure) return;
+    }
     patch({ is_published: next });
     await save({ is_published: next });
   };
@@ -144,7 +170,7 @@ export default function FormBuilder() {
     : `${window.location.origin}/forms/${form.id}`);
   const copyLink = () => { navigator.clipboard?.writeText(shareLink); setCopied(true); setTimeout(() => setCopied(false), 1600); };
 
-  if (scope !== 'all') return <div style={{ padding: 40, textAlign: 'center', color: '#9ca3af' }}>Only HR &amp; Advisory can build forms.</div>;
+  if (!A.portal && scope !== 'all') return <div style={{ padding: 40, textAlign: 'center', color: '#9ca3af' }}>Only HR &amp; Advisory can build forms.</div>;
   if (loading || !form) return <div style={{ padding: 40, color: '#9ca3af' }}>Loading…</div>;
 
   // Fields tagged with their true schema index (for drag + grouping).
@@ -171,7 +197,7 @@ export default function FormBuilder() {
     <div style={S.page}>
       {/* Top bar */}
       <div style={S.topbar}>
-        <button style={S.iconBtn} onClick={() => (dirty ? window.confirm('Discard unsaved changes?') : true) && navigate('/hr/forms')}>
+        <button style={S.iconBtn} onClick={() => (dirty ? window.confirm('Discard unsaved changes?') : true) && navigate(A.exitPath)}>
           <ArrowLeft size={18} />
         </button>
         <input style={S.titleInput} value={form.title} onChange={e => patch({ title: e.target.value })} placeholder="Form title" />
@@ -193,9 +219,24 @@ export default function FormBuilder() {
           <FormRenderer form={form} values={{}} onChange={() => {}} preview />
         </div>
       ) : (
-        <div style={S.body}>
+        <div style={isMobile ? S.bodyMobile : S.body}>
+          {/* One column on a phone: pick which of the three panes is showing.
+              Build is the default because that is what the screen is for. */}
+          {isMobile && (
+            <div style={S.mTabs}>
+              {[['add', 'Add field'], ['build', 'Build'], ['setup', 'Setup']].map(([k, label]) => (
+                <button key={k} type="button" onClick={() => setMTab(k)}
+                        style={{ ...S.mTab, ...(mTab === k ? S.mTabOn : {}) }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Left palette */}
-          <div style={S.palette}>
+          <div style={isMobile
+            ? { ...S.palette, ...(mTab === 'add' ? S.paneOn : S.paneOff) }
+            : S.palette}>
             <div style={S.paletteLabel}>
               Add field{multiPage ? <span style={{ color: '#fe7a00' }}> → Page {activePage + 1}</span> : ''}
             </div>
@@ -210,7 +251,9 @@ export default function FormBuilder() {
           </div>
 
           {/* Center canvas */}
-          <div style={S.canvas}>
+          <div style={isMobile
+            ? { ...S.canvas, ...(mTab === 'build' ? S.paneOn : S.paneOff) }
+            : S.canvas}>
             <div style={S.formHeaderCard}>
               <input style={S.canvasTitle} value={form.title} onChange={e => patch({ title: e.target.value })} placeholder="Form title" />
               <textarea style={S.canvasDesc} value={form.description} onChange={e => patch({ description: e.target.value })} placeholder="Form description (optional)" rows={2} />
@@ -256,23 +299,26 @@ export default function FormBuilder() {
           </div>
 
           {/* Right inspector */}
-          <div style={S.inspector}>
+          <div style={isMobile
+            ? { ...S.inspector, ...(mTab === 'setup' ? S.paneOn : S.paneOff) }
+            : S.inspector}>
             <div style={S.tabs}>
               <button style={{ ...S.tab, ...(tab === 'design' ? S.tabOn : {}) }} onClick={() => setTab('design')}><Palette size={14} />Design</button>
               <button style={{ ...S.tab, ...(tab === 'pages' ? S.tabOn : {}) }} onClick={() => setTab('pages')}><Layers size={14} />Pages</button>
               <button style={{ ...S.tab, ...(tab === 'settings' ? S.tabOn : {}) }} onClick={() => setTab('settings')}><Settings2 size={14} />Settings</button>
             </div>
 
-            {tab === 'design' && <DesignPanel theme={form.theme} onChange={patchTheme} />}
+            {tab === 'design' && <DesignPanel theme={form.theme} onChange={patchTheme} api={A} />}
             {tab === 'pages' && (
               <PagesPanel
+                api={A}
                 multiPage={multiPage} pages={pages} activePage={activePage}
                 onToggle={setMultiPage} onAdd={addPage} onUpdate={updatePage} onRemove={removePage}
                 onFocus={setActivePage} globalBanner={form.theme.header_image}
               />
             )}
             {tab === 'settings' && (
-              <SettingsPanel form={form} onChange={patch} onSettings={patchSettings} shareLink={shareLink} copied={copied} copyLink={copyLink} />
+              <SettingsPanel form={form} onChange={patch} onSettings={patchSettings} shareLink={shareLink} copied={copied} copyLink={copyLink} api={A} />
             )}
           </div>
         </div>
@@ -376,7 +422,8 @@ function OptionsEditor({ field, onChange }) {
 /* ------------------------------------------------------------------ */
 /* Pages panel                                                         */
 /* ------------------------------------------------------------------ */
-function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, onRemove, onFocus, globalBanner }) {
+function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, onRemove, onFocus, globalBanner, api }) {
+  const A = api || {};
   const [busy, setBusy] = useState(null);
   const uploadBanner = async (idx) => {
     const input = document.createElement('input');
@@ -385,7 +432,7 @@ function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, o
       const file = input.files?.[0];
       if (!file) return;
       setBusy(idx);
-      const res = await uploadImage(file).catch(() => ({ error: 'Failed' }));
+      const res = await A.uploadImage(file).catch(() => ({ error: 'Failed' }));
       setBusy(null);
       const url = res?.url || res?.secure_url || res?.location;
       if (url) onUpdate(idx, { banner: url });
@@ -459,7 +506,9 @@ function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, o
 /* ------------------------------------------------------------------ */
 /* Design (theme) panel                                                */
 /* ------------------------------------------------------------------ */
-function DesignPanel({ theme, onChange }) {
+function DesignPanel({ theme, onChange, api }) {
+  // `api` comes from FormBuilder; the portal swaps in its own uploader.
+  const A = api || {};
   const [busy, setBusy] = useState('');
   const upload = async (kind) => {
     const input = document.createElement('input');
@@ -468,7 +517,7 @@ function DesignPanel({ theme, onChange }) {
       const file = input.files?.[0];
       if (!file) return;
       setBusy(kind);
-      const res = await uploadImage(file).catch(() => ({ error: 'Failed' }));
+      const res = await A.uploadImage(file).catch(() => ({ error: 'Failed' }));
       setBusy('');
       const url = res?.url || res?.secure_url || res?.location;
       if (url) onChange(kind === 'bg' ? { bg_type: 'image', bg_image: url } : { header_image: url });
@@ -559,10 +608,27 @@ function DesignPanel({ theme, onChange }) {
 /* ------------------------------------------------------------------ */
 /* Settings panel                                                      */
 /* ------------------------------------------------------------------ */
-function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink }) {
+function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink, api }) {
+  const A = api || {};
   const s = form.settings;
   const [senders, setSenders] = useState({ emails: [], domains: [], default: '' });
-  useEffect(() => { getFormSenders().then(r => setSenders(r || {})); }, []);
+  // Every template in the designer, for the per-form mail mapping below.
+  // Absent on the portal (its scoped token cannot read the designer), so the
+  // whole section simply does not render there.
+  const [tmpls, setTmpls] = useState(null);
+  useEffect(() => {
+    if (typeof A.getEmailTemplates !== 'function') return;
+    A.getEmailTemplates()
+      .then(r => setTmpls(Array.isArray(r) ? r : (Array.isArray(r?.results) ? r.results : [])))
+      .catch(() => setTmpls([]));
+  }, []);
+  useEffect(() => {
+    if (typeof A.getFormSenders !== 'function') return;
+    A.getFormSenders()
+      .then(r => setSenders({ emails: [], domains: [], default: '',
+                              ...((r && !r.error) ? r : {}) }))
+      .catch(() => {});
+  }, []);
   return (
     <div style={P.wrap}>
       <div style={P.group}>Who can access</div>
@@ -624,6 +690,53 @@ function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink
         </div>
       )}
 
+      {/* Per-form mail templates. An interview form and an event form should
+          not share one wording: each form picks which designer template its
+          sends use. Only the interview invite is mapped so far; the shape
+          (settings.email_templates.<purpose>) is ready for more. Hidden on
+          the portal — its scoped token cannot read the designer. */}
+      {Array.isArray(tmpls) && (
+        <>
+          <div style={P.group}>Mail templates (this form)</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted,#6b7280)' }}>
+              Interview invite
+            </label>
+            <select
+              style={P.select}
+              value={(s.email_templates || {}).interview || ''}
+              onChange={e => onSettings({
+                email_templates: { ...(s.email_templates || {}), interview: e.target.value },
+              })}
+            >
+              <option value="">Default — Interview shortlisted</option>
+              {tmpls.map(t => (
+                <option key={t.key} value={t.key}>{t.name || t.key}</option>
+              ))}
+            </select>
+            <div style={P.senderHint}>
+              Used when an interview is booked from this form&rsquo;s responses.{' '}
+              <a
+                href={`/accounts/email-templates?key=${(s.email_templates || {}).interview || 'interview_shortlisted'}`}
+                target="_blank" rel="noreferrer"
+                style={{ color: '#fe7a00', fontWeight: 600 }}
+              >
+                Edit this template
+              </a>
+              {' · '}
+              <a href="/accounts/email-templates" target="_blank" rel="noreferrer"
+                 style={{ color: '#fe7a00', fontWeight: 600 }}>
+                Create a new one
+              </a>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* The receipt this form sends. Beside the thank-you settings because
+          both answer "what happens after they submit". */}
+      <ReceiptEmailPanel form={form} onSettings={onSettings} S={P} />
+
       <div style={P.group}>Close date (optional)</div>
       <input type="date" style={P.select} value={s.close_date || ''} onChange={e => onSettings({ close_date: e.target.value })} />
 
@@ -670,7 +783,17 @@ const S = {
   publishToggle: { borderRadius: 999, padding: '7px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', userSelect: 'none' },
   saveBtn: { display: 'inline-flex', alignItems: 'center', gap: 6, border: 'none', background: 'linear-gradient(180deg,#ff9a3d,#fe7a00 58%,#ef6f00)', color: '#fff', borderRadius: 9, padding: '8px 15px', fontSize: 13, fontWeight: 700, cursor: 'pointer' },
   body: { display: 'grid', gridTemplateColumns: '210px 1fr 310px', gap: 0, flex: 1, minHeight: 0, overflow: 'hidden' },
+  // Phone: one column, and the tab bar decides which pane is visible.
+  // display:none rather than unmounting, so a half-typed field is not lost
+  // when someone flicks to Setup and back.
+  bodyMobile: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' },
+  paneOn: { display: 'flex', flex: 1, minHeight: 0, borderRight: 'none', width: '100%' },
+  paneOff: { display: 'none' },
+  mTabs: { display: 'flex', gap: 6, padding: '10px 12px', borderBottom: '1px solid var(--border,#e5e7eb)', background: 'var(--surface,#fff)', flex: 'none' },
+  mTab: { flex: 1, padding: '9px 8px', borderRadius: 9, border: '1px solid var(--border,#e5e7eb)', background: 'transparent', color: 'var(--text-main,#374151)', fontSize: 13, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' },
+  mTabOn: { background: '#0d0d0d', color: '#fff', borderColor: '#0d0d0d' },
   palette: { borderRight: '1px solid var(--border,#e5e7eb)', padding: 12, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4, background: 'var(--surface,#fff)' },
+  inspector2: {},
   paletteLabel: { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: 'var(--text-muted,#9ca3af)', margin: '2px 4px 8px' },
   palItem: { display: 'flex', alignItems: 'center', gap: 9, padding: '9px 10px', border: '1px solid transparent', borderRadius: 9, background: 'transparent', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--text-main,#374151)', textAlign: 'left' },
   canvas: { overflowY: 'auto', padding: '24px 20px 80px', display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--canvas,#f6f7f9)' },

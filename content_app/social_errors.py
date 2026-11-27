@@ -1,0 +1,2 @@
+class SocialConfigError(Exception):
+    pass

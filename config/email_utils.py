@@ -11,6 +11,7 @@ SES sender addresses are verified.
 from __future__ import annotations
 
 import re
+from html import unescape
 
 from django.conf import settings
 
@@ -26,6 +27,11 @@ def _text_from_html(html: str) -> str:
     text = re.sub(r'(?i)<br\s*/?>', '\n', text)
     text = re.sub(r'(?i)</(p|div|tr|h[1-6]|li)>', '\n', text)
     text = re.sub(r'<[^>]+>', '', text)
+    # Decode entities LAST. The HTML is escaped before rendering, so without
+    # this an apostrophe in a name or a title reaches the reader as &#x27;.
+    # Doing it after the tags are stripped means an entity that spells a tag
+    # cannot turn into one.
+    text = unescape(text)
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
@@ -341,7 +347,23 @@ def send_email(
 
         from email.utils import formatdate
 
-        msg = MIMEMultipart('mixed')
+        # Text-only when there is no HTML and nothing attached: a single
+        # text/plain message, the shape a person's mail client sends. The
+        # usual multipart/mixed-around-alternative wrapper is the shape of
+        # generated mail, and Gmail's tab classifier reads structure too.
+        text_only = not html_body and not attachments
+        # Three shapes, each the one a mail client would produce: text/plain
+        # for a text-only message; multipart/alternative (text + HTML) for an
+        # HTML message with nothing attached; multipart/mixed only when there
+        # is actually something to attach. Wrapping every HTML mail in
+        # mixed-around-alternative, as this used to, is the signature of
+        # generated mail, and Gmail's tab classifier reads structure too.
+        if text_only:
+            msg = MIMEText(text_body or '', 'plain', 'utf-8')
+        elif attachments:
+            msg = MIMEMultipart('mixed')
+        else:
+            msg = MIMEMultipart('alternative')
         msg['Subject'] = subject
         msg['From'] = from_addr
         msg['To'] = to
@@ -364,10 +386,18 @@ def send_email(
             del msg[key]                       # avoid duplicate headers on re-set
             msg[key] = value
 
-        alt = MIMEMultipart('alternative')
-        alt.attach(MIMEText(text_body or _text_from_html(html_body), 'plain', 'utf-8'))
-        alt.attach(MIMEText(html_body, 'html', 'utf-8'))
-        msg.attach(alt)
+        if not text_only:
+            text_part = MIMEText(text_body or _text_from_html(html_body), 'plain', 'utf-8')
+            html_part = MIMEText(html_body, 'html', 'utf-8')
+            if attachments:
+                alt = MIMEMultipart('alternative')
+                alt.attach(text_part)
+                alt.attach(html_part)
+                msg.attach(alt)
+            else:
+                # msg itself is the alternative container.
+                msg.attach(text_part)
+                msg.attach(html_part)
 
         for filename, data, subtype in (attachments or []):
             part = _attachment_part(filename, data, subtype)

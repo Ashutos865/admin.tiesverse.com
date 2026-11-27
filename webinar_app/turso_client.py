@@ -226,3 +226,41 @@ def setup_tables():
         'ON certificate_records(template_id, source_type)'
     )
     _schema_ready = True
+
+
+def store_registration_certificate(event_title, email, cert_id):
+    """Write an issued certificate number onto the person's registration row.
+
+    The registrations table has carried a webinar_certificate_id column all
+    along — the tracker reads it into the Registrations tab — but nothing ever
+    wrote it, so the tab could never show who holds which number. Best-effort:
+    a ledger write must never fail a send that already happened.
+    """
+    if not (is_configured() and event_title and email and cert_id):
+        return False
+
+    def _fold(t):
+        import re as _re
+        return _re.sub(r'[^a-z0-9]+', '', str(t or '').lower())
+
+    try:
+        # Exact title first; the caller may only hold the event KEY (a slug),
+        # which never equals the stored title — fold both to letters+digits
+        # and match that way, the same trick webinar_context uses.
+        titles = [event_title]
+        rows = execute('SELECT DISTINCT event_title FROM registrations', {}) or []
+        want = _fold(event_title)
+        for r in rows:
+            t = r.get('event_title') or ''
+            if t not in titles and (_fold(t) == want or _fold(t).startswith(want[:24])):
+                titles.append(t)
+        for t in titles:
+            execute(
+                """UPDATE registrations SET webinar_certificate_id = :c
+                   WHERE LOWER(email) = :e AND event_title = :t
+                     AND (webinar_certificate_id IS NULL OR webinar_certificate_id = '')""",
+                {'c': cert_id, 'e': email.strip().lower(), 't': t},
+            )
+        return True
+    except Exception:  # noqa: BLE001
+        return False

@@ -4,26 +4,40 @@ import logging
 import re
 from decimal import Decimal, InvalidOperation
 
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from django.utils.text import slugify
 from rest_framework import viewsets, status
-from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, DjangoModelPermissions, IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.response import Response
 
 from django.db import models
-from .models import (WebinarEvent, RegistrationForm, CalendarEvent,
+from .models import (WebinarEvent, RegistrationForm, CalendarEvent, ShareEvent,
+                     WebinarReminderSchedule,
                      EventFormQuestion, EventFormSection, DEFAULT_SECTIONS)
 from .serializers import (
     WebinarEventSerializer, RegistrationFormSerializer,
     CalendarEventSerializer, EventFormQuestionSerializer, EventFormSectionSerializer,
 )
 from . import turso_client
+# Crew comp is an ADD-ON to registration, never a dependency of it. If this
+# module is unavailable for any reason (a bad deploy, a missing career_app),
+# registration must keep working and simply charge everyone — the fallback
+# below guarantees that rather than 500-ing the whole payment flow.
+try:
+    from .crew_comp import crew_free_access
+except Exception:  # noqa: BLE001
+    logging.getLogger(__name__).exception('[crew-comp] unavailable; charging all registrants')
+    def crew_free_access(_email):  # noqa: D103
+        return None
 from . import razorpay_client
 from .ses_email import send_registration_confirmation
 from .webinar_access import (
-    require_webinar_cap, member_capabilities, can_grant, WebinarEventPermission,
+    require_webinar_cap, member_capabilities, can_grant, webinar_can, WebinarEventPermission,
     CAPABILITIES, CAP_KEYS,
 )
 
@@ -91,6 +105,21 @@ def _resolve_hosted_price(event_id, event_title, event_type):
         return None
 
 
+# The hosted sessions table holds webinars and workshops side by side, and the
+# public site calls them by different names. For a coupon they are one family:
+# what actually pins a coupon to a session is its event_id.
+_SESSION_TYPES = {'webinar', 'workshop'}
+
+
+def _same_session_family(stored, requested):
+    """True when a stored coupon type may serve a requested one."""
+    a = str(stored or '').strip().lower()
+    b = str(requested or '').strip().lower()
+    if a == b:
+        return True
+    return a in _SESSION_TYPES and b in _SESSION_TYPES
+
+
 def _evaluate_coupon(code, event_id, event_title, event_type, base_amount):
     coupon = _coupon_by_code(code)
     if not coupon:
@@ -101,7 +130,13 @@ def _evaluate_coupon(code, event_id, event_title, event_type, base_amount):
         str(event_id or '').strip().lower(),
         slugify(str(event_title or '')).lower(),
     }
-    if str(coupon.get('event_type') or '').lower() != normalized_type \
+    # A webinar and a workshop are the same kind of thing here — both live in
+    # the hosted events table and are booked through the same checkout. The
+    # website sends 'workshop' for one, so an exact comparison rejected every
+    # coupon made for a workshop, whichever of the two words happened to be
+    # stored. The event_id still has to match, so this does not let a coupon
+    # cross to a different session.
+    if not _same_session_family(coupon.get('event_type'), normalized_type) \
             or str(coupon.get('event_id') or '').lower() not in request_keys:
         return None, 'This coupon is not valid for the selected event or webinar.'
 
@@ -166,6 +201,7 @@ def _release_coupon(code):
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
 def coupons(request):
     """List or create event-specific coupons in hosted Turso."""
     turso_client.setup_tables()
@@ -184,8 +220,10 @@ def coupons(request):
     except (InvalidOperation, TypeError):
         return Response({'error': 'Enter a valid discount value.'}, status=400)
 
-    if not code or not event_id or not event_title or event_type not in ('event', 'webinar'):
-        return Response({'error': 'Code and a valid event/webinar target are required.'}, status=400)
+    if not code or not event_id or not event_title \
+            or event_type not in ('event', 'webinar', 'workshop'):
+        return Response({'error': 'Code and a valid event, webinar or workshop '
+                                  'target are required.'}, status=400)
     if discount_type not in ('percent', 'fixed') or discount_value <= 0:
         return Response({'error': 'Discount must be a positive percentage or fixed amount.'}, status=400)
     if discount_type == 'percent' and discount_value > 100:
@@ -234,6 +272,7 @@ def coupons(request):
 
 @api_view(['PATCH', 'DELETE'])
 @permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
 def coupon_detail(request, coupon_id):
     turso_client.setup_tables()
     rows = turso_client.execute('SELECT * FROM coupons WHERE id=:id LIMIT 1', {'id': coupon_id})
@@ -334,6 +373,207 @@ def validate_coupon(request):
     })
 
 
+# ── share nudge (post-registration "invite a friend") ──────────────────
+
+class _ShareThrottle(AnonRateThrottle):
+    scope = 'public_form'          # reuse the existing public rate, 20/min per IP
+
+
+def _sharer_identity(email):
+    """Who is sharing: crew, or a member of the public?
+
+    Resolved SERVER-side from the email. The browser sends an address; it does
+    not get to declare itself crew — the same rule the free-seat check follows.
+    Returns a dict ready to stamp onto the ShareEvent row.
+    """
+    email = (email or '').strip().lower()
+    out = {
+        'sharer_kind': ShareEvent.KIND_PUBLIC,
+        'sharer_crew_id': '', 'sharer_member_id': None,
+        'sharer_name': '', 'sharer_organization': '',
+    }
+    if not email or '@' not in email:
+        return out
+
+    # 1) Crew? crew_free_access matches only CURRENT (ACTIVE) crew, which is
+    #    deliberately the same definition used for free seats — one rule, not two.
+    try:
+        from .crew_comp import crew_free_access
+        crew = crew_free_access(email)
+    except Exception:  # noqa: BLE001 — a lookup failure must not lose the share
+        crew = None
+    if crew:
+        out.update(sharer_kind=ShareEvent.KIND_CREW,
+                   sharer_crew_id=crew.get('crew_id') or '',
+                   sharer_member_id=crew.get('id'),
+                   sharer_name=crew.get('name') or '')
+        return out
+
+    # 2) Not crew — name them from their own registration, which is the only
+    #    place we know them from. Most recent row wins (their latest details).
+    try:
+        rows = turso_client.execute(
+            'SELECT name, organization FROM registrations '
+            'WHERE lower(trim(email))=:e ORDER BY id DESC LIMIT 1', {'e': email}) or []
+        if rows:
+            out['sharer_name'] = (rows[0].get('name') or '').strip()
+            out['sharer_organization'] = (rows[0].get('organization') or '').strip()
+    except Exception:  # noqa: BLE001 — unnamed is fine; the click still counts
+        pass
+    return out
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([_ShareThrottle])
+def share_click(request):
+    """Record one press of a share button, with the sharer resolved to crew or public.
+
+    Fire-and-forget by design: the response never blocks the share itself, and a
+    failure here must never cost the user their share action.
+    """
+    data = request.data or {}
+    email = str(data.get('email') or '').strip().lower()
+    source = str(data.get('source') or '')[:32]
+
+    # A share from the EVENT PAGE has no email — the visitor may never have
+    # registered, and may never. Those are recorded anonymously rather than
+    # rejected, because a share is worth counting whoever made it. Only a
+    # malformed address is refused: an address that is present must be usable,
+    # or crew attribution would silently degrade to 'public'.
+    if email and '@' not in email:
+        return Response({'ok': False, 'error': 'That email is not valid.'}, status=400)
+
+    channel = str(data.get('channel') or '')[:24]
+    identity = _sharer_identity(email)
+    try:
+        ShareEvent.objects.create(
+            sharer_email=email,
+            event_id=str(data.get('event_id') or '')[:255],
+            event_title=str(data.get('event_title') or '')[:255],
+            channel=(f'{channel}:{source}' if source else channel)[:24],
+            ip=(request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
+                or request.META.get('REMOTE_ADDR', ''))[:64],
+            **identity,
+        )
+    except Exception as exc:  # noqa: BLE001 — telemetry must never break the UI
+        logger.warning('share_click write failed for %s: %s', email, exc)
+        return Response({'ok': False}, status=200)
+
+    return Response({'ok': True, 'kind': identity['sharer_kind']})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
+def share_analytics(request):
+    """Who is sharing this event, split into crew and public.
+
+    Two sections, deliberately not merged: a crew member sharing is team
+    advocacy you can recognise; an outside attendee sharing is unpaid
+    advocacy worth cultivating. One combined number would let either hide
+    the other.
+
+    GET /api/webinar/share-analytics/?event_id=<id>   (omit for all events)
+    """
+    event_id = (request.query_params.get('event_id') or '').strip()
+    qs = ShareEvent.objects.all()
+    if event_id:
+        qs = qs.filter(event_id=event_id)
+
+    # Which registrations arrived through a share? The link carries
+    # utm_content=<ref_code>, but until ref_codes exist we count the medium.
+    referred_by_email = {}
+    try:
+        turso_client.setup_tables()
+        sql = ("SELECT name, email, payment_status, utm_content FROM registrations "
+               "WHERE lower(coalesce(utm_medium,''))='share'")
+        params = {}
+        if event_id:
+            sql += ' AND event_id=:e'
+            params['e'] = event_id
+        for r in turso_client.execute(sql, params) or []:
+            code = (r.get('utm_content') or '').strip().lower()
+            if not code:
+                continue
+            bucket = referred_by_email.setdefault(code, {'count': 0, 'paid': 0, 'people': []})
+            bucket['count'] += 1
+            if str(r.get('payment_status') or '').lower() in ('paid', 'refunded'):
+                bucket['paid'] += 1
+            # Who they brought. This list is what gets cleared once the event
+            # is over (see purge_share_referrals); the count above survives.
+            bucket['people'].append({
+                'name': (r.get('name') or '').strip(),
+                'email': (r.get('email') or '').strip(),
+                'paid': str(r.get('payment_status') or '').lower() in ('paid', 'refunded'),
+            })
+    except Exception as exc:  # noqa: BLE001 — referral counts are a bonus, not the point
+        logger.warning('share_analytics referral read failed: %s', exc)
+
+    people = {}
+    for ev in qs:
+        key = ev.sharer_email
+        p = people.get(key)
+        if p is None:
+            p = people[key] = {
+                'email': ev.sharer_email,
+                'name': ev.sharer_name or '',
+                'kind': ev.sharer_kind,
+                'crew_id': ev.sharer_crew_id or '',
+                'member_id': ev.sharer_member_id,
+                'organization': ev.sharer_organization or '',
+                'shares': 0, 'channels': {}, 'last_shared': None,
+                # Credit banked when the event ended and its referral list was
+                # cleared. Added to whatever is still live.
+                'referred_kept': ev.referred_archived or 0,
+                'referred_paid_kept': ev.referred_paid_archived or 0,
+            }
+        p['shares'] += 1
+        p['channels'][ev.channel or 'other'] = p['channels'].get(ev.channel or 'other', 0) + 1
+        if p['last_shared'] is None or ev.created_at > p['last_shared']:
+            p['last_shared'] = ev.created_at
+        # A person who was crew at any click is shown as crew: status is
+        # stamped per click, and the most recent identity wins for display.
+        if ev.sharer_kind == ShareEvent.KIND_CREW:
+            p['kind'] = ShareEvent.KIND_CREW
+            p['crew_id'] = ev.sharer_crew_id or p['crew_id']
+            p['member_id'] = ev.sharer_member_id or p['member_id']
+
+    rows = []
+    for p in people.values():
+        ref = referred_by_email.get((p['email'] or '').lower(),
+                                    {'count': 0, 'paid': 0, 'people': []})
+        # The count is permanent credit. The list of who they brought is
+        # cleared after the event, so it may legitimately be empty while
+        # `referred` is not — that is the retention rule working, not data loss.
+        p['referred'] = p['referred_kept'] + ref['count']
+        p['referred_paid'] = p['referred_paid_kept'] + ref['paid']
+        p['referred_people'] = ref['people']
+        p['last_shared'] = p['last_shared'].isoformat() if p['last_shared'] else ''
+        rows.append(p)
+
+    crew = sorted([r for r in rows if r['kind'] == ShareEvent.KIND_CREW],
+                  key=lambda r: (-r['referred'], -r['shares']))
+    public = sorted([r for r in rows if r['kind'] != ShareEvent.KIND_CREW],
+                    key=lambda r: (-r['referred'], -r['shares']))
+
+    def totals(group):
+        return {
+            'people': len(group),
+            'shares': sum(r['shares'] for r in group),
+            'referred': sum(r['referred'] for r in group),
+            'referred_paid': sum(r['referred_paid'] for r in group),
+        }
+
+    return Response({
+        'event_id': event_id,
+        'crew': {'rows': crew, 'totals': totals(crew)},
+        'public': {'rows': public, 'totals': totals(public)},
+        # Shares and referred registrations are the whole story here. What
+        # happens at the event afterwards is a separate, human-run workflow.
+    })
+
+
 # ── public registration endpoint ─────────────────────────────────────────────
 
 @api_view(['POST'])
@@ -389,6 +629,7 @@ def register_for_event(request):
             'referrer':        str(data.get('referrer') or '')[:300],
             'registered_at':   now,
         }
+
 
         # Which row are we writing? An existing free row for this person and
         # event means they are re-submitting, so update it in place; anything
@@ -484,6 +725,7 @@ def register_for_event(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
 def list_registrations(request):
     """Returns all registrations from Turso. Admin only (JWT required)."""
     if not turso_client.is_configured():
@@ -522,6 +764,27 @@ class CalendarEventViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, StaffModelPermissions]
 
 
+# ── Crew free access ──────────────────────────────────────────────────────────
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def check_crew_access(request):
+    """Does this email belong to a current crew member?
+
+    Used by the registration form to show the price as free before submitting.
+    Purely for display — create_payment_order re-checks server-side, so a
+    forged 'yes' here buys nothing.
+
+    Returns only a boolean and the crew ID. Deliberately no name, employment
+    type or any other personnel detail: this endpoint is unauthenticated, so
+    anything it returns is readable by anyone who can guess an email address.
+    """
+    email = str(request.data.get('email') or '').strip().lower()
+    crew = crew_free_access(email)
+    if not crew:
+        return Response({'crew': False})
+    return Response({'crew': True, 'crew_id': crew['crew_id']})
+
+
 # ── Razorpay: create order ─────────────────────────────────────────────────────
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -546,6 +809,27 @@ def create_payment_order(request):
     if amount_inr is None or amount_inr <= 0:
         return Response({'error': 'The paid event price could not be verified.'}, status=400)
 
+    # Current TIES crew attend free.
+    #
+    # Resolved HERE, before any Razorpay order exists, so a crew member is never
+    # sent to a payment screen. The frontend also asks (via check_crew_access)
+    # so it can show the price as free, but that call is only for display —
+    # this is the check that decides, because the browser is not trusted to
+    # report who it is.
+    #
+    # Note this does NOT return early. Setting final_amount to zero lets the
+    # existing `final_amount <= 0` branch below do the work: it inserts the
+    # registration, delivers the meeting link and sends the confirmation.
+    # Returning here instead would have marked them "free" without ever
+    # registering them or sending the joining link.
+    # Belt and braces: crew_free_access already swallows its own failures, but a
+    # bug inside it must not become a failed registration for a paying customer.
+    try:
+        crew = crew_free_access(email)
+    except Exception:  # noqa: BLE001
+        logger.exception('[crew-comp] check failed for %s; charging normally', email)
+        crew = None
+
     turso_client.setup_tables()
     coupon = None
     if coupon_code:
@@ -559,6 +843,14 @@ def create_payment_order(request):
 
     discount_amount = coupon['discount_amount'] if coupon else Decimal('0')
     final_amount = coupon['final_amount'] if coupon else amount_inr
+
+    # Crew comp overrides whatever the coupon arithmetic produced: the seat is
+    # free regardless. The full list price is recorded as the discount so the
+    # books show what was given away rather than a silent zero.
+    if crew:
+        discount_amount = amount_inr
+        final_amount = Decimal('0')
+
     now = _utcnow().isoformat()
     registration_params = {
         'event_id': event_id,
@@ -591,12 +883,57 @@ def create_payment_order(request):
         'custom_answers': _custom_answers_json(data),
     }
 
+    # Distinguish a staff comp from a public free seat. `source` is used because
+    # it needs no schema change and already answers "where did this come from" —
+    # without it a comped seat is indistinguishable from an ordinary free signup
+    # and the revenue report cannot show how many went to the team.
+    if crew:
+        registration_params['source'] = (
+            f"TIES crew ({crew['crew_id']})" if crew['crew_id'] else 'TIES crew'
+        )
+        registration_params['coupon_code'] = 'TIES-CREW'
+
     # A rehearsal. Everything a real registration does still happens - the
     # confirmation is sent, the meeting link is delivered, the ticket prints -
     # but no row is written, so a test never reaches the attendee count, the
     # exports or the master sheet. Only reachable for a coupon somebody
     # deliberately marked as a test in the admin.
     is_test_coupon = bool(coupon) and str(coupon.get('is_test') or '0') not in ('0', '', 'None', 'False')
+
+    # Somebody who has already settled this event must not register again.
+    #
+    # This sits BEFORE the zero-amount branches, not after them. It used to run
+    # only on the way to Razorpay, so the three paths that complete a
+    # registration without payment — a 100% coupon, a test coupon, and a TIES
+    # crew comp — skipped it entirely and wrote a fresh row on every repeat
+    # submission. A crew member re-opening the form silently produced duplicate
+    # rows in the sheet and duplicate confirmation emails.
+    #
+    # Running it here also means no order is created and no coupon is left
+    # reserved against a seat the person already holds. Only settled rows
+    # count: a pending or failed attempt is an unfinished checkout and has to
+    # stay retryable.
+    if turso_client.is_configured():
+        try:
+            settled = turso_client.execute(
+                "SELECT payment_status FROM registrations "
+                "WHERE lower(email)=lower(:email) AND event_id=:event_id "
+                "AND payment_status IN ('paid','free') "
+                "ORDER BY id DESC LIMIT 1",
+                {'email': email, 'event_id': event_id})
+            if settled:
+                if coupon:
+                    _release_coupon(coupon_code)
+                return Response({
+                    'status': 'already_registered',
+                    'payment_status': settled[0].get('payment_status'),
+                    'message': 'This email is already registered for this event. '
+                               'Check your inbox for the confirmation — we have not charged you again.',
+                }, status=409)
+        except turso_client.TursoError as exc:
+            # Never block a registration because the lookup failed; a duplicate
+            # is recoverable, a lost sale is not.
+            logger.warning('Duplicate-registration check failed: %s', exc)
 
     if is_test_coupon and final_amount <= 0:
         # The redemption is handed straight back: a test must not consume a
@@ -666,33 +1003,6 @@ def create_payment_order(request):
             'final_amount': '0.00',
             'email_sent': email_sent,
         })
-
-    # Somebody who has already settled this event must not be sent to the
-    # payment sheet again. This runs before the order is created, so there is
-    # no order to abandon and no coupon left reserved against a seat they
-    # already hold. Only settled rows count: a pending or failed attempt is an
-    # unfinished checkout and has to stay retryable.
-    if turso_client.is_configured():
-        try:
-            settled = turso_client.execute(
-                "SELECT payment_status FROM registrations "
-                "WHERE lower(email)=lower(:email) AND event_id=:event_id "
-                "AND payment_status IN ('paid','free') "
-                "ORDER BY id DESC LIMIT 1",
-                {'email': email, 'event_id': event_id})
-            if settled:
-                if coupon:
-                    _release_coupon(coupon_code)
-                return Response({
-                    'status': 'already_registered',
-                    'payment_status': settled[0].get('payment_status'),
-                    'message': 'This email is already registered for this event. '
-                               'Check your inbox for the confirmation — we have not charged you again.',
-                }, status=409)
-        except turso_client.TursoError as exc:
-            # Never block a registration because the lookup failed; a duplicate
-            # is recoverable, a lost sale is not.
-            logger.warning('Duplicate-registration check failed: %s', exc)
 
     if not razorpay_client.is_configured():
         if coupon:
@@ -986,15 +1296,34 @@ def razorpay_webhook(request):
                 {'oid': order_id},
             )
             row = rows[0] if rows else None
-            if row and str(row.get('coupon_redeemed') or '0') == '1' \
-                    and row.get('payment_status') != 'failed':
-                _release_coupon(row.get('coupon_code'))
-            turso_client.execute(
-                """UPDATE registrations
-                   SET payment_status='failed', coupon_redeemed=0
-                   WHERE razorpay_order_id=:oid""",
-                {'oid': order_id},
-            )
+            already_paid = str(row.get('payment_status') or '').lower() in ('paid', 'refunded') \
+                if row else False
+
+            # A paid registration is never downgraded by a failure event.
+            # Razorpay sends one webhook per ATTEMPT, so someone whose first
+            # try is declined and whose second succeeds generates both a
+            # payment.failed and a payment.captured for the same order. The
+            # two can arrive out of order, or minutes apart, and without this
+            # guard the late failure overwrote a completed payment and the
+            # registrant showed as FAILED while Razorpay showed the money
+            # captured. The captured handler has always guarded itself the
+            # same way; this one did not.
+            if already_paid:
+                logger.info(
+                    'Webhook: ignoring payment.failed for order %s, already %s',
+                    order_id, row.get('payment_status'),
+                )
+            else:
+                if row and str(row.get('coupon_redeemed') or '0') == '1' \
+                        and row.get('payment_status') != 'failed':
+                    _release_coupon(row.get('coupon_code'))
+                turso_client.execute(
+                    """UPDATE registrations
+                       SET payment_status='failed', coupon_redeemed=0
+                       WHERE razorpay_order_id=:oid
+                         AND payment_status NOT IN ('paid', 'refunded')""",
+                    {'oid': order_id},
+                )
         except turso_client.TursoError:
             pass
 
@@ -1490,6 +1819,13 @@ def list_public_events(request):
                 'title':          e.title or '',
                 'description':    e.description or '',
                 'date':           e.date or '',
+                # The real days, for sorting and for a session that runs on
+                # more than one. `date` above is still what a visitor reads —
+                # these say what it means. Blank on a listing nobody has given
+                # real dates yet, which the website handles by falling back to
+                # parsing the free text exactly as it always did.
+                'start_date':     e.start_date.isoformat() if e.start_date else '',
+                'end_date':       e.end_date.isoformat() if e.end_date else '',
                 'time_tz':        e.time_tz or '',
                 # Fall back to the lead speaker so listings that only understand
                 # a single host still name somebody.
@@ -1563,12 +1899,35 @@ def master_sheet_audience_count(request):
     """
     from accounts_app.models import MailContact
 
+    from accounts_app.models import EmailSendLog
+
     event_key = request.query_params.get('event_key', '').strip()
+    template_key = request.query_params.get('template_key', '').strip()
     try:
         fresh = _load_master_sheet_audience(event_key, exclude_registered=True)
         everyone = _load_master_sheet_audience(event_key, exclude_registered=False)
     except Exception as exc:  # noqa: BLE001
         return Response({'error': str(exc)}, status=503)
+
+    # If a send was interrupted, the useful question is not "how many people
+    # are there" but "who still has not had it". Split the audience into
+    # already-sent and remaining for THIS template on THIS event, so a re-run
+    # can be understood before it is clicked.
+    already_sent = remaining = None
+    if template_key and event_key:
+        done = {
+            (e or '').strip().lower()
+            for e in EmailSendLog.objects
+            .filter(template_key=template_key, status='sent',
+                    event_key__in=_slug_variants(event_key))
+            .values_list('recipient_email', flat=True)
+        }
+        if done:
+            pool = {r['email'] for r in fresh}
+            already_sent = len(pool & done)
+            remaining = len(pool - done)
+        else:
+            already_sent, remaining = 0, len(fresh)
 
     return Response({
         'not_registered': len(fresh),
@@ -1577,6 +1936,9 @@ def master_sheet_audience_count(request):
         'suppressed': MailContact.objects.exclude(
             status=MailContact.ACTIVE).count(),
         'total_contacts': MailContact.objects.count(),
+        # None when no template was named — the screen then shows the plain count.
+        'already_sent': already_sent,
+        'remaining': remaining,
     })
 
 
@@ -2083,6 +2445,187 @@ def list_registrations_extended(request):
         return Response({'rows': [], 'count': 0, 'error': str(exc)}, status=503)
 
 
+def _active_crew_for_registration(max_id=None):
+    from career_app.models import OnboardingSubmission
+
+    members = OnboardingSubmission.objects.order_by('-id').values(
+        'id', 'candidate_name', 'candidate_email', 'crew_id', 'role_offered',
+        'status', 'account_status',
+    )
+    seen = set()
+    eligible = []
+    for member in members:
+        email = str(member['candidate_email'] or '').strip().lower()
+        try:
+            validate_email(email)
+        except ValidationError:
+            continue
+        if email in seen:
+            continue
+        seen.add(email)
+        if (member['status'] == OnboardingSubmission.STATUS_VERIFIED
+                and member['account_status'] == 'ACTIVE'
+                and (max_id is None or member['id'] <= max_id)):
+            eligible.append({**member, 'email': email})
+    return sorted(eligible, key=lambda member: member['id'])
+
+
+def _crew_registration_context(event):
+    keys = _slug_variants(event.title)
+    placeholders = ', '.join(f':key{i}' for i in range(len(keys)))
+    params = {f'key{i}': key for i, key in enumerate(keys)}
+    cutoff = event.created_at.isoformat() if event.created_at else '1970-01-01T00:00:00+00:00'
+    params['cutoff'] = cutoff
+    settled = (
+        "(payment_status NOT IN ('pending','failed','cancelled') "
+        "OR (payment_status IS NULL AND COALESCE(payment_required,0)=0))"
+    )
+    matching = (
+        f"event_id IN ({placeholders}) AND {settled} "
+        "AND (registered_at IS NULL OR datetime(registered_at) IS NULL "
+        "OR datetime(registered_at)>=datetime(:cutoff))"
+    )
+    rows = turso_client.execute(
+        f'SELECT id,email,source,email_sent FROM registrations WHERE {matching} ORDER BY id DESC',
+        params,
+    )
+    existing = {}
+    for row in rows:
+        existing.setdefault(str(row.get('email') or '').strip().lower(), row)
+    return matching, params, existing
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
+def register_active_crew(request):
+    """Preview or register current crew in bounded, retryable batches."""
+    if request.method == 'POST' and not webinar_can(request.user, 'send_emails'):
+        return Response({'error': 'You do not have permission to send webinar emails.'}, status=403)
+    try:
+        event_id = int(request.query_params.get('event_id') or request.data.get('event_id'))
+    except (TypeError, ValueError):
+        return Response({'error': 'A valid event_id is required.'}, status=400)
+
+    from tiesverse_app.models import EventRegistration
+    event = EventRegistration.objects.using('turso_db').filter(pk=event_id).first()
+    if not event or event.kind not in ('webinar', 'workshop') or event.status != 'upcoming':
+        return Response({'error': 'This event is unavailable for crew registration.'}, status=404)
+    if not turso_client.is_configured():
+        return Response({'error': 'Registration store unavailable.'}, status=503)
+
+    try:
+        turso_client.setup_tables()
+        matching, params, existing = _crew_registration_context(event)
+    except turso_client.TursoError:
+        logger.exception('Could not inspect crew registrations for event %s', event_id)
+        return Response({'error': 'Registrations could not be checked.'}, status=503)
+
+    if request.method == 'GET':
+        members = _active_crew_for_registration()
+        waiting = [m for m in members if m['email'] not in existing]
+        retry = [m for m in members if m['email'] in existing
+                 and str(existing[m['email']].get('source') or '').startswith('TIES crew batch ')
+                 and str(existing[m['email']].get('email_sent') or '0') == '0']
+        review = [m for m in members if m['email'] in existing
+                  and str(existing[m['email']].get('source') or '').startswith('TIES crew batch ')
+                  and str(existing[m['email']].get('email_sent')) == '2']
+        return Response({
+            'eligible': len(members),
+            'already_registered': len(members) - len(waiting) - len(retry) - len(review),
+            'to_register': len(waiting), 'email_retry': len(retry), 'email_review': len(review),
+            'max_member_id': max((m['id'] for m in members), default=0),
+        })
+
+    try:
+        after_id = int(request.data.get('after_id', 0))
+        max_id = int(request.data.get('max_member_id'))
+        if after_id < 0 or max_id < 1:
+            raise ValueError
+    except (TypeError, ValueError):
+        return Response({'error': 'A valid preview is required.'}, status=400)
+
+    pending = [m for m in _active_crew_for_registration(max_id) if m['id'] > after_id]
+    batch = pending[:5]
+    result = {'processed': 0, 'registered': 0, 'skipped': 0, 'emailed': 0,
+              'email_failed': 0, 'next_after_id': after_id, 'done': len(pending) <= len(batch)}
+    event_key = re.sub(r'^-|-$', '', re.sub(r'[^a-z0-9]+', '-', event.title.lower().strip()))
+    for member in batch:
+        email = member['email']
+        row = existing.get(email)
+        is_retry = (row is not None
+                    and str(row.get('source') or '').startswith('TIES crew batch ')
+                    and str(row.get('email_sent') or '0') == '0')
+        if row and not is_retry:
+            result['skipped'] += 1
+        else:
+            if not is_retry:
+                insert_params = {
+                    **params, 'event_id': event_key, 'event_title': event.title,
+                    'event_type': event.kind, 'event_date': event.date or '',
+                    'name': member['candidate_name'], 'email': email,
+                    'role': member['role_offered'] or '', 'organization': 'TIESVERSE',
+                    'source': f"TIES crew batch ({member['crew_id'] or member['id']})",
+                    'registered_at': _utcnow().isoformat(),
+                    'amount': int(event.price or 0) * 100,
+                }
+                try:
+                    inserted = turso_client.execute(
+                        'INSERT INTO registrations '
+                        '(event_id,event_title,event_type,event_date,name,email,role,organization,source,'
+                        'registered_at,payment_required,amount,payment_status,coupon_code,discount_amount,final_amount) '
+                        'SELECT :event_id,:event_title,:event_type,:event_date,:name,:email,:role,:organization,'
+                        ":source,:registered_at,0,:amount,'free','TIES-CREW',:amount,0 "
+                        f'WHERE NOT EXISTS (SELECT 1 FROM registrations WHERE lower(email)=:email AND {matching}) '
+                        'RETURNING id',
+                        insert_params,
+                    )
+                except turso_client.TursoError:
+                    logger.exception('Could not register crew member for event %s', event_id)
+                    return Response({'error': 'Crew registration stopped. Reopen the preview to resume.'}, status=503)
+                if not inserted:
+                    result['skipped'] += 1
+                    result['processed'] += 1
+                    result['next_after_id'] = member['id']
+                    continue
+                row = {'id': inserted[0]['id'], 'email': email,
+                       'source': insert_params['source'], 'email_sent': 0}
+                existing[email] = row
+                result['registered'] += 1
+
+            try:
+                # Claim before SES. If a worker stops after sending but before
+                # recording success, status 2 needs review instead of a blind resend.
+                claim = turso_client.execute(
+                    'UPDATE registrations SET email_sent=2 '
+                    'WHERE id=:id AND COALESCE(email_sent,0)=0 RETURNING id',
+                    {'id': row['id']},
+                )
+                if not claim:
+                    result['skipped'] += 1
+                else:
+                    link = _deliver_meeting_link(event_key, event.title, email)
+                    try:
+                        sent = send_registration_confirmation(
+                            email, member['candidate_name'], event.title, event.kind,
+                            event.date or '', meeting_link=link,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception('Crew confirmation failed for event %s', event_id)
+                        sent = False
+                    turso_client.execute(
+                        'UPDATE registrations SET email_sent=:sent WHERE id=:id AND email_sent=2',
+                        {'id': row['id'], 'sent': 1 if sent else 0},
+                    )
+                    result['emailed' if sent else 'email_failed'] += 1
+            except turso_client.TursoError:
+                logger.exception('Crew email state could not be recorded for event %s', event_id)
+                result['email_failed'] += 1
+        result['processed'] += 1
+        result['next_after_id'] = member['id']
+    return Response(result)
+
+
 # ─── Event Certificate Link ───────────────────────────────────────────────────
 
 @api_view(['GET', 'POST'])
@@ -2152,6 +2695,158 @@ def _has_paid(row):
     if not int(row.get('payment_required') or 0):
         return True
     return str(row.get('payment_status') or '').lower() == 'paid'
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('manage_registrations')
+def answers_summary(request):
+    """Google-Forms-style summary of what registrants ANSWERED, per question.
+
+    GET /api/webinar/answers-summary/?event_key=...
+
+    One pass over the rows, aggregated server-side, cached 60 s — the raw
+    registrations never ship to the browser for this view (Tier 0 spec).
+    Covers three layers:
+      * the event's custom form questions (custom_answers, keyed by LABEL);
+      * the built-in asked-at-registration fields (role, organization,
+        country, source, expectations, speaker question);
+      * orphan answers whose question was since renamed or deleted — shown,
+        never silently lost.
+    """
+    event_key = request.query_params.get('event_key', '').strip()
+    if not event_key:
+        return Response({'error': 'event_key is required.'}, status=400)
+    from django.core.cache import cache
+    ck = f'ans-sum:v1:{event_key}'
+    cached = cache.get(ck)
+    if cached is not None:
+        return Response(cached)
+
+    variants = _slug_variants(event_key)
+    questions = list(EventFormQuestion.objects.filter(
+        event_key__in=variants).order_by('order', 'id'))
+
+    _ph = ', '.join(f':k{i}' for i in range(len(variants)))
+    try:
+        rows = turso_client.execute(
+            f"SELECT custom_answers, role, organization, country, source, "
+            f"expectations, speaker_question FROM registrations "
+            f"WHERE event_id IN ({_ph}) ORDER BY id DESC",
+            {f'k{i}': v for i, v in enumerate(variants)})
+    except turso_client.TursoError as exc:
+        logger.error('answers_summary turso error: %s', exc)
+        return Response({'error': str(exc)}, status=503)
+
+    import json as _json
+    total = len(rows)
+    TEXT_SAMPLE = 50
+
+    def _values_of(ans, qtype):
+        """One answer -> list of option-values (checkbox may hold several)."""
+        if ans is None:
+            return []
+        if isinstance(ans, list):
+            return [str(a).strip() for a in ans if str(a).strip()]
+        text = str(ans).strip()
+        if not text:
+            return []
+        if qtype == 'checkbox':
+            return [part.strip() for part in text.split(',') if part.strip()]
+        return [text]
+
+    # parse every row once
+    parsed = []
+    for r in rows:                       # turso rows are dicts keyed by column
+        ca = r.get('custom_answers')
+        try:
+            d = _json.loads(ca) if ca else {}
+            if not isinstance(d, dict):
+                d = {}
+        except Exception:  # noqa: BLE001 — a corrupt blob is one skipped row
+            d = {}
+        parsed.append((d, r))
+
+    known_labels = set()
+    out_questions = []
+    for q in questions:
+        known_labels.add(q.label)
+        opts = [o.strip() for o in (q.options or '').split(',') if o.strip()]
+        counts = {o: 0 for o in opts}
+        other = {}
+        samples = []
+        answered = 0
+        for d, _std in parsed:
+            vals = _values_of(d.get(q.label), q.field_type)
+            if not vals:
+                continue
+            answered += 1
+            if q.field_type in ('select', 'radio', 'checkbox'):
+                for v in vals:
+                    if v in counts:
+                        counts[v] += 1
+                    else:
+                        # an option edited/removed after people answered:
+                        # bucketed visibly, never dropped
+                        other[v] = other.get(v, 0) + 1
+            else:
+                if len(samples) < TEXT_SAMPLE:
+                    samples.append(vals[0])
+        out_questions.append({
+            'label': q.label, 'type': q.field_type, 'required': q.required,
+            'answered': answered, 'skipped': total - answered,
+            'options': [{'label': o, 'count': counts[o]} for o in opts],
+            'other_options': [{'label': k, 'count': v}
+                              for k, v in sorted(other.items(), key=lambda kv: -kv[1])],
+            'samples': samples,
+        })
+
+    # orphan answers: keys with no live question (renamed/deleted questions)
+    orphan_counts = {}
+    for d, _std in parsed:
+        for k, v in d.items():
+            if k in known_labels:
+                continue
+            vals = _values_of(v, 'text')
+            if vals:
+                bucket = orphan_counts.setdefault(k, {'answered': 0, 'samples': []})
+                bucket['answered'] += 1
+                if len(bucket['samples']) < 10:
+                    bucket['samples'].append(vals[0])
+    orphans = [{'label': k, **v} for k, v in orphan_counts.items()]
+
+    # the built-in registration fields, summarized the same way
+    STD = [('role', 'choice'), ('organization', 'choice'), ('country', 'choice'),
+           ('source', 'choice'), ('expectations', 'text'), ('speaker_question', 'text')]
+    standard = []
+    for name, kind in STD:
+        answered = 0
+        counts = {}
+        samples = []
+        for _d, std in parsed:
+            raw = (std.get(name) or '').strip()
+            if not raw:
+                continue
+            answered += 1
+            if kind == 'choice':
+                key = raw if name in ('role', 'organization') else raw.title()
+                counts[key] = counts.get(key, 0) + 1
+            elif len(samples) < TEXT_SAMPLE:
+                samples.append(raw)
+        top = sorted(counts.items(), key=lambda kv: -kv[1])
+        standard.append({
+            'label': name.replace('_', ' ').title(), 'type': kind,
+            'answered': answered, 'skipped': total - answered,
+            'options': [{'label': k, 'count': v} for k, v in top[:20]],
+            'other_count': sum(v for _k, v in top[20:]),
+            'samples': samples,
+        })
+
+    payload = {'event_key': event_key, 'total': total,
+               'questions': out_questions, 'standard': standard,
+               'orphans': orphans}
+    cache.set(ck, payload, 60)
+    return Response(payload)
 
 
 def _slug_variants(text):
@@ -2260,6 +2955,11 @@ def _load_event_registrants(event_key, audience='all'):
 
 
 def _fetch_url_attachments(metas):
+    from config.attachments import fetch_url_attachments
+    return fetch_url_attachments(metas)
+
+
+def _fetch_url_attachments_legacy(metas):
     """Download admin-uploaded files ({url, filename}) into email attachment
     tuples. The same files go to every recipient, so this runs once per send.
     Skips anything that fails; caps combined size to keep emails deliverable."""
@@ -2290,6 +2990,58 @@ def _fetch_url_attachments(metas):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 @require_webinar_cap('send_emails')
+def webinar_email_preview(request):
+    """Render a template exactly as the broadcast would, without sending.
+
+    The screen used to substitute tokens in JavaScript with its own sample
+    values, so any token it did not know about — every {{webinar_*}} one —
+    survived into the preview and showed as a blank line. Rendering here means
+    the preview is built by the same code that builds the real mail, so the two
+    cannot drift apart again.
+
+    Body: { event_key, event_title, template_key, subject?, extra_context? }
+    """
+    from config.email_templates import get_template, render_tokens, variable_defaults
+    from config.webinar_vars import webinar_context
+
+    data = request.data or {}
+    template_key = str(data.get('template_key') or '').strip()
+    tpl = get_template(template_key) if template_key else None
+    if tpl is None:
+        return Response({'error': 'Unknown template.'}, status=400)
+
+    event_key = str(data.get('event_key') or '').strip()
+    event_title = str(data.get('event_title') or '').strip()
+    extra = data.get('extra_context') or {}
+
+    # Same precedence as the send: webinar auto -> declared defaults -> typed.
+    ctx = {
+        **webinar_context(event_key or event_title),
+        **variable_defaults(getattr(tpl, 'variables', None)),
+        'name': str(data.get('sample_name') or 'Aarav Sharma'),
+        'topic': event_title, 'event_title': event_title,
+    }
+    for k, v in extra.items():
+        if str(v or '').strip():
+            ctx[str(k)] = v
+
+    # An invitation must never show the joining link, matching the send rule.
+    _INVITE_LIKE = ('invite', 'invitation', 'promo', 'announce', 'broadcast')
+    if any(w in template_key.lower() for w in _INVITE_LIKE):
+        ctx['join_link'] = ''
+
+    subject_src = str(data.get('subject') or '').strip() or tpl.subject
+    return Response({
+        'subject': render_tokens(subject_src, ctx),
+        'html': render_tokens(tpl.body_html, ctx),
+        # So the screen can show what was resolved and what stayed empty.
+        'resolved': {k: v for k, v in ctx.items() if k.startswith('webinar_')},
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('send_emails')
 def webinar_broadcast(request):
     """
     Bulk-email a webinar's registrants using an admin email template.
@@ -2304,18 +3056,30 @@ def webinar_broadcast(request):
     Records one EmailSendLog per recipient + one aggregate EmailCampaign.
     """
     from accounts_app.models import EmailSendLog, EmailCampaign
-    from config.email_templates import get_template, render_tokens, resolve_from
+    from config.email_templates import get_template, render_tokens, resolve_from, variable_defaults
     from config.email_utils import send_email
+    from webinar_app import certificates as _wc
 
     data = request.data or {}
     event_key   = str(data.get('event_key') or '').strip()
     event_type  = str(data.get('event_type') or 'webinar').strip()
     event_title = str(data.get('event_title') or '').strip()
+    # Callers sometimes pass only event_key (which for webinars IS the title
+    # or its slug). Everything downstream keys on the title — the id prefix,
+    # the registrant-name enrichment, the certificate-number write-back to
+    # the registration row — so resolve it rather than run with ''.
+    if not event_title and event_key:
+        try:
+            _ev = _find_event_registration(event_key, None)
+            event_title = (getattr(_ev, 'title', '') or '').strip() or event_key
+        except Exception:  # noqa: BLE001
+            event_title = event_key
     template_key = str(data.get('template_key') or '').strip()
     audience    = str(data.get('audience') or 'all').strip()
     subject_override = str(data.get('subject') or '').strip()
     extra = data.get('extra_context') or {}
     test_email  = str(data.get('test_email') or '').strip().lower()
+    test_name   = str(data.get('test_name') or '').strip() or 'Preview Name'
 
     # An invitation goes to people who have not registered and, on a paid
     # webinar, have not paid — so it must never carry the joining link. Only
@@ -2332,7 +3096,9 @@ def webinar_broadcast(request):
         if _ev is not None:
             if (link_allowed and not str(extra.get('join_link') or '').strip()
                     and _ev.meeting_link):
-                extra['join_link'] = _ev.meeting_link
+                # The Join Page, never the Meet address itself.
+                from webinar_app.join import join_page_url
+                extra['join_link'] = join_page_url(_ev)
             if not str(extra.get('date') or '').strip() and _ev.date:
                 extra['date'] = _ev.date
             if not str(extra.get('time') or '').strip() and _ev.time_tz:
@@ -2353,11 +3119,13 @@ def webinar_broadcast(request):
     cert_fields = data.get('certificate_fields') or {}    # {var: {source, value}} explicit mapping
     cert_name_var = cert_id_var = None
     cert_all_vars = []
+    cert_elements = []
+    cert_template_name = ''
     if include_certificate:
         try:
-            cert_name_var, cert_id_var, cert_all_vars = _cert_template_vars(cert_template_id)
+            cert_name_var, cert_id_var, cert_all_vars, cert_elements, cert_template_name = _cert_template_vars(cert_template_id)
         except Exception:  # noqa: BLE001
-            return Response({'error': 'Could not read the certificate template — check it still exists.'}, status=502)
+            return Response({'error': 'Could not read the certificate template — check it still exists.'}, status=422)
 
     if not template_key:
         return Response({'error': 'template_key is required.'}, status=400)
@@ -2367,10 +3135,26 @@ def webinar_broadcast(request):
 
     actor = (request.user.get_full_name() or request.user.get_username() or '')[:200]
 
+    # Resolved once per send, not per recipient.
+    try:
+        from config.webinar_vars import webinar_context
+        _webinar_ctx = webinar_context(event_key or event_title)
+    except Exception:  # noqa: BLE001 — a lookup failure must not stop the send
+        _webinar_ctx = {}
+    # The event's own facts — title, date, speakers, type — as columns on
+    # every recipient row, so a certificate field mapped to event_title /
+    # event_date / event_speakers / event_type prints the real event on both
+    # the inline and the queued path. Never typed by hand again.
+    _event_ctx = _wc.event_context(event_key, event_title)
+
     def _context_for(name, row=None):
         from config.email_templates import variable_defaults
         ctx = {
-            # declared-variable defaults first, so any {{token}} the admin defined
+            # This webinar's own title/date/time/speakers/link, so an invite
+            # template carries the real event instead of whatever was hardcoded
+            # in its HTML. Overridden by anything typed on the send screen.
+            **_webinar_ctx,
+            # declared-variable defaults next, so any {{token}} the admin defined
             # a default for is filled even when not supplied here (no leaks).
             **variable_defaults(getattr(tpl, 'variables', None)),
             'name': name or 'there',
@@ -2428,7 +3212,7 @@ def webinar_broadcast(request):
                         enabled=True, attachments=attachments, headers=headers)
         return ok, subject
 
-    def _cert_attachment(name, row=None):
+    def _cert_attachment(name, row=None, email='', is_test=False):
         """This recipient's certificate PDF.
 
         Returns (attachments, cert_id, error). The error matters: a failure used
@@ -2438,12 +3222,63 @@ def webinar_broadcast(request):
         """
         if not include_certificate:
             return None, '', ''
-        cert_id = _make_cert_id(event_title) if include_id else ''
+        cert_id, reused = '', False
+        if include_id and is_test:
+            # A test send must not mint or reuse a real number for whoever
+            # typed their own address, and records nothing.
+            import secrets as _secrets
+            cert_id = 'TEST-' + ''.join(_secrets.choice('0123456789ABCDEF') for _ in range(6))
+        elif include_id:
+            # One person, one number. A re-send re-issues under the number
+            # they already hold for this template — minting fresh every time
+            # gave one attendee three different ids in an afternoon, and the
+            # verify store (unique per person+template) then refused to record
+            # numbers two and three, so their QRs answered "not valid".
+            # The number follows the PERSON + EVENT — the same rule the queued
+            # worker applies (webinar_app.certificates), so either path
+            # re-issues the number they already hold and never mints a second.
+            cert_id, reused = _wc.certificate_number(email, event_title, event_key, cert_template_id)
         try:
             gen_data = _build_cert_data(cert_fields, row, name, cert_id, cert_name_var, cert_id_var, cert_all_vars)
             pdf = _generate_certificate_pdf(cert_template_id, gen_data)
             if not pdf:
                 return None, '', 'The certificate generator returned an empty file.'
+            # A scannable proof of authenticity, and the record that makes it
+            # mean something. Webinar certificates carried an ID that was
+            # printed and logged but never written to certificate_records, so
+            # anyone checking it on tiesverse.com/verify was told — wrongly —
+            # that the certificate was not valid. HR certificates have done
+            # both since campaign_jobs; these now do the same.
+            # The artwork does not fill its page: the studio lays a landscape
+            # certificate on an A4 portrait sheet, leaving a wide white margin
+            # above and below. Trim the page to the artwork before anything is
+            # drawn on it, so the certificate IS the page — and so the QR's
+            # bottom-right lands on the certificate rather than out on the
+            # blank paper below it.
+            # Stamp BEFORE cropping. Cropping only narrows the mediabox; the
+            # page keeps its original coordinate space, so the {{qr}} anchor's
+            # stored position stays valid and needs no rebasing. Doing it in
+            # this order also means the stamper measures the full page, which
+            # is the space those coordinates were authored in.
+            if cert_id:
+                pdf = _stamp_verify_qr(pdf, cert_id, cert_elements) or pdf
+                if is_test:
+                    pass   # a test leaves no record behind
+                elif not reused:
+                    _wc.record_certificate(cert_id, name, email, _event_ctx,
+                                           template_id=cert_template_id, template_name=cert_template_name,
+                                           position=str((row or {}).get('role') or ''))
+                else:
+                    # The number lands on the registration row either way, so
+                    # the Registrations tab shows who holds what.
+                    try:
+                        from webinar_app.turso_client import store_registration_certificate
+                        store_registration_certificate(event_title, email, cert_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+            # Now trim the page to the artwork, so the certificate IS the page
+            # instead of a landscape design adrift on an A4 portrait sheet.
+            pdf = _crop_to_artwork(pdf) or pdf
             fname = f"certificate-{(name or 'participant').replace(' ', '_')[:40]}.pdf"
             return [(fname, pdf, 'pdf')], cert_id, ''
         except Exception as exc:  # noqa: BLE001
@@ -2455,13 +3290,18 @@ def webinar_broadcast(request):
 
     # ---- test send: one email, not logged as a campaign ----
     if test_email:
-        cert_att, _cid, cert_err = _cert_attachment('Preview Name')
+        cert_att, _cid, cert_err = _cert_attachment(test_name, {**_event_ctx, 'name': test_name}, test_email, is_test=True)
         if cert_err:
             # Better to fail the preview than to show a working email that will
             # arrive empty for every real recipient.
-            return Response({'error': cert_err}, status=502)
+            #
+            # 502 was the wrong status for OUR refusal: nginx and the browser
+            # read it as "the app is down", and the screen printed the upstream
+            # HTML error page instead of this message. 422 says the request
+            # could not be fulfilled and lets the message through.
+            return Response({'error': cert_err}, status=422)
         att = (cert_att or []) + doc_attachments
-        ok, subject = _send_one(test_email, 'Preview', attachments=(att or None))
+        ok, subject = _send_one(test_email, test_name, attachments=(att or None))
         return Response({'test': True, 'sent': bool(ok), 'stubbed': not ok, 'to': test_email, 'subject': subject})
 
     if not event_key:
@@ -2478,8 +3318,28 @@ def webinar_broadcast(request):
             em = str(r.get('email') or '').strip().lower()
             if not em:
                 continue
-            send_list.append({'email': em, 'name': str(r.get('name') or '').strip(), 'row': r})
+            send_list.append({'email': em, 'name': str(r.get('name') or '').strip(), 'row': {**r, **_event_ctx}})
         list_source = 'list'
+        # A typed or uploaded address that already belongs to this webinar's
+        # registrations takes the registrant's own name — the sheet knows who
+        # they are better than whoever typed the list, and a certificate must
+        # carry the name the person registered under.
+        if event_key:
+            try:
+                from webinar_app import turso_client as _tc
+                regs = _tc.execute(
+                    'SELECT name, email FROM registrations WHERE event_title = :t',
+                    {'t': event_title}) or []
+                regs = regs.get('results', regs) if isinstance(regs, dict) else regs
+                by_email = {str(x.get('email') or '').strip().lower(): str(x.get('name') or '').strip()
+                            for x in regs if x.get('email')}
+                for item in send_list:
+                    known = by_email.get(item['email'])
+                    if known:
+                        item['name'] = known
+                        item['row'] = {**item['row'], 'name': known}
+            except Exception:  # noqa: BLE001 — enrichment must never block a send
+                pass
     elif audience in ('master_sheet', 'master_sheet_all'):
         # The whole contact list rather than one event's sign-ups — the pool an
         # invitation should go to. Deduplicated by the master sheet itself, so
@@ -2491,7 +3351,7 @@ def webinar_broadcast(request):
             return Response({'error': f'Could not load the master sheet: {exc}'},
                             status=503)
         send_list = [
-            {'email': r['email'], 'name': r.get('name') or '', 'row': r}
+            {'email': r['email'], 'name': r.get('name') or '', 'row': {**r, **_event_ctx}}
             for r in registrants
         ]
         list_source = 'master_sheet'
@@ -2502,7 +3362,7 @@ def webinar_broadcast(request):
             return Response({'error': f'Could not load registrants: {exc}'}, status=503)
         send_list = [
             {'email': str(r.get('email') or '').strip().lower(),
-             'name': str(r.get('name') or '').strip(), 'row': r}   # keep full data for tokens + certs
+             'name': str(r.get('name') or '').strip(), 'row': {**r, **_event_ctx}}   # keep full data for tokens + certs
             for r in registrants
         ]
         list_source = 'registrants'
@@ -2518,24 +3378,45 @@ def webinar_broadcast(request):
     wants_queue = bool(data.get('queue')) or (not test_email and len(send_list) > QUEUE_ABOVE)
 
     if wants_queue and send_list:
-        from accounts_app.campaign_jobs import enqueue_campaign
+        from accounts_app.campaign_jobs import enqueue_campaign, CampaignRefused
         # Recipients travel on the job itself, in the shape the worker expects.
         job_recipients = [
             {**(item.get('row') or {}), 'email': item['email'], 'name': item['name']}
             for item in send_list if item.get('email')
         ]
 
-        # Anyone this template has already reached is dropped before queueing.
-        # The worker's own de-duplication is per campaign, so it cannot know
-        # about an earlier run that was cut off part-way — which is exactly the
-        # situation a resend is for. Opt out with skip_already_sent=false.
+        # A certificate field the sender typed a fixed value into has no column
+        # to come from. The worker only reads columns off the recipient row, so
+        # the constant is written onto every row under a private name that the
+        # mapping points at.
+        _cert_cfg = (_worker_cert_config(cert_template_id, cert_fields, cert_all_vars,
+                                         cert_id_var, event_title, event_key, _event_ctx)
+                     if include_certificate else None)
+        for _col, _val in ((_cert_cfg or {}).get('constants') or {}).items():
+            for _r in job_recipients:
+                _r[_col] = _val
+
+        # Anyone who already had THIS email FOR THIS EVENT is dropped before
+        # queueing, so a re-run after an interruption sends only the rest.
+        #
+        # This used to match on template_key alone, with no event: an invite
+        # template is reused for every webinar, so once someone received one
+        # invitation they were skipped for every future webinar forever. On the
+        # real data that silently cut an audience of 3,703 down to 11. Scoping
+        # to the event is what makes "send the remaining people" work while
+        # still letting the next webinar reach everybody.
         skipped_already = 0
         if str(data.get('skip_already_sent', 'true')).lower() not in ('false', '0', 'no'):
+            done_q = EmailSendLog.objects.filter(template_key=template_key, status='sent')
+            if event_key:
+                done_q = done_q.filter(event_key__in=_slug_variants(event_key))
+            else:
+                # No event to scope by: fall back to this campaign's own history
+                # rather than every send this template has ever made.
+                done_q = done_q.none()
             done = {
                 (e or '').strip().lower()
-                for e in EmailSendLog.objects
-                .filter(template_key=template_key, status='sent')
-                .values_list('recipient_email', flat=True)
+                for e in done_q.values_list('recipient_email', flat=True)
             }
             if done:
                 before_n = len(job_recipients)
@@ -2551,6 +3432,26 @@ def webinar_broadcast(request):
                 'message': (f'Everyone on this list ({skipped_already}) has already '
                             'received this email. Nothing was sent.'),
             })
+        # The SAME tokens the inline send gives a template — the template's
+        # declared defaults, the event's title/type, then anything typed on
+        # the send screen. The worker only ever saw `extra`, so a queued
+        # send rendered {{topic}} / declared variables as blanks while the
+        # inline test of the same template looked perfect.
+        job_defaults = {
+            **variable_defaults(getattr(tpl, 'variables', None)),
+            'topic': event_title, 'event_title': event_title, 'event_type': event_type,
+            **dict(extra or {}),
+        }
+        # Pre-flight on the worker's own context and mapping: a token or a
+        # printed certificate variable that would go out blank stops the
+        # send here, with the reason, before a single mail is queued.
+        problem = _preflight_queued_send(
+            subject_src=subject_override or tpl.subject, body_src=tpl.body_html,
+            webinar_ctx=_webinar_ctx, defaults=job_defaults, sample_row=job_recipients[0],
+            cert_cfg=_cert_cfg, cert_vars=cert_all_vars, cert_elements=cert_elements)
+        if problem:
+            logger.warning('Broadcast refused for %s: %s', event_title[:60], problem)
+            return Response({'error': problem}, status=400)
         campaign = EmailCampaign.objects.create(
             name=f'{event_title} — {tpl.name}'[:200],
             template_key=template_key, template_name=tpl.name,
@@ -2563,9 +3464,10 @@ def webinar_broadcast(request):
             had_attachment=bool(include_certificate or doc_attachments),
             created_by=actor,
         )
-        enqueue_campaign(campaign.id, {
+        try:
+          enqueue_campaign(campaign.id, {
             'recipients': job_recipients,
-            'defaults': dict(extra or {}),
+            'defaults': job_defaults,
             'subject_src': subject_override or tpl.subject,
             'body_src': tpl.body_html,
             # This is the From header the worker sends with, not a label:
@@ -2577,10 +3479,27 @@ def webinar_broadcast(request):
             'actor': actor,
             'tpl_key': template_key,
             'tpl_name': tpl.name,
-            'certificate': None,
+            # Certificates for a QUEUED send. This was None, so every send over
+            # QUEUE_ABOVE recipients — the normal case for a webinar — mailed
+            # the covering note with NO certificate attached, no id minted and
+            # nothing written to the verify store, while the campaign still
+            # reported success with had_attachment set. Only sends of 25 or
+            # fewer, which run inline, ever produced a certificate.
+            #
+            # The worker's own certificate support is complete (unique ids, the
+            # verification QR at the {{qr}} anchor, a verify row per recipient);
+            # it only ever lacked the config. Its mapping is {variable: column}
+            # against the recipient row, so the screen's {source, value} shape
+            # is translated here.
+            'certificate': _cert_cfg,
             'event_key': event_key,
             'event_type': event_type,
-        })
+            # The admin's uploaded files. A queued send used to lose them:
+            # only the inline (≤25) path attached them.
+            'attachments': data.get('attachments') or [],
+          })
+        except CampaignRefused as exc:
+            return Response({'error': str(exc)}, status=400)
         logger.info('Webinar broadcast queued: campaign %s, %d recipients',
                     campaign.id, len(job_recipients))
         return Response({
@@ -2604,7 +3523,7 @@ def webinar_broadcast(request):
             skipped += 1
             continue
         seen.add(email)
-        cert_att, cert_id, cert_err = _cert_attachment(name, item.get('row'))
+        cert_att, cert_id, cert_err = _cert_attachment(name, item.get('row'), email)
         if cert_err:
             # No certificate, no email. Sending the covering note without the
             # attachment is worse than not sending: the recipient believes they
@@ -2708,6 +3627,17 @@ def webinar_send_history(request):
         ),
         key=lambda x: x['count'], reverse=True,
     )
+    # The big webinar has ~3,900 recipient rows — ~700 KB of JSON the screen
+    # then painted in one go, which is the "Emails tab is laggy" report. The
+    # summary still counts everything; only the listing is capped. ?limit=0
+    # asks for all of it (the tab's "load all" button).
+    try:
+        limit = int(request.query_params.get('limit', 300))
+    except (TypeError, ValueError):
+        limit = 300
+    if limit > 0:
+        recipients = recipients[:limit]
+        certificates = certificates[:limit]
     log = [
         {
             'email': row['recipient_email'], 'name': row['recipient_name'],
@@ -2777,7 +3707,7 @@ def _deliver_meeting_link(event_id, event_title, email, free_only=False):
 
 def _cert_template_vars(template_id):
     """Fetch the certificate template's variables and pick the name + id fields.
-    Returns (name_var, id_var). Raises on failure."""
+    Returns (name_var, id_var, variables, elements, template_name). Raises on failure."""
     import json
     import urllib.request
     from django.conf import settings as _s
@@ -2789,23 +3719,318 @@ def _cert_template_vars(template_id):
     names = [str(v.get('name', '')) for v in variables]
     name_var = next((n for n in names if 'name' in n.lower()), 'name')
     id_var = next((n for n in names if 'id' in n.lower() and 'email' not in n.lower()), None)
-    return name_var, id_var, variables
+    # The placed elements come back too. They are what carries the {{qr}}
+    # anchor's position — add_verify_qr matches on an element's `content`, and
+    # the variables list has no content, so passing variables there silently
+    # lost the anchor and dropped the QR in the page's corner.
+    elements = data.get('text_elements') or []
+    return name_var, id_var, variables, elements, str(data.get('name') or '')
 
 
 def _generate_certificate_pdf(template_id, data):
-    """Generate one certificate PDF from a {variable: value} dict. Returns bytes."""
+    """Generate one certificate PDF from a {variable: value} dict. Returns bytes.
+
+    The body MUST be wrapped as {"data": {...}}. Posting the variables bare —
+    which this did — makes the API answer 422 "Field required: body.data" for
+    every single call, so certificate sends from the webinar screen could never
+    have worked. accounts_app.campaign_jobs.generator_generate had the shape
+    right all along; this is the same contract.
+
+    urllib raises HTTPError with the explanation in the response BODY, which
+    nothing read: the log only ever said "422 Unprocessable Entity" and never
+    which field was wrong. The body is now folded into the message, so the next
+    failure of this kind names itself.
+    """
+    # One renderer, shared with campaigns and the career portal: the template's
+    # blank original with every element drawn by accounts_app.campaign_jobs
+    # (overlay_values), compressed under the same 500 KB ceiling. The external
+    # generator's text engine — which wrapped a long name onto two lines at
+    # half the size, and drew nothing at all in a box shorter than its line —
+    # no longer draws webinar certificates. The verification QR is stamped by
+    # the caller (_stamp_verify_qr) as before.
+    from accounts_app.campaign_jobs import render_certificate
+    try:
+        pdf = render_certificate(template_id, data or {}, cert_id='', compress=True)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f'certificate could not be rendered: {exc}') from None
+    return pdf
+
+
+def _cert_api_detail(exc):
+    """Readable text out of the generator's error body.
+
+    FastAPI answers either {"detail": "msg"}, {"detail": ["a", "b"]} or the
+    validation form {"detail": [{"msg": ..., "loc": [...]}, ...]}.
+    """
     import json
-    import urllib.request
-    from django.conf import settings as _s
-    base = _s.CERTIFICATE_GENERATOR_API_URL.rstrip('/')
-    req = urllib.request.Request(
-        f"{base}/api/templates/{template_id}/generate",
-        data=json.dumps(data or {}).encode(),
-        headers={'Content-Type': 'application/json', 'Accept': 'application/pdf'},
-        method='POST',
-    )
-    with urllib.request.urlopen(req, timeout=90) as r:
-        return r.read()
+    try:
+        raw = exc.read().decode('utf-8', 'replace')
+    except Exception:  # noqa: BLE001
+        return exc.reason or ''
+    try:
+        detail = (json.loads(raw) or {}).get('detail')
+    except Exception:  # noqa: BLE001
+        return raw[:300]
+    if isinstance(detail, str):
+        return detail
+    if isinstance(detail, list):
+        parts = []
+        for d in detail:
+            if isinstance(d, dict):
+                loc = '.'.join(str(x) for x in (d.get('loc') or [])[1:])
+                msg = d.get('msg') or ''
+                parts.append(f'{loc}: {msg}' if loc else msg)
+            else:
+                parts.append(str(d))
+        return '; '.join(p for p in parts if p)
+    return raw[:300]
+
+
+def _worker_cert_config(template_id, fields, template_vars, id_var, event_title, event_key='', event_ctx=None):
+    """Translate this screen's certificate settings into the background
+    worker's job config.
+
+    The two sides describe a mapping differently. This screen sends
+    {variable: {source, value}} where source is a registrant column, 'id',
+    'custom' or 'blank'. The worker's build_cert_data wants
+    {variable: column} and reads the column off the recipient row. So a
+    'custom' value has nowhere to live in the mapping — it is folded into
+    every recipient row instead, under a private column name.
+
+    Returns the config dict, or None when there is nothing to attach.
+    """
+    if not template_id:
+        return None
+    mapping = {}
+    constants = {}
+    declared = [str(v.get('name') or '') for v in (template_vars or [])]
+    for var in declared:
+        spec = (fields or {}).get(var) or {}
+        src = spec.get('source')
+        if src == 'id' or (not fields and var == id_var):
+            # The worker mints the id itself into the generator-enabled
+            # variable; leaving this unmapped is what lets it do that.
+            continue
+        if src == 'custom':
+            val = str(spec.get('value') or '')
+            if val:
+                col = f'_const_{var}'
+                constants[col] = val
+                mapping[var] = col
+            continue
+        if src in ('blank', None, ''):
+            if not fields:
+                # No mapping from the screen (an automated send, e.g. the
+                # certificate automation): fill by variable name from the
+                # recipient row, which carries the event facts — the SAME
+                # guesses the inline path makes in _build_cert_data. Only the
+                # name variable was mapped before, so every queued automatic
+                # certificate printed a blank title, type and date while the
+                # inline test of the same template came out complete.
+                guess = _auto_cert_source(var)
+                if guess not in ('id', 'custom', 'blank'):
+                    mapping[var] = guess
+            continue
+        mapping[var] = src
+    return {
+        'template_id': template_id,
+        'mapping': mapping,
+        'constants': constants,
+        # A real certificate: unique id, verification QR, and a verify record
+        # per recipient — the same guarantees the inline path gives.
+        'verify_qr': True,
+        'doc_type': 'webinar_participation',
+        'filename_pattern': 'certificate-{name}.pdf',
+        'event_title': event_title,
+        # A WEBINAR certificate: the worker numbers and records it through
+        # webinar_app.certificates — the same rules as the inline path.
+        'webinar': True,
+        'event_key': event_key,
+        'event_context': dict(event_ctx or {}),
+    }
+
+
+# Tokens the worker fills per recipient AFTER queueing (ids, links) — never
+# blanks, so the pre-flight must not flag them as missing.
+_WORKER_FILLED_TOKENS = {
+    'name', 'email', 'certificate_id', 'cert_id', 'verify_url', 'portal_url',
+    'unsubscribe_url', 'join_link', 'recording_link',
+}
+
+
+def _preflight_queued_send(*, subject_src, body_src, webinar_ctx, defaults, sample_row,
+                           cert_cfg=None, cert_vars=None, cert_elements=None):
+    """What the worker WILL render for the first recipient, checked before
+    anything is queued. Returns '' when the send is safe, else a plain
+    sentence saying what would go out blank.
+
+    Two things the worker cannot recover from once it is running:
+      • a {{token}} in the subject/body that no source provides (the
+        summary mail went out with a blank title, speakers and date);
+      • a certificate variable that is printed on the design but maps to
+        nothing (28 certificates read "For participating in the  on “”").
+    Both happened after an inline test looked perfect, because the test and
+    the worker built their context separately. This check uses the worker's
+    own merge order and mapping, so a green here means a green in the mail.
+    """
+    from config.email_templates import find_tokens
+    merged = {**(webinar_ctx or {}), **(defaults or {}), **(sample_row or {})}
+    unknown = [t for t in find_tokens(subject_src, body_src)
+               if t not in merged and t not in _WORKER_FILLED_TOKENS]
+    if unknown:
+        return ('This mail would go out with blank ' + ', '.join('{{' + t + '}}' for t in unknown) +
+                ' — nothing provides ' + ('that token' if len(unknown) == 1 else 'those tokens') +
+                '. Declare a default on the template or type the value on the send screen.')
+    if cert_cfg and cert_vars:
+        from accounts_app.campaign_jobs import build_cert_data, ZW
+        row = {**(sample_row or {}), **((cert_cfg.get('constants') or {}))}
+        data = build_cert_data(cert_vars, cert_cfg.get('mapping') or {}, row)
+        placed = ' '.join(str(e.get('content') or '') for e in (cert_elements or [])).lower()
+        blank = []
+        for v in cert_vars:
+            vn = str(v.get('name') or '').strip()
+            low = vn.lower()
+            if not vn or 'qr' in low or _auto_cert_source(vn) == 'id':
+                continue     # minted / drawn by the worker itself
+            if ('{{' + low + '}}') in placed and str(data.get(low, '')).strip() in ('', ZW):
+                blank.append(vn)
+        if blank:
+            return ('The certificate would print blank ' + ', '.join('{{' + b + '}}' for b in blank) +
+                    ' for ' + str((sample_row or {}).get('name') or 'the first recipient') +
+                    '. Map ' + ('it' if len(blank) == 1 else 'them') + ' on the send screen (Certificate fields).')
+    return ''
+
+
+def _crop_to_artwork(pdf_bytes, margin=0.0):
+    """Trim page 1 down to the certificate artwork itself.
+
+    The certificate studio places a landscape design on an A4 portrait page,
+    so the delivered PDF was mostly white space with the certificate floating
+    in the middle. Cropping to the drawn image makes the page the certificate:
+    it prints and previews at the right proportions, and anything positioned
+    relative to the page (the QR's fallback corner) stays on the design.
+
+    Only crops when there is a single dominant image to crop TO, and never
+    when that image already fills the page. Returns the original bytes on any
+    doubt — a certificate with a wide margin is still a valid certificate.
+    """
+    try:
+        from io import BytesIO
+        from pypdf import PdfReader, PdfWriter
+
+        reader = PdfReader(BytesIO(pdf_bytes))
+        page = reader.pages[0]
+        pw, ph = float(page.mediabox.width), float(page.mediabox.height)
+
+        # Find the artwork's drawn rectangle. pypdf does not expose placement,
+        # so read it from the content stream's image transform (cm ... Do).
+        box = _artwork_box(pdf_bytes)
+        if not box:
+            return pdf_bytes
+        x0, y0, x1, y1 = box
+        if (x1 - x0) < pw * 0.5 or (y1 - y0) < ph * 0.2:
+            return pdf_bytes                      # not the main artwork
+        if (y1 - y0) > ph * 0.97 and (x1 - x0) > pw * 0.97:
+            return pdf_bytes                      # already full-bleed
+
+        writer = PdfWriter()
+        writer.add_page(page)
+        p0 = writer.pages[0]
+        left = max(0.0, x0 - margin)
+        bottom = max(0.0, y0 - margin)
+        right = min(pw, x1 + margin)
+        top = min(ph, y1 + margin)
+        for b in (p0.mediabox, p0.cropbox, p0.trimbox):
+            b.lower_left = (left, bottom)
+            b.upper_right = (right, top)
+        out = BytesIO()
+        writer.write(out)
+        return out.getvalue()
+    except Exception as exc:  # noqa: BLE001 — never fail a send over a crop
+        logger.warning('crop to artwork failed: %s', exc)
+        return pdf_bytes
+
+
+def _artwork_box(pdf_bytes):
+    """(x0, y0, x1, y1) of the largest image drawn on page 1, in PDF points
+    measured from the bottom-left. None when it cannot be determined."""
+    try:
+        from io import BytesIO
+        import fitz  # PyMuPDF
+        doc = fitz.open(stream=BytesIO(pdf_bytes).getvalue(), filetype='pdf')
+        page = doc[0]
+        ph = float(page.rect.height)
+        best = None
+        for img in page.get_images(full=True):
+            for r in page.get_image_rects(img[0]):
+                area = r.width * r.height
+                if best is None or area > best[0]:
+                    # fitz measures y from the TOP; PDF boxes from the bottom.
+                    best = (area, (float(r.x0), ph - float(r.y1),
+                                   float(r.x1), ph - float(r.y0)))
+        return best[1] if best else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _stamp_verify_qr(pdf_bytes, cert_id, template_vars=None):
+    """Draw the verification QR on the certificate.
+
+    Reuses campaign_jobs.add_verify_qr, which already handles placement: a
+    {{qr}} field positioned in the certificate studio wins, otherwise the
+    bottom-right corner. The page size is read from the PDF itself rather than
+    assumed — the studio's canvas is 595x842 (A4 at 72dpi), but a template
+    built at another size would put the code in the wrong place.
+
+    Never raises: a certificate without its QR is still a valid certificate,
+    and refusing to send one over a missing optional stamp would be worse.
+    """
+    try:
+        from accounts_app.campaign_jobs import add_verify_qr
+        w, h = 595.0, 842.0
+        try:
+            from io import BytesIO
+            from pypdf import PdfReader
+            box = PdfReader(BytesIO(pdf_bytes)).pages[0].mediabox
+            w, h = float(box.width), float(box.height)
+        except Exception:  # noqa: BLE001 — fall back to A4
+            pass
+        return add_verify_qr(pdf_bytes, cert_id, w, h, template_vars or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('verify QR stamp failed for %s: %s', cert_id, exc)
+        return pdf_bytes
+
+
+def _auto_cert_source(var_name):
+    """Which recipient/event column a certificate variable most likely wants —
+    mirrors autoCertSource in WebinarsWorkshops.jsx. 'title' is the EVENT
+    title (a job title is position/designation/role)."""
+    n = str(var_name or '').lower()
+    if 'speaker' in n or 'guest' in n:
+        return 'event_speakers'
+    if n in ('event_type', 'type', 'kind') or 'event_type' in n:
+        return 'event_type'
+    if any(w in n for w in ('event', 'webinar', 'workshop', 'topic', 'course', 'title')):
+        return 'event_title'
+    if 'email' in n:
+        return 'email'
+    if re.search(r'(^|[^a-z])id([^a-z]|$)|cert', n):
+        return 'id'
+    if 'name' in n:
+        return 'name'
+    if any(w in n for w in ('position', 'designation', 'role')):
+        return 'role'
+    if any(w in n for w in ('org', 'company', 'institut', 'college', 'university')):
+        return 'organization'
+    if 'city' in n:
+        return 'city'
+    if 'country' in n:
+        return 'country'
+    if 'date' in n:
+        return 'event_date'
+    if 'phone' in n or 'mobile' in n:
+        return 'phone'
+    return 'custom'
 
 
 def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var=None, template_vars=None):
@@ -2831,20 +4056,63 @@ def _build_cert_data(fields, row, name, cert_id, auto_name_var=None, auto_id_var
         out = {(auto_name_var or 'name'): lookup['name']}
         if auto_id_var and cert_id:
             out[auto_id_var] = cert_id
+        # No mapping from the screen (an automated send): fill by variable
+        # name — the same guesses the send screen makes — from the row,
+        # which carries the event facts (event_title, event_date, ...).
+        for v in (template_vars or []):
+            vn = str(v.get('name') or '').strip()
+            src = _auto_cert_source(vn)
+            if vn and vn not in out and src not in ('id', 'custom', 'blank') and lookup.get(src):
+                out[vn] = str(lookup.get(src) or '')
     # No-conflict guarantee: make sure EVERY declared template variable is present
     # so the generator never prints a missing token as its humanized name. Anything
     # not otherwise set falls back to the variable's default_value (or blank).
+    #
+    # Except that the API REJECTS a required variable sent empty ("date is
+    # required"), so a template with required fields the admin left unmapped
+    # failed every time. Required ones get a sensible value instead of "":
+    # today's date for a date field, the verification id for an id/qr field,
+    # the recipient's name for a name field, and a ZERO-WIDTH space otherwise.
+    # It must be zero-width, not a plain space: the API strips whitespace
+    # before checking, so ' ' still failed with "position is required". This
+    # satisfies the check and prints as nothing on the certificate.
     for v in (template_vars or []):
         vn = str(v.get('name') or '').strip()
-        if vn and vn not in out:
-            out[vn] = str(v.get('default_value') or '')
+        # Note the `not out.get(vn)` rather than `vn not in out`: a variable the
+        # admin mapped explicitly to an EMPTY value (source 'custom' with no
+        # text, which is what the send screen sends for a {{qr}} anchor) is
+        # already a key here, with ''. Skipping it on presence alone sent the
+        # empty string to the API, which refused the whole certificate with
+        # "422 qr is required" — the send screen's own mapping defeated the
+        # fallback below. An empty value needs filling exactly like a missing
+        # one.
+        if not vn or out.get(vn):
+            continue
+        val = str(v.get('default_value') or '')
+        if not val and v.get('required'):
+            low = vn.lower()
+            if 'date' in low:
+                val = _utcnow().astimezone().strftime('%d %B %Y')
+            elif 'name' in low:
+                val = lookup['name']
+            elif 'qr' in low:
+                # A {{qr}} box is an ANCHOR: add_verify_qr paints the code
+                # over it, so whatever text goes here ends up printed
+                # underneath the image. Give it the invisible placeholder —
+                # it satisfies the API's required check and shows nothing.
+                val = '​'
+            elif 'id' in low:
+                val = cert_id or '​'
+            else:
+                val = '​'
+        out[vn] = val
     return out
 
 
-def _make_cert_id(event_title):
-    import uuid
-    prefix = (slugify(event_title)[:6] or 'WEB').upper()
-    return f"TIES-{prefix}-{uuid.uuid4().hex[:6].upper()}"
+def _make_cert_id(event_title, attempts=25):
+    """A verification ID for one webinar certificate — see webinar_app.certificates."""
+    from webinar_app.certificates import mint_certificate_id
+    return mint_certificate_id(event_title, attempts)
 
 
 @api_view(['GET'])
@@ -2878,8 +4146,9 @@ def webinar_meeting_guest_manage(request):
     Body: { event_key|event_pk, action: 'add'|'remove'|'sync', email?,
             notify?: bool }
 
-    'sync' invites every paid registrant who is missing — the repair for
-    anyone who paid before the meeting existed. 'notify' decides whether
+    'sync' invites every confirmed registrant who is missing — paid seats and
+    free seats (crew, 100% coupons, free webinars) alike — the repair for
+    anyone who registered before the meeting existed. 'notify' decides whether
     Google emails the person about the change; it defaults to off so a
     correction does not spam somebody who is already expecting to attend.
     """
@@ -3033,11 +4302,18 @@ def generate_webinar_meeting(request):
     })
 
 
-def _paid_registrant_emails(ev):
-    """Everyone who has paid for this webinar and not been refunded.
+def _confirmed_registrant_emails(ev):
+    """Everyone who holds a confirmed seat for this webinar.
 
-    A refunded registrant is deliberately excluded: they no longer hold a
-    ticket, so they should not be carried into the meeting.
+    That is anyone who paid (and was not fully refunded), anyone whose seat
+    was free — a crew member on the TIES-CREW coupon, a 100%-off coupon, or a
+    registration on a webinar with no price at all — matching what the
+    Analytics tab counts as "Paid / confirmed". Free seats are stored as
+    payment_required 0 with status 'free' (coupons) or no status at all (free
+    webinars). A pending, failed or refunded row holds no seat and is left out.
+
+    The guest list used to be built from paid rows only, so every crew member
+    was missing from every meeting.
     """
     if not turso_client.is_configured():
         return []
@@ -3048,7 +4324,9 @@ def _paid_registrant_emails(ev):
             rows = turso_client.execute(
                 """SELECT email, payment_status FROM registrations
                    WHERE (event_id=:k OR event_title=:k)
-                     AND payment_status IN ('paid','partially_refunded')""",
+                     AND (payment_status IN ('paid','partially_refunded','free')
+                          OR (COALESCE(payment_required,0)=0
+                              AND COALESCE(payment_status,'') IN ('','free')))""",
                 {'k': key},
             ) or []
         except turso_client.TursoError:
@@ -3062,7 +4340,8 @@ def _paid_registrant_emails(ev):
 
 
 def _backfill_meeting_guests(ev, send_update=False):
-    """Invite every paid registrant who is not already on the meeting.
+    """Invite every confirmed registrant (paid or free seat) who is not already
+    on the meeting.
 
     add_guest is a no-op for anyone already invited, so this is safe to run
     repeatedly. Returns how many were added.
@@ -3070,12 +4349,20 @@ def _backfill_meeting_guests(ev, send_update=False):
     if not ev.calendar_event_id:
         return 0
     from config import google_calendar
+    # One read of the live list up front: add_guest answers True for someone
+    # already invited, so counting its answers reported every confirmed seat
+    # as "added" (40 on a sync that actually added 14).
+    live = google_calendar.get_event_guests(ev.calendar_event_id) or {}
+    present = {(a.get('email') or '').strip().lower() for a in live.get('attendees') or []}
     added = 0
-    for email in _paid_registrant_emails(ev):
+    for email in _confirmed_registrant_emails(ev):
+        if email.strip().lower() in present:
+            continue
         try:
             if google_calendar.add_guest(ev.calendar_event_id, email,
                                          send_update=send_update):
                 added += 1
+                present.add(email.strip().lower())
         except Exception:  # noqa: BLE001
             logger.exception('Backfill could not add %s', email)
     return added
@@ -3112,9 +4399,24 @@ def payment_reminder(request):
     except Exception:
         name = ''
 
+    # Once per person per event. The site fires this on every abandoned or
+    # failed checkout, and someone who retries three times must not be nudged
+    # three times: the send log is the memory.
+    from accounts_app.models import EmailSendLog
+    event_key = slugify(event_title)[:200]
+    if EmailSendLog.objects.filter(recipient_email=email.lower(), context='payment_reminder',
+                                   event_key=event_key, status='sent').exists():
+        return Response({'status': 'already_sent', 'sent': False})
+
     website = getattr(dj_settings, 'WEBSITE_URL', 'https://tiesverse.com').rstrip('/')
     event_url = f"{website}/webinars/{slugify(event_title)}"
     sent = send_payment_reminder(email, name, event_title, event_url)
+    if sent:
+        EmailSendLog.objects.create(
+            recipient_email=email.lower(), recipient_name=name, template_key='payment_reminder',
+            template_name='Payment reminder', subject=f'Complete your payment: {event_title}'[:300],
+            context='payment_reminder', event_key=event_key, event_type='webinar',
+            status='sent', sent_by='website')
     return Response({'status': 'reminder_sent' if sent else 'skipped', 'sent': sent})
 
 
@@ -3277,3 +4579,410 @@ def webinar_registration_qr(request):
         name = slugify(obj.title or 'registration') or 'registration'
         res['Content-Disposition'] = f'attachment; filename="qr-{name}.png"'
     return res
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def webinar_certificates(request):
+    """GET ?event_key=&q=&limit=  ->  the certificate warehouse.
+
+    Every webinar certificate on record with the mails that carried it, per
+    event or searched by name / email / certificate id (with a per-person
+    count). Reads the tables that already exist — nothing new is stored.
+    """
+    from webinar_app import certificates as _wc
+    try:
+        limit = int(request.query_params.get('limit', 1000))
+    except (TypeError, ValueError):
+        limit = 1000
+    try:
+        return Response(_wc.warehouse(
+            event_key=str(request.query_params.get('event_key') or '').strip(),
+            q=str(request.query_params.get('q') or '').strip(), limit=limit))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception('certificate warehouse failed')
+        return Response({'error': f'Could not load certificates: {exc}'[:300]}, status=503)
+
+
+CERT_MAIL_KEY = 'custom_webinar_certificate'
+IST = __import__('zoneinfo').ZoneInfo('Asia/Kolkata')
+
+
+def _event_log_keys(ev):
+    """Every form under which this webinar's certificate mails were logged.
+    The log holds the title (the Emails tab and the worker, which cuts it at
+    120), a slug (older inline sends), and straight-vs-curly apostrophe
+    variants of the same title — so the match is by folded text, the same
+    rule the certificate module uses to tell events apart."""
+    from accounts_app.models import EmailSendLog
+    from webinar_app.certificates import same_event
+    seen = EmailSendLog.objects.filter(template_key=CERT_MAIL_KEY).values_list('event_key', flat=True).distinct()
+    return [k for k in set(seen) if k and same_event(k, ev.title)]
+
+
+def _certificate_delivery(ev, with_rows=True):
+    """Where this webinar's certificate mails stand, from the mail log: one
+    row per person (their latest attempt), counted as sent / skipped / bounced
+    / failed, plus the latest queued campaign's progress while it runs. Test
+    sends (TEST- numbers) are not counted."""
+    from accounts_app.models import EmailSendLog, EmailCampaign
+    from webinar_app.certificates import same_event
+    keys = _event_log_keys(ev)
+    qs = (EmailSendLog.objects.filter(template_key=CERT_MAIL_KEY, event_key__in=keys)
+          .exclude(certificate_id__startswith='TEST-')
+          .order_by('-sent_at', '-id')
+          .values('recipient_email', 'recipient_name', 'status', 'certificate_id', 'sent_at', 'error'))
+    latest = {}
+    for r in qs[:5000]:
+        em = (r['recipient_email'] or '').strip().lower()
+        if em and em not in latest:
+            latest[em] = r
+
+    def bucket(st):
+        st = (st or '').lower()
+        if st in ('sent', 'delivered'):
+            return 'sent'
+        if st in ('bounced', 'complained'):
+            return 'bounced'
+        if st == 'skipped':
+            return 'skipped'
+        return 'failed'
+
+    counts = {'sent': 0, 'bounced': 0, 'failed': 0, 'skipped': 0}
+    rows = []
+    for em, r in latest.items():
+        b = bucket(r['status'])
+        counts[b] += 1
+        rows.append({'email': em, 'name': r['recipient_name'] or '', 'status': b,
+                     'certificate_id': r['certificate_id'] or '',
+                     'sent_at': r['sent_at'].isoformat() if r['sent_at'] else '',
+                     'reason': (r['error'] or '')[:200]})
+    order = {'failed': 0, 'bounced': 1, 'skipped': 2, 'sent': 3}
+    rows.sort(key=lambda x: (order[x['status']], x['name'].lower(), x['email']))
+
+    # The latest certificate campaign for THIS webinar — matched by folded
+    # title too, so a send queued seconds ago (nothing logged yet) still shows
+    # its progress. An event with no campaign gets None, never someone else's.
+    camp = None
+    for c in EmailCampaign.objects.filter(job_config__tpl_key=CERT_MAIL_KEY).order_by('-id')[:300]:
+        if same_event((c.job_config or {}).get('event_key'), ev.title):
+            camp = c
+            break
+    campaign = None
+    if camp is not None:
+        campaign = {
+            'id': camp.id, 'status': camp.status,
+            'active': camp.status in ('queued', 'running'),
+            'recipient_count': camp.recipient_count, 'processed_count': camp.processed_count,
+            'sent_count': camp.sent_count, 'failed_count': camp.failed_count, 'skipped_count': camp.skipped_count,
+            'created_at': camp.created_at.isoformat() if camp.created_at else '',
+            'updated_at': camp.updated_at.isoformat() if camp.updated_at else '',
+        }
+    last = max((r['sent_at'] for r in latest.values() if r['sent_at']), default=None)
+    return {'total': len(latest), **counts,
+            'last_sent_at': last.isoformat() if last else '',
+            'campaign': campaign, 'rows': rows if with_rows else []}
+
+
+def _custom_reminder_payload(ev):
+    """Serializable custom reminder history for one hosted session."""
+    from webinar_app.joining_email import event_start
+
+    start = event_start(ev)
+    rows = (WebinarReminderSchedule.objects.using('turso_db')
+            .filter(event_id=ev.id).order_by('scheduled_for', 'id'))
+    return [
+        {
+            'id': row.id,
+            'scheduled_for': row.scheduled_for.isoformat(),
+            'status': row.status,
+            'sent_at': row.sent_at.isoformat() if row.sent_at else '',
+            'sent_count': row.sent_count,
+            'failed_count': row.failed_count,
+            'note': row.note or '',
+            'created_by': row.created_by or '',
+            'lead_minutes': max(0, round((start - row.scheduled_for).total_seconds() / 60)) if start else None,
+        }
+        for row in rows
+    ]
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('send_emails')
+def webinar_custom_reminders(request):
+    """Schedule or cancel one persisted, per-webinar reminder."""
+    from django.utils import timezone as _tz
+    from django.utils.dateparse import parse_datetime
+    from webinar_app.joining_email import event_start
+
+    data = request.data or {}
+    ev = _find_event_registration(str(data.get('event_key') or '').strip(), data.get('event_pk'))
+    if ev is None:
+        return Response({'error': 'Webinar not found.'}, status=404)
+    action_name = str(data.get('action') or 'schedule').strip().lower()
+
+    if action_name == 'cancel':
+        try:
+            reminder_id = int(data.get('reminder_id'))
+        except (TypeError, ValueError):
+            return Response({'error': 'Choose a reminder to cancel.'}, status=400)
+        rows = WebinarReminderSchedule.objects.using('turso_db').filter(
+            id=reminder_id, event_id=ev.id,
+        )
+        if not rows.exists():
+            return Response({'error': 'Reminder not found.'}, status=404)
+        cancelled = rows.filter(status__in=[
+            WebinarReminderSchedule.STATUS_SCHEDULED,
+            WebinarReminderSchedule.STATUS_PARTIAL,
+        ]).update(
+            status=WebinarReminderSchedule.STATUS_CANCELLED,
+            note='Cancelled by an administrator.',
+            claimed_at=None,
+            updated_at=_tz.now(),
+        )
+        if not cancelled:
+            return Response({'error': 'This reminder has already started or finished.'}, status=409)
+        return Response({'custom_reminders': _custom_reminder_payload(ev)})
+
+    if action_name != 'schedule':
+        return Response({'error': 'Unknown reminder action.'}, status=400)
+    start = event_start(ev)
+    if start is None:
+        return Response({'error': 'Add a valid event date and time first.'}, status=400)
+    raw = str(data.get('scheduled_for') or '').strip()
+    scheduled_for = parse_datetime(raw)
+    if scheduled_for is None:
+        return Response({'error': 'Choose a valid send date and time.'}, status=400)
+    if _tz.is_naive(scheduled_for):
+        scheduled_for = _tz.make_aware(scheduled_for, IST)
+    scheduled_for = scheduled_for.astimezone(datetime.timezone.utc)
+    now = _tz.now()
+    if scheduled_for <= now:
+        return Response({'error': 'The send time must be in the future.'}, status=400)
+    if scheduled_for >= start - datetime.timedelta(minutes=5):
+        return Response({'error': 'Schedule the reminder at least 5 minutes before the event starts.'}, status=400)
+
+    active = WebinarReminderSchedule.objects.using('turso_db').filter(
+        event_id=ev.id,
+        status__in=[WebinarReminderSchedule.STATUS_SCHEDULED,
+                    WebinarReminderSchedule.STATUS_SENDING,
+                    WebinarReminderSchedule.STATUS_PARTIAL],
+    )
+    if active.count() >= 10:
+        return Response({'error': 'This webinar already has 10 active custom reminders.'}, status=400)
+    minute_start = scheduled_for.replace(second=0, microsecond=0)
+    if active.filter(scheduled_for__gte=minute_start,
+                     scheduled_for__lt=minute_start + datetime.timedelta(minutes=1)).exists():
+        return Response({'error': 'A reminder is already scheduled for that minute.'}, status=409)
+
+    user_label = ''
+    try:
+        user_label = request.user.get_full_name().strip() or request.user.get_username()
+    except Exception:  # noqa: BLE001
+        user_label = str(request.user)
+    WebinarReminderSchedule.objects.using('turso_db').create(
+        event_id=ev.id,
+        event_title=ev.title,
+        scheduled_for=scheduled_for,
+        created_by=user_label[:200],
+    )
+    return Response({'custom_reminders': _custom_reminder_payload(ev)}, status=201)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+@require_webinar_cap('send_emails')
+def webinar_auto_certificates(request):
+    """GET ?event_key=  /  POST {event_key, enabled, audience, delay_hours, reset}
+
+    The webinar's automatic-certificate setting and where it stands: when the
+    send is due, whether it went, what it is waiting for.
+    """
+    from webinar_app.management.commands.send_webinar_certificates import due_at
+    data = request.data if request.method == 'POST' else request.query_params
+    ev = _find_event_registration(str(data.get('event_key') or '').strip(), data.get('event_pk'))
+    if ev is None:
+        return Response({'error': 'Webinar not found.'}, status=404)
+    if request.method == 'POST':
+        if 'enabled' in data:
+            ev.auto_certificates = bool(data.get('enabled'))
+        if data.get('audience') in ('attended', 'confirmed'):
+            ev.auto_certificates_audience = data['audience']
+        if 'delay_hours' in data:
+            try:
+                ev.auto_certificates_delay_hours = max(0, min(168, int(data.get('delay_hours') or 0)))
+            except (TypeError, ValueError):
+                pass
+        if data.get('reset'):
+            # Arm it again (e.g. more people marked attended later): the queued
+            # send skips anyone who already received this certificate mail.
+            ev.auto_certificates_sent_at = None
+            ev.auto_certificates_note = ''
+        if 'attachments' in data:
+            from config.attachments import clean_metas
+            ev.auto_certificates_attachments = clean_metas(data.get('attachments'))
+        if 'reminders_paused' in data:
+            ev.reminders_paused = bool(data.get('reminders_paused'))
+        ev.save(update_fields=['auto_certificates', 'auto_certificates_audience', 'auto_certificates_delay_hours',
+                               'auto_certificates_sent_at', 'auto_certificates_note',
+                               'auto_certificates_attachments', 'reminders_paused'])
+        if data.get('test_email'):
+            # A test of the automatic mail: that person's name on the certificate,
+            # the extra PDF(s), a TEST number, nothing recorded.
+            from webinar_app.management.commands.send_webinar_certificates import run_broadcast
+            if not ev.certificate_template_id:
+                return Response({'error': 'Assign a certificate template first (Details tab).'}, status=400)
+            result = run_broadcast(ev, 'attended', test_email=str(data.get('test_email')).strip().lower(),
+                                   test_name=str(data.get('test_name') or '').strip() or 'Test Name')
+            if result.get('error'):
+                return Response({'error': result['error']}, status=422)
+            request._test_result = {'test_sent': bool(result.get('sent')), 'test_to': result.get('to', '')}
+        if data.get('send_now'):
+            # The admin's own decision to send the certificates right away,
+            # due or not — the same queued send the job would run.
+            from webinar_app.management.commands.send_webinar_certificates import run_broadcast
+            from django.utils import timezone as _tz
+            aud = 'attended' if ev.auto_certificates_audience != 'confirmed' else ('paid' if int(ev.price or 0) > 0 else 'all')
+            if not ev.certificate_template_id:
+                return Response({'error': 'Assign a certificate template first (Details tab).'}, status=400)
+            result = run_broadcast(ev, aud)
+            if result.get('error'):
+                return Response({'error': result['error']}, status=502)
+            total = result.get('total', 0)
+            note = (f'Sent now on {_tz.now().astimezone(IST):%d %b %Y %H:%M} to {total} '
+                    f'{"attendee" if aud == "attended" else "registrant"}{"" if total == 1 else "s"}')
+            if result.get('already_sent'):
+                note += f' ({result["already_sent"]} already had it)'
+            if not total and not result.get('already_sent'):
+                note = 'Send now: nobody to send to (' + ('nobody marked attended' if aud == 'attended' else 'nobody confirmed') + ')'
+            else:
+                ev.auto_certificates_sent_at = _tz.now()
+            ev.auto_certificates_note = note[:300]
+            ev.save(update_fields=['auto_certificates_sent_at', 'auto_certificates_note'])
+    attended = confirmed = 0
+    try:
+        attended = len(_load_event_registrants(ev.title, 'attended'))
+        confirmed = len(_load_event_registrants(ev.title, 'paid' if int(ev.price or 0) > 0 else 'all'))
+    except Exception:  # noqa: BLE001
+        pass
+    due = due_at(ev)
+    # The reminders, as rows the Automation panel can show: when each goes
+    # out and how many it already reached.
+    reminders = []
+    try:
+        from webinar_app.management.commands.send_webinar_reminders import WINDOWS
+        from webinar_app.joining_email import event_start
+        from accounts_app.models import EmailSendLog
+        start = event_start(ev)
+        labels = {'24h': 'Reminder - about 24 hours before', '1h': 'Reminder - about 1 hour before'}
+        for key, (lead, _tail) in WINDOWS.items():
+            sent = EmailSendLog.objects.filter(context=f'reminder_{key}', event_key=slugify(ev.title)[:200], status__in=['sent', 'delivered']).count()
+            reminders.append({'key': key, 'label': labels.get(key, key), 'at': (start - lead).isoformat() if start else '', 'sent_count': sent})
+    except Exception:  # noqa: BLE001
+        reminders = []
+    try:
+        from webinar_app.joining_email import event_start as _event_start
+        event_start_value = _event_start(ev)
+    except Exception:  # noqa: BLE001
+        event_start_value = None
+    return Response({
+        'enabled': bool(ev.auto_certificates),
+        'audience': ev.auto_certificates_audience,
+        'delay_hours': ev.auto_certificates_delay_hours,
+        'sent_at': ev.auto_certificates_sent_at.isoformat() if ev.auto_certificates_sent_at else '',
+        'note': ev.auto_certificates_note or '',
+        'due_at': due.isoformat() if due else '',
+        'event_start': event_start_value.isoformat() if event_start_value else '',
+        'meeting_start': ev.meeting_start.isoformat() if ev.meeting_start else '',
+        'meeting_duration_min': ev.meeting_duration_min,
+        'template_id': ev.certificate_template_id or '',
+        'template_name': ev.certificate_template_name or '',
+        'attended': attended, 'confirmed': confirmed,
+        'attachments': list(ev.auto_certificates_attachments or []),
+        'reminders_paused': bool(ev.reminders_paused),
+        'reminders': reminders,
+        'custom_reminders': _custom_reminder_payload(ev),
+        'delivery': _certificate_delivery(ev),
+        **(getattr(request, '_test_result', None) or {}),
+    })
+
+
+# ── the Join Page (public): tiesverse.com/join/<slug> ─────────────────────────
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@throttle_classes([__import__('webinar_app.join', fromlist=['JoinThrottle']).JoinThrottle])
+def join_info(request, slug):
+    """What the page shows: title, when, description, whether the button can
+    appear yet. No Meet link here — ever."""
+    from webinar_app import join as J
+    ev = J.find_by_slug(slug)
+    if ev is None:
+        return Response({'error': 'No such webinar.'}, status=404)
+    return Response(J.event_info(ev))
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([__import__('webinar_app.join', fromlist=['JoinThrottle']).JoinThrottle])
+def join_check(request, slug):
+    """{email} → the person's confirmed seat on THIS webinar (name, attended,
+    certificate) or one plain refusal. Registrations of other webinars do not
+    count, nor pending / failed / refunded rows."""
+    from webinar_app import join as J
+    ev = J.find_by_slug(slug)
+    if ev is None:
+        return Response({'error': 'No such webinar.'}, status=404)
+    email = str((request.data or {}).get('email') or '').strip().lower()
+    if not email or '@' not in email:
+        return Response({'ok': False, 'error': 'Enter the email you registered with.'}, status=400)
+    try:
+        seat = J.seat_for(ev, email)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('join_check failed for %s: %s', slug, exc)
+        return Response({'ok': False, 'error': 'Could not check right now. Please try again in a moment.'}, status=503)
+    if seat is None:
+        return Response({'ok': False, 'error': 'We could not find a confirmed seat for this email for this webinar.',
+                         'register_url': ev.register_url or ''})
+    return Response({'ok': True, **seat, **{'event': J.event_info(ev)}})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([__import__('webinar_app.join', fromlist=['JoinThrottle']).JoinThrottle])
+def join_click(request, slug):
+    """Join Now: a confirmed seat, inside the window (5 minutes before the
+    start until an hour after the scheduled end), a meeting that exists →
+    mark attended and hand back the meeting address to open."""
+    from django.utils import timezone as _tz
+    from webinar_app import join as J
+    ev = J.find_by_slug(slug)
+    if ev is None:
+        return Response({'error': 'No such webinar.'}, status=404)
+    email = str((request.data or {}).get('email') or '').strip().lower()
+    try:
+        seat = J.seat_for(ev, email) if email else None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('join_click check failed for %s: %s', slug, exc)
+        return Response({'ok': False, 'error': 'Could not check right now. Please try again.'}, status=503)
+    if seat is None:
+        return Response({'ok': False, 'error': 'We could not find a confirmed seat for this email for this webinar.'}, status=403)
+    start, end, open_from, open_until = J.window_of(ev)
+    now = _tz.now()
+    if start is None:
+        return Response({'ok': False, 'error': 'This webinar has no start time yet.'}, status=409)
+    if now < open_from:
+        return Response({'ok': False, 'error': 'The session opens five minutes before the start.', 'open_from': open_from.isoformat()}, status=409)
+    if now > open_until:
+        return Response({'ok': False, 'error': 'This session has ended.'}, status=409)
+    link = (ev.meeting_link or '').strip()
+    if not link:
+        return Response({'ok': False, 'error': 'The meeting is not ready yet. Please try again in a minute.'}, status=409)
+    try:
+        joined_at = J.mark_joined(ev, email)
+    except Exception as exc:  # noqa: BLE001
+        logger.error('join_click could not record attendance for %s / %s: %s', slug, email, exc)
+        joined_at = ''
+    return Response({'ok': True, 'meeting_link': link, 'attended_at': seat.get('attended_at') or joined_at,
+                     'name': seat.get('name') or ''})

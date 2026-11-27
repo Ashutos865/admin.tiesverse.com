@@ -440,3 +440,209 @@
     padding: 12px 18px;
   }
 }
+
+/* ── Custom openings ─────────────────────────────────────────────────────
+   Created from this screen rather than in code. Styled from the same tokens
+   as the built-in cards so the two read as one list, with only the actions
+   row marking them as editable. */
+
+.form-gate-detailed-heading .opening-new {
+    margin-left: auto;
+    padding: 8px 16px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--primary);
+    color: #fff;
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.form-gate-detailed-heading .opening-new:hover { filter: brightness(1.06); }
+
+.opening-error {
+    margin: 0 0 14px;
+    padding: 10px 14px;
+    border: 1px solid color-mix(in srgb, #b4472e 30%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, #b4472e 7%, var(--surface-container-lowest));
+    color: #b4472e;
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.opening-form {
+    margin: 0 0 18px;
+    padding: 18px;
+    border: 1px solid var(--outline-variant);
+    border-radius: 12px;
+    background: var(--surface-container-lowest);
+}
+.opening-row {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 14px;
+}
+@media (max-width: 640px) { .opening-row { grid-template-columns: 1fr; } }
+
+.opening-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.opening-form label > span {
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.opening-form label > span em {
+    font-style: normal;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    opacity: .75;
+}
+.opening-form input,
+.opening-form select,
+.opening-form textarea {
+    padding: 10px 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: 8px;
+    background: var(--surface-container-lowest);
+    color: var(--text-main);
+    font: inherit;
+    font-size: 0.875rem;
+}
+.opening-form textarea { resize: vertical; line-height: 1.5; }
+.opening-form input:focus,
+.opening-form select:focus,
+.opening-form textarea:focus {
+    outline: 2px solid var(--primary);
+    outline-offset: -1px;
+    border-color: transparent;
+}
+.opening-questions { margin-top: 14px; }
+
+.opening-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 16px;
+}
+.opening-actions button {
+    padding: 9px 18px;
+    border: 1px solid var(--outline-variant);
+    border-radius: 8px;
+    background: var(--surface-container-lowest);
+    color: var(--text-main);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.opening-actions .is-primary {
+    border-color: transparent;
+    background: var(--primary);
+    color: #fff;
+}
+.opening-actions button:disabled { opacity: .6; cursor: default; }
+
+.opening-hint {
+    margin: 12px 0 0;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+
+/* A custom opening is a POSITION card with an actions row. It keeps the base
+   card's horizontal layout — title and controls on one line — and grows only
+   enough for Edit/Delete underneath the title. */
+.form-gate-card.is-custom {
+    min-height: 92px;
+    align-items: center;
+}
+.opening-card-main {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.opening-card-main h3 { overflow-wrap: anywhere; }
+
+.opening-card-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 9px;
+}
+.opening-card-actions button {
+    padding: 5px 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: 6px;
+    background: var(--surface-container-lowest);
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: border-color 160ms ease, color 160ms ease;
+}
+.opening-card-actions button:hover { border-color: var(--primary); color: var(--primary); }
+.opening-card-actions .is-danger:hover { border-color: #b4472e; color: #b4472e; }
+
+/* Custom departments — a quieter secondary action beside "New opening". */
+.form-gate-detailed-heading .opening-new.is-ghost {
+    margin-left: auto;
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    color: var(--text-main);
+}
+.form-gate-detailed-heading .opening-new.is-ghost + .opening-new { margin-left: 8px; }
+.form-gate-detailed-heading .opening-new.is-ghost:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+    filter: none;
+}
+
+.custom-dept-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 16px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.custom-dept-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px 5px 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: 999px;
+    background: var(--surface-container-lowest);
+    color: var(--text-main);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+}
+.custom-dept-chip button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--surface-container);
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    line-height: 1;
+    cursor: pointer;
+}
+.custom-dept-chip button:hover { background: #b4472e; color: #fff; }

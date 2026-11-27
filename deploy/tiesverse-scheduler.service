@@ -1,0 +1,15 @@
+[Unit]
+Description=TiesVerse scheduler (all periodic jobs, one warm process)
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/admin
+EnvironmentFile=-/opt/admin/.env
+ExecStart=/opt/admin/.venv/bin/python manage.py run_scheduler
+Restart=always
+RestartSec=5
+# A fresh process once a day, so slow leaks in job code can never accumulate.
+RuntimeMaxSec=86400
+
+[Install]
+WantedBy=multi-user.target

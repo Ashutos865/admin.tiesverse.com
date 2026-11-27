@@ -1,55 +1,7 @@
 import { useState, useEffect, useRef, useContext } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
-  Award,
-  ChevronLeft,
-  Moon,
-  Search,
-  Sun,
-  BriefcaseBusiness,
-  Building2,
-  CalendarDays,
-  Database,
-  CheckSquare,
-  FileSpreadsheet,
-  FolderKanban,
-  ChevronDown,
-  ClipboardCheck,
-  ClipboardList,
-  FileText,
-  Fingerprint,
-  File,
-  Globe,
-  History,
-  Image,
-  Home,
-  LayoutDashboard,
-  LayoutGrid,
-  ListTree,
-  LogOut,
-  Mail,
-  Megaphone,
-  MessageSquare,
-  MonitorSmartphone,
-  Radar,
-  PackageOpen,
-  Server,
-  Shield,
-  Tag,
-  TicketPercent,
-  ShieldCheck,
-  UserCheck,
-  Users,
-  Video,
-  Wallet,
-  X,
-  Image as ImageIcon,
-  Mic,
-  Inbox,
-  GraduationCap,
-  BookOpen,
-  BarChart3,
-} from 'lucide-react';
+  Award, BarChart3, Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, CheckSquare, ChevronDown, ChevronLeft, ClipboardCheck, ClipboardList, Database, File, FileSpreadsheet, FileText, Fingerprint, FolderKanban, Globe, GraduationCap, History, Home, Image, Image as ImageIcon, Inbox, LayoutDashboard, LayoutGrid, ListTree, LogOut, Mail, Megaphone, MessageSquare, Mic, MonitorSmartphone, Moon, PackageOpen, Radar, Search, Server, Shield, ShieldCheck, Sun, Tag, TicketPercent, UserCheck, Users, Video, Wallet, X, QrCode,} from 'lucide-react';
 import { usePermissions } from '../../context/PermissionContext';
 import { useMe } from '../../context/MeContext';
 import { AuthContext } from '../../context/AuthContext';
@@ -120,13 +72,17 @@ export const portals = [
       { name: 'Team Members',       path: '/tiesverse/team_members', icon: Users,           perms: ['view_teammember', 'add_teammember', 'change_teammember', 'delete_teammember'] },
       { name: 'Media Showcase',     path: '/tiesverse/media-showcase', icon: ImageIcon,    perms: [] },
       { name: 'Research Page',      path: '/tiesverse/research-page', icon: BookOpen,      perms: [] },
+      // Advisory members and admin-granted members only (blogAccess !== 'none').
+      { name: 'Blogs',              path: '/tiesverse/blogs',         icon: BookOpen,      perms: [], blog: true },
       { name: 'Tech Products',      path: '/tiesverse/tech-products', icon: LayoutGrid,     perms: [] },
       { name: 'Brands / Mastheads', path: '/tiesverse/brands',       icon: LayoutGrid,     perms: [] },
       { name: 'Website Images',     path: '/tiesverse/website-images', icon: ImageIcon,     perms: [] },
       { name: 'Podcasts',           path: '/tiesverse/podcasts',       icon: Mic,           perms: [] },
       { name: 'Messages',           path: '/tiesverse/messages',       icon: Inbox,         perms: [] },
+      { name: 'Subscribers',        path: '/tiesverse/subscribers',    icon: Users,         perms: [] },
       { name: 'Talent Pool',        path: '/tiesverse/talent-pool',    icon: GraduationCap, perms: [] },
       { name: 'Data API',           path: '/tiesverse/data-api',     icon: Database,        perms: [], advisoryOnly: true },
+      { name: 'RSVP Guest List',   path: '/tiesverse/rsvp-guests',  icon: QrCode,          perms: [], advisoryOnly: true },
     ],
   },
   {
@@ -139,14 +95,17 @@ export const portals = [
       'view_enrollment', 'add_enrollment', 'change_enrollment',
       'view_offerletter', 'add_offerletter', 'change_offerletter', 'delete_offerletter',
       'view_onboardingsubmission', 'add_onboardingsubmission', 'change_onboardingsubmission',
+      'career_portal',   // put in the token for a Career Portal access grant (career_app/career_access.py)
     ],
     links: [
       { name: 'Dashboard',           path: '/career/dashboard',    icon: LayoutDashboard,   perms: [] },
       { name: 'Position Tracker',    path: '/career/positions',    icon: BriefcaseBusiness, perms: ['view_position'] },
       { name: 'Application Tracker', path: '/career/applications', icon: FileText,          perms: ['view_enrollment'] },
       { name: 'Offer Letters',       path: '/career/offers',       icon: Mail,              perms: ['view_offerletter'] },
-      { name: 'Form Gates',          path: '/career/form_gates',   icon: CheckSquare,       perms: ['view_onboardingsubmission', 'change_onboardingsubmission'] },
-      { name: 'Onboarding',          path: '/career/onboarding',   icon: ClipboardCheck,    perms: ['view_onboardingsubmission'] },
+      { name: 'Form Gates',          path: '/career/form_gates',   icon: CheckSquare,       perms: ['view_onboardingsubmission', 'change_onboardingsubmission', 'career_form_gates'] },
+      { name: 'Onboarding',          path: '/career/onboarding',   icon: ClipboardCheck,    perms: ['view_onboardingsubmission', 'career_onboarding'] },
+      // Superusers (and the Career lead, by URL) grant the capabilities above.
+      { name: 'Portal Access',       path: '/career/access',       icon: ShieldCheck,       perms: [], superuserOnly: true },
     ],
   },
   {
@@ -165,6 +124,8 @@ export const portals = [
     icon: UserCheck,
     firstPath: '/hr/team',
     perms: [
+      // put in the token for an HR Portal access grant (career_app/hr_access.py)
+      'hr_portal',
       'view_onboardingsubmission',
       'view_hrdepartment', 'add_hrdepartment', 'change_hrdepartment', 'delete_hrdepartment',
       'view_attendancerecord', 'add_attendancerecord', 'change_attendancerecord',
@@ -182,6 +143,7 @@ export const portals = [
       { name: 'Attendance',      path: '/hr/attendance',  icon: CalendarDays,      perms: ['view_attendancerecord', 'add_attendancerecord', 'change_attendancerecord'] },
       { name: 'Leave',           path: '/hr/leave',       icon: ClipboardList,     perms: ['view_leaverequest'] },
       { name: 'Offboarding',     path: '/hr/offboarding', icon: LogOut,            perms: ['view_offboardingrequest'] },
+      { name: 'Probation & Terms', path: '/hr/tenure',    icon: CalendarDays,      perms: [] },
       { name: 'Tasks',           path: '/hr/tasks',       icon: MonitorSmartphone, perms: ['view_task'] },
       { name: 'New Signups',     path: '/hr/signups',     icon: Users,             perms: ['add_onboardingsubmission'] },
       { name: 'Policies',        path: '/hr/policies',    icon: FileText,          scopeAll: true },
@@ -206,19 +168,17 @@ export const portals = [
     label: 'Webinar Portal',
     icon: Video,
     firstPath: '/webinar/dashboard',
-    perms: [
-      'view_webinarevent', 'add_webinarevent', 'change_webinarevent',
-      'view_registrationform', 'view_calendarevent',
-      'view_eventregistration', 'add_eventregistration',
-      'view_eventspeaker', 'add_eventspeaker',
-    ],
+    // Gated on webinar capabilities, not Django model permissions — see
+    // hasWebinarAccess below for why those two disagreed.
+    webinarAccess: true,
     links: [
       { name: 'Dashboard',            path: '/webinar/dashboard',          icon: LayoutDashboard, perms: [] },
       { name: 'Events',               path: '/webinar/events',             icon: CalendarDays,    perms: ['view_event', 'add_event', 'change_event', 'delete_event'] },
-      { name: 'Webinars & Workshops', path: '/webinar/webinars-workshops', icon: Video,           perms: ['view_eventregistration', 'add_eventregistration'] },
-      { name: 'Speakers',             path: '/webinar/event_speakers',     icon: Users,           perms: ['view_eventspeaker', 'add_eventspeaker'] },
-      { name: 'Registrations',        path: '/webinar/registrations',      icon: FileText,        perms: ['view_registrationform'] },
-      { name: 'Master Sheet',          path: '/webinar/master-sheet',       icon: Users,           perms: ['view_registrationform'] },
+      { name: 'Webinars & Workshops', path: '/webinar/webinars-workshops', icon: Video,           webinarAccess: true },
+      { name: 'Speakers',             path: '/webinar/event_speakers',     icon: Users,           webinarAccess: true },
+      { name: 'Registrations',        path: '/webinar/registrations',      icon: FileText,        webinarAccess: true },
+      { name: 'Master Sheet',          path: '/webinar/master-sheet',       icon: Users,           webinarAccess: true },
+      { name: 'Certificates',         path: '/webinar/certificates',       icon: Award,           webinarAccess: true },
       { name: 'Coupons',              path: '/webinar/coupons',            icon: TicketPercent,   perms: ['view_webinarevent'] },
       // Superadmins see the entry; portal leads reach it by URL and the page
       // checks can_grant itself, so nobody else can use it either way.
@@ -237,7 +197,7 @@ export const portals = [
       { name: 'Media',              path: '/wordpress/media',      icon: Image,            perms: [], superuserOnly: true },
       { name: 'Categories & Tags',  path: '/wordpress/taxonomies', icon: Tag,              perms: [], superuserOnly: true },
       { name: 'Comments',           path: '/wordpress/comments',   icon: MessageSquare,    perms: [], superuserOnly: true },
-      { name: 'Users',              path: '/wordpress/users',      icon: Users,            perms: [], superuserOnly: true },
+      { name: 'Authors',            path: '/wordpress/users',      icon: Users,            contentAccess: true },
       { name: 'Website Navigation', path: '/wordpress/navigation', icon: LayoutGrid,       perms: [], superuserOnly: true },
       { name: 'Blog Menu',          path: '/wordpress/blog-menu',  icon: ListTree,         perms: [], superuserOnly: true },
     ],
@@ -273,6 +233,11 @@ export const portals = [
     calendarAccess: true,
     links: [
       { name: 'Calendar', path: '/content/calendar', icon: CalendarDays, calendarAccess: true },
+      { name: 'Workload', path: '/content/calendar?view=workload', icon: BarChart3, calendarAccess: true },
+      { name: 'Social Publishing', path: '/content/social', icon: Video, perms: [], superuserOnly: true },
+      { name: 'Notifications', path: '/content/notifications', icon: Bell, perms: [], superuserOnly: true },
+      // Superusers (and the Content lead, by URL) grant who may edit the board.
+      { name: 'Portal Access', path: '/content/access', icon: ShieldCheck, perms: [], superuserOnly: true },
     ],
   },
   {
@@ -309,6 +274,9 @@ export const portals = [
       { name: 'User Management', path: '/accounts/users',           icon: Users,     perms: [],                          superuserOnly: true },
       { name: 'Permissions',     path: '/accounts/permissions',     icon: Shield,    perms: ['can_delegate_permissions'] },
       { name: 'Email Templates', path: '/accounts/email-templates', icon: Mail,      perms: [],                          superuserOnly: true },
+      // Which design every automatic document uses. Superadmin only: a
+      // certificate lands in somebody's permanent professional record.
+      { name: 'Certificate Automation', path: '/accounts/certificate-automation', icon: ShieldCheck, perms: [], superuserOnly: true },
       { name: 'Profile',         path: '/accounts/settings',       icon: UserCheck, perms: [] },
     ],
   },
@@ -397,16 +365,24 @@ function ProfileCard({ collapsed, onNavigate }) {
 
 const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
   const { hasAnyPermission, isSuperuser } = usePermissions();
-  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleAccess, nimbleAccess, mailAccess, contentAccess, financeAccess } = useMe();
+  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleAccess, nimbleAccess, mailAccess, contentAccess, financeAccess, blogAccess, webinarAccess } = useMe();
   // Content writers/leads (or superusers) may see Articles & Reports.
   const hasArticleAccess = isSuperuser || articleAccess === 'full' || articleAccess === 'draft';
   // Nimble-department members (or superusers/org-wide staff) may see Nimble Monitor.
   const hasNimbleAccess = isSuperuser || nimbleAccess === 'full';
   const hasMailAccess = isSuperuser || mailAccess === 'admin' || mailAccess === 'user';
-  const hasCalendarAccess = isSuperuser || contentAccess === 'full' || contentAccess === 'member';
+  const hasCalendarAccess = isSuperuser || contentAccess === 'full' || contentAccess === 'member' || contentAccess === 'assignee';
   // Money: advisory, the Finance department, or a superadmin. Explicitly NOT
   // team leads, HR, or ordinary members.
   const hasFinanceAccess = isSuperuser || ['admin', 'finance', 'advisory'].includes(financeAccess);
+  /* The webinar portal, decided by the same capabilities the webinar API
+     enforces rather than by Django model permissions.
+     Those are two different systems, and they disagreed: the webinar lead of
+     the department had every capability the API recognises and still could not
+     see the menu item, because nobody had separately ticked
+     view_eventregistration for her. Anyone the API lets in now sees the menu. */
+  const webinarCaps = Array.isArray(webinarAccess) ? webinarAccess : [];
+  const hasWebinarAccess = isSuperuser || webinarCaps.length > 0;
 
   // Which portal folder is expanded. Follows the current page by default, but the
   // user can freely open/collapse any folder by clicking its header.
@@ -455,6 +431,7 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
     if (portal.mailAccess) return hasMailAccess;
     if (portal.calendarAccess) return hasCalendarAccess;
     if (portal.financeAccess) return hasFinanceAccess;
+    if (portal.webinarAccess) return hasWebinarAccess;
     if (portal.advisoryOnly) return isSuperuser || isAdvisory;
     if (portal.advisoryOrLead) return isSuperuser || isAdvisory || isLead;
     if (portal.perms === null) return isSuperuser;
@@ -468,7 +445,10 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
     if (link.mailAccess) return hasMailAccess;
     if (link.calendarAccess) return hasCalendarAccess;
     if (link.financeAccess) return hasFinanceAccess;
+    if (link.webinarAccess) return hasWebinarAccess;
     if (link.superuserOnly) return isSuperuser;
+    // Blogs: Advisory, or a member an admin has granted (server-decided tier).
+    if (link.blog) return isSuperuser || (blogAccess && blogAccess !== 'none');
     if (link.advisoryOnly) return isSuperuser || isAdvisory;
     if (link.advisoryOrLead) return isSuperuser || isAdvisory || isLead;
     if (link.scopeAll) return isSuperuser || scope === 'all';

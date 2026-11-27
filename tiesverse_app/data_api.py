@@ -7,6 +7,7 @@ security boundary (scope + origin + expiry + single-use); CORS is opened for
 these paths by DataApiCorsMiddleware.
 """
 import datetime
+import logging
 import re
 
 from django.core import signing
@@ -21,6 +22,8 @@ from rest_framework.response import Response
 
 from career_app import access
 from .models import DataStore, DataApiKey, DataRecord, DataSequence
+
+logger = logging.getLogger(__name__)
 
 HONEYPOT_FIELD = '_hp'
 WRITE_RATE_PER_MIN = 60
@@ -166,9 +169,119 @@ def _write(request, store):
     if errors:
         return _err('Validation failed.', 422, fields=errors)
 
+    cfg = store.notify or {}
+
+    # One registration per person. Checked before the write, so a duplicate
+    # never becomes a record that somebody has to find and delete later, and
+    # never triggers a second confirmation mail.
+    uniq = cfg.get('unique_column') or ''
+    if uniq:
+        val = str(data.get(uniq) or '').strip()
+        if val and DataRecord.objects.filter(store=store, **{f'data__{uniq}__iexact': val}).exists():
+            return _err('This email address has already been registered.', 409, field=uniq)
+
+        # ...and the other direction: somebody already named as a guest must
+        # not then register on their own. This was the open half of the rule -
+        # the check above only looked at other people's OWN addresses - and it
+        # is how three people ended up holding two seats each: added as a plus
+        # one, then registering themselves minutes later.
+        gcol_pre = cfg.get('guest_email_column') or ''
+        if val and gcol_pre and DataRecord.objects.filter(
+                store=store, **{f'data__{gcol_pre}__iexact': val}).exists():
+            return _err(
+                'You have already been registered as a guest by someone else, '
+                'so your seat is confirmed. Please check your email for the '
+                'entry pass — there is no need to register again.',
+                409, field=uniq)
+
+    # A plus one has to be a SECOND person. Without these checks the same
+    # address could take two seats: register yourself, then name yourself
+    # again as your own guest. The guest address is never OTP-verified (the
+    # guest is not the one filling the form), so it is the only thing standing
+    # between one person and two invitations.
+    gcol = cfg.get('guest_email_column') or ''
+    gname_col = cfg.get('guest_name_column') or ''
+    if gcol:
+        gval = str(data.get(gcol) or '').strip()
+        gname = str(data.get(gname_col) or '').strip() if gname_col else ''
+
+        if gval:
+            # Same address as the person registering.
+            own = str(data.get(uniq) or '').strip() if uniq else ''
+            if own and gval.lower() == own.lower():
+                return _err('Your guest must have a different email address from your own.',
+                            409, field=gcol)
+
+            # Already registered in their own right.
+            if uniq and DataRecord.objects.filter(
+                    store=store, **{f'data__{uniq}__iexact': gval}).exists():
+                return _err('That guest has already registered separately.', 409, field=gcol)
+
+            # Already named as somebody else's guest.
+            if DataRecord.objects.filter(
+                    store=store, **{f'data__{gcol}__iexact': gval}).exists():
+                return _err('That guest has already been added by another attendee.',
+                            409, field=gcol)
+
+        # A named guest with no address cannot be sent a pass, and would arrive
+        # at the door as a seat nobody can identify.
+        elif gname:
+            return _err('Please give your guest\'s email address.', 422, field=gcol)
+
+    # The seat limit. Checked on the server because a limit enforced only in
+    # the page is not a limit: the endpoint can be posted to directly. The
+    # incoming submission is counted for the seats it would take, so the last
+    # place cannot be taken by someone bringing a guest.
+    # Past the cap the booking is still TAKEN, but as a waiting list entry:
+    # the details are kept, no seat is held, and the record is marked so that
+    # nothing downstream treats it as confirmed. Turning people away at the
+    # form loses the one thing worth having from a full event - a list of the
+    # people who wanted in.
+    waitlisted = False
+    cap = int(cfg.get('capacity') or 0)
+    if cap:
+        wants = 2 if (gname_col and str(data.get(gname_col) or '').strip()) else 1
+        if _seats_taken(store, cfg) + wants > cap:
+            if not cfg.get('waitlist'):
+                return _err('Registrations are closed: the event is now full.', 409)
+            waitlisted = True
+
+    # An address the store insists on having verified. Checked here, before the
+    # record exists, so an unverified submission is refused rather than stored
+    # and cleaned up later.
+    if cfg.get('require_otp'):
+        col = cfg.get('email_column') or ''
+        addr = str(data.get(col) or '').strip()
+        from tiesverse_app.otp_views import verify_token
+        if not verify_token(str(request.data.get('otp_token') or ''), 'email', addr, purpose='verify'):
+            return _err('Please verify your email address first.', 403, field=col)
+        data.pop('otp_token', None)
+
+    if waitlisted:
+        # Stamped on the record itself, so the door list, any export and every
+        # later query can tell a held seat from a hopeful one without having
+        # to recompute who was inside the cap at the time.
+        data['waitlisted'] = True
+        data['waitlist_note'] = 'Booked after the hall was full. No seat held, no pass issued.'
+
     rec = DataRecord.objects.create(store=store, data=data, ip=_client_ip(request))
     DataApiKey.objects.filter(pk=key.id).update(records_count=(key.records_count or 0) + 1, last_used_at=timezone.now())
-    return Response({'ok': True, 'id': rec.id, 'created_at': rec.created_at.isoformat()}, status=201)
+    # A waiting list entry gets NO confirmation and NO entry pass: both say
+    # "you are coming", and they are not. They are told on the page instead,
+    # where the message can be honest about what has and has not happened.
+    if waitlisted:
+        # Not the confirmation and not a pass - a note saying the details are
+        # held and no seat is. Silence here is what makes somebody travel to a
+        # hall that cannot take them.
+        from .rsvp_pass import send_waitlist_note
+        mailed = send_waitlist_note(store, rec)
+        guest_mailed = False
+    else:
+        mailed = _send_receipt(store, rec)
+        guest_mailed = _send_guest_note(store, rec)
+    return Response({'ok': True, 'id': rec.id, 'created_at': rec.created_at.isoformat(),
+                     'receipt_sent': mailed, 'guest_notified': guest_mailed,
+                     'waitlisted': waitlisted}, status=201)
 
 
 def _read(request, store):
@@ -178,6 +291,223 @@ def _read(request, store):
     key.last_used_at = timezone.now()
     key.save(update_fields=['last_used_at'])
     return Response(_paginate(store, request))
+
+
+# ── receipt mail ─────────────────────────────────────────────────────────────
+NOTIFY_MAX_PARAGRAPHS = 8
+NOTIFY_MAX_ROWS = 10
+
+
+def _clean_notify(raw):
+    """The store's receipt settings, reduced to what is understood.
+
+    Anything unrecognised is dropped rather than stored, so the mail can only
+    ever contain fields that are rendered on purpose.
+    """
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    text = lambda v, cap: str(v or '').strip()[:cap]
+    out = {
+        'enabled': bool(raw.get('enabled')),
+        'email_column': text(raw.get('email_column'), 60),
+        'name_column': text(raw.get('name_column'), 60),
+        'subject': text(raw.get('subject'), 200),
+        'heading': text(raw.get('heading'), 200),
+        'paragraphs': [text(x, 1200) for x in (raw.get('paragraphs') or [])
+                       if text(x, 1200)][:NOTIFY_MAX_PARAGRAPHS],
+        'info_rows': [[text(r[0], 60), text(r[1], 300)] for r in (raw.get('info_rows') or [])
+                      if isinstance(r, (list, tuple)) and len(r) == 2 and text(r[0], 60)][:NOTIFY_MAX_ROWS],
+        'footer_note': text(raw.get('footer_note'), 400),
+        'reply_to': text(raw.get('reply_to'), 200),
+        # Require a verified email before a record is accepted. The browser
+        # sends the signed token the OTP endpoint issued; a "verified: true"
+        # flag would be worth nothing, since the browser could invent it.
+        'require_otp': bool(raw.get('require_otp')),
+        # Attach an entry pass (a QR) to the receipt, so the guest arrives with
+        # their invitation already in their inbox.
+        'entry_pass': bool(raw.get('entry_pass')),
+        # One record per person. Which column identifies them, so a second
+        # submission is refused rather than quietly becoming a second seat.
+        'unique_column': text(raw.get('unique_column'), 60),
+        # A second person named on the record (a plus one) is told they are
+        # registered. They are NOT asked to verify, so this address is
+        # whatever the first person typed.
+        'guest_email_column': text(raw.get('guest_email_column'), 60),
+        'guest_name_column': text(raw.get('guest_name_column'), 60),
+        # A hard seat limit. 0 (the default) means no limit, so every store
+        # that does not ask for one behaves exactly as before. A plus one
+        # takes a seat, so the count is records + named guests.
+        'capacity': max(0, int(raw.get('capacity') or 0)),
+        # The hall's advertised size, which can be larger than the seats we
+        # actually sell: BRICS shows "out of 250" while booking stops at 210,
+        # keeping a reserve for guests who arrive without registering. 0 means
+        # "say nothing about a total", which is how every other store behaves.
+        # It is a LABEL only - nothing is ever counted against it.
+        'capacity_display': max(0, int(raw.get('capacity_display') or 0)),
+        # The seat count at which the public count starts being published.
+        # Below it the endpoint reports that the number is not being shown,
+        # so the page cannot leak how quiet an event is.
+        'capacity_notice': max(0, int(raw.get('capacity_notice') or 0)),
+        # Keep taking bookings past the cap as a waiting list instead of
+        # refusing them. Off by default, so every other store still closes
+        # its form when it is full.
+        'waitlist': bool(raw.get('waitlist')),
+        'guest_heading': text(raw.get('guest_heading'), 200),
+        'guest_paragraphs': [text(x, 1200) for x in (raw.get('guest_paragraphs') or [])
+                             if text(x, 1200)][:NOTIFY_MAX_PARAGRAPHS],
+    }
+    if out['reply_to'] and not _EMAIL.match(out['reply_to']):
+        out['reply_to'] = ''
+    return out
+
+
+def _seats_taken(store, cfg=None):
+    """Seats used: one per record, plus one for each named plus one.
+
+    The door counts a plus one as a seat because they occupy a chair, so the
+    website has to count the same way or the two will disagree about a full
+    room.
+    """
+    cfg = cfg if cfg is not None else (store.notify or {})
+    gname = cfg.get('guest_name_column') or ''
+    total = 0
+    for d in store.records.values_list('data', flat=True):
+        d = d or {}
+        # A waiting list entry is a record but NOT a seat. Counting them would
+        # push the total past the cap for ever, so the page would report
+        # nothing left however many people cancelled, and every later booking
+        # would be waitlisted even if the hall emptied.
+        if d.get('waitlisted'):
+            continue
+        total += 1
+        if gname and str(d.get(gname) or '').strip():
+            total += 1
+    return total
+
+
+def _fill(template, record, name):
+    """`{name}` and `{column_key}` in the store's wording, from this record.
+
+    Every substituted value is HTML-escaped: the record came from a public
+    form, and the mail is HTML. An unknown placeholder is left as written
+    rather than raising, so a typo in the wording cannot lose a receipt.
+    """
+    from html import escape
+
+    def sub(m):
+        k = m.group(1)
+        if k == 'name':
+            return escape(name)
+        v = record.get(k)
+        if v is None or isinstance(v, (dict, list)):
+            return m.group(0)
+        return escape(str(v))
+    return re.sub(r'\{([a-zA-Z][a-zA-Z0-9_]*)\}', sub, template)
+
+
+def _send_receipt(store, rec):
+    """Mail the person who submitted, in the house format. True if one went.
+
+    Never raises: the record is already saved, and a mail problem must not turn
+    a successful submission into an error on somebody's screen.
+
+    One receipt per address per store. A public form that mails whatever
+    address it is given is a way to make this server send mail to a stranger;
+    sending once per address keeps a repeated submission from becoming that.
+    """
+    try:
+        cfg = store.notify or {}
+        if not cfg.get('enabled'):
+            return False
+        col = cfg.get('email_column') or ''
+        to = str((rec.data or {}).get(col) or '').strip()
+        if not to or not _EMAIL.match(to):
+            return False
+        earlier = (DataRecord.objects.filter(store=store, **{f'data__{col}__iexact': to})
+                   .exclude(pk=rec.pk).exists())
+        if earlier:
+            return False
+
+        from html import escape
+        from config.email_utils import render_email, send_email
+        name = str((rec.data or {}).get(cfg.get('name_column') or '') or '').strip()
+        fill = lambda t: _fill(t, rec.data or {}, name)
+        html, text = render_email(
+            heading=fill(escape(cfg.get('heading') or 'We have received your submission')),
+            paragraphs=[fill(escape(x)) for x in (cfg.get('paragraphs') or [])],
+            info_rows=[(escape(a), fill(escape(b))) for a, b in (cfg.get('info_rows') or [])] or None,
+            footer_note=fill(escape(cfg.get('footer_note') or '')) or None,
+            preheader=fill(escape(cfg.get('heading') or '')) or None,
+        )
+        # A subject is a header: a line break in it, from a name typed into a
+        # public form, would let somebody add headers of their own.
+        subject = ' '.join(_fill_plain(cfg.get('subject') or store.name,
+                                       rec.data or {}, name).split())[:200]
+
+        # The entry pass travels with the confirmation: one mail to keep, and
+        # nothing to fetch later from a link that may have expired.
+        attach = None
+        if cfg.get('entry_pass'):
+            try:
+                from .rsvp_pass import make_pass, pass_png
+                attach = [('entry-pass.png', pass_png(make_pass(rec), box=8), 'png')]
+            except Exception as exc:  # noqa: BLE001 - a receipt still beats nothing
+                logger.warning('entry pass render failed for record %s: %s', rec.pk, exc)
+
+        return bool(send_email(to, subject, html, text_body=text,
+                               attachments=attach,
+                               reply_to=cfg.get('reply_to') or None))
+    except Exception as exc:  # noqa: BLE001 - the write already succeeded
+        logger.warning('data api receipt failed for store %s: %s', store.pk, exc)
+        return False
+
+
+def _send_guest_note(store, rec):
+    """Tell a named plus one that they are registered. True if one went.
+
+    This address was typed by somebody else and never verified, so it is held
+    to the same one-mail-per-address rule as the receipt: a form that mails
+    whoever it is given, repeatedly, is a way to aim this server at a stranger.
+    """
+    try:
+        cfg = store.notify or {}
+        col = cfg.get('guest_email_column') or ''
+        if not col or not cfg.get('guest_heading'):
+            return False
+        to = str((rec.data or {}).get(col) or '').strip()
+        if not to or not _EMAIL.match(to):
+            return False
+        if (DataRecord.objects.filter(store=store, **{f'data__{col}__iexact': to})
+                .exclude(pk=rec.pk).exists()):
+            return False
+
+        from html import escape
+        from config.email_utils import render_email, send_email
+        name = str((rec.data or {}).get(cfg.get('guest_name_column') or '') or '').strip()
+        fill = lambda t: _fill(t, rec.data or {}, name)
+        html, text = render_email(
+            heading=fill(escape(cfg['guest_heading'])),
+            paragraphs=[fill(escape(x)) for x in (cfg.get('guest_paragraphs') or [])],
+            info_rows=[(escape(a), fill(escape(b))) for a, b in (cfg.get('info_rows') or [])] or None,
+            footer_note=fill(escape(cfg.get('footer_note') or '')) or None,
+        )
+        subject = ' '.join(_fill_plain(cfg['guest_heading'], rec.data or {}, name).split())[:200]
+        return bool(send_email(to, subject, html, text_body=text,
+                               reply_to=cfg.get('reply_to') or None))
+    except Exception as exc:  # noqa: BLE001 - the write already succeeded
+        logger.warning('data api guest note failed for store %s: %s', store.pk, exc)
+        return False
+
+
+def _fill_plain(template, record, name):
+    """As _fill, but for a subject line: plain text, so nothing is escaped."""
+    def sub(m):
+        k = m.group(1)
+        if k == 'name':
+            return name
+        v = record.get(k)
+        return m.group(0) if v is None or isinstance(v, (dict, list)) else str(v)
+    return re.sub(r'\{([a-zA-Z][a-zA-Z0-9_]*)\}', sub, template)
 
 
 def sign_upload(store_id, name, ttl=UPLOAD_URL_TTL):
@@ -202,6 +532,60 @@ _CTYPES = {
     'webp': 'image/webp', 'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
     'gif': 'image/gif', 'pdf': 'application/pdf', 'txt': 'text/plain', 'csv': 'text/csv',
 }
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def data_capacity(request, slug):
+    """How many seats are left. Public, and deliberately says very little.
+
+    Below the notice threshold it reports show=False and no numbers at all, so
+    a quiet event cannot be read off the website. At or above it, the page is
+    told how many seats remain and nothing else: never who registered, never
+    how many records exist.
+    """
+    store = _get_store(slug)
+    if store is None:
+        return _err('Data store not found.', 404)
+
+    # A concluded event closes at the store boundary, not only in its page.
+    # Report that state explicitly so cached or alternate clients cannot keep
+    # presenting a registration form after writes have been disabled.
+    if not store.is_active:
+        res = Response({'show': False, 'full': True, 'closed': True})
+        res['Cache-Control'] = 'public, max-age=30'
+        return res
+
+    cfg = store.notify or {}
+    cap = int(cfg.get('capacity') or 0)
+    if not cap:
+        return Response({'show': False, 'full': False})
+
+    taken = _seats_taken(store, cfg)
+    # Seats left is always counted against the REAL cap, never the advertised
+    # one: the number has to reach zero at the same moment the form closes, or
+    # the page would still be offering seats nobody can book.
+    left = max(0, cap - taken)
+    notice = int(cfg.get('capacity_notice') or 0)
+    show = bool(notice and taken >= notice)
+    # 'full' alone cannot tell a page whether it may still take a booking: a
+    # full hall that keeps a waiting list and one that has closed look
+    # identical from here. 'closed' says which, so the page can stop offering
+    # a form the server would only refuse.
+    out = {'show': show, 'full': left <= 0,
+           'closed': bool(left <= 0 and not cfg.get('waitlist'))}
+    if show or left <= 0:
+        out['left'] = left
+        # The advertised total, for "N seats left out of 250". Omitted when
+        # unset, so pages that never asked for one are unaffected.
+        display = int(cfg.get('capacity_display') or 0)
+        if display:
+            out['of'] = display
+    res = Response(out)
+    # A short cache: the number moves slowly and the endpoint is public, so
+    # this keeps a burst of page loads off the database.
+    res['Cache-Control'] = 'public, max-age=30'
+    return res
 
 
 @api_view(['POST'])
@@ -423,12 +807,16 @@ def _collect(request, store):
                     return None, bad
                 payload, ctype, ext = _maybe_webp(f, spec)
                 safe = f'{secrets.token_hex(16)}.{ext}'
+                # Size is taken BEFORE the upload: `payload` may be the file
+                # object itself (streamed straight to R2), which has no len(),
+                # and after boto3 has read it the position is at the end.
+                size = len(payload) if isinstance(payload, (bytes, bytearray))                     else (getattr(f, 'size', 0) or 0)
                 try:
                     R2Storage().put_object(f'{R2_PREFIX}/{store.id}/{safe}', payload, ctype)
                 except Exception as e:  # noqa: BLE001
                     return None, _err(f'File upload failed: {e}', 502)
                 saved.append({
-                    'name': getattr(f, 'name', safe), 'size': len(payload),
+                    'name': getattr(f, 'name', safe), 'size': size,
                     'content_type': ctype, 'stored': safe,
                     # Unsigned; the reader mints a signed link when it serves this.
                     # trailing slash matters: the route has one, and a 301 can
@@ -505,7 +893,11 @@ def _maybe_webp(f, spec=None):
             f.seek(0)
     ext = (getattr(f, 'name', 'file').rsplit('.', 1)[-1] or 'bin')[:8].lower()
     f.seek(0)
-    return f.read(), ctype or 'application/octet-stream', ext
+    # Non-images are stored byte-for-byte, so the file object is returned
+    # rather than its contents: put_object streams it to R2. A form column can
+    # accept several files, and reading each one whole would put all of them
+    # on the heap at once.
+    return f, ctype or 'application/octet-stream', ext
 
 
 def _validate(columns, data):
@@ -613,7 +1005,8 @@ def _is_advisory(user):
 
 def _store_dict(s, with_counts=True):
     d = {'id': s.id, 'name': s.name, 'slug': s.slug, 'description': s.description,
-         'columns': s.columns or [], 'is_active': s.is_active, 'created_at': s.created_at.isoformat()}
+         'columns': s.columns or [], 'notify': s.notify or {},
+         'is_active': s.is_active, 'created_at': s.created_at.isoformat()}
     if with_counts:
         d['records'] = s.records.count()
         d['keys'] = s.api_keys.count()
@@ -675,6 +1068,7 @@ def data_stores(request):
     store = DataStore.objects.create(
         name=d['name'].strip()[:200], description=(d.get('description') or '')[:2000],
         columns=_clean_columns(d.get('columns')),
+        notify=_clean_notify(d.get('notify')),
         created_by_user=request.user if request.user.is_authenticated else None,
     )
     return Response(_store_dict(store), status=201)
@@ -698,6 +1092,8 @@ def data_store_detail(request, pk):
             store.description = (d['description'] or '')[:2000]
         if 'columns' in d:
             store.columns = _clean_columns(d['columns'])
+        if 'notify' in d:
+            store.notify = _clean_notify(d['notify'])
         if 'is_active' in d:
             store.is_active = bool(d['is_active'])
         store.save()

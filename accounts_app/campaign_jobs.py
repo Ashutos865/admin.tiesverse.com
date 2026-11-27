@@ -55,6 +55,15 @@ def _gs_run(pdf_bytes, opts):
                 pass
 
 
+def _dbl_braces(pattern):
+    """'certificate-{name}.pdf' → 'certificate-{{name}}.pdf'.
+
+    Filename patterns are stored with single braces, which render_tokens (a
+    {{token}} renderer) leaves untouched. Already-doubled braces are left
+    alone, so both spellings work."""
+    return re.sub(r'(?<!\{)\{(\w+)\}(?!\})', r'{{\1}}', str(pattern or ''))
+
+
 def compress_pdf(pdf_bytes, target_kb=600):
     """Shrink a PDF toward target_kb by progressively downsampling its images.
     Uses the least-aggressive tier that lands under the cap (best quality that
@@ -91,6 +100,20 @@ def _gen_base():
 def generator_get_template(template_id):
     with urlopen(f"{_gen_base()}/api/templates/{template_id}", timeout=30) as r:
         return json.loads(r.read())
+
+
+def generator_list_templates():
+    """Every certificate design the studio holds: [{id, name}, ...].
+
+    Used by the Certificate Automation page so a superadmin picks a design from
+    a list rather than pasting an id. The response shape has varied between
+    generator versions, so a bare list and a wrapped one are both accepted.
+    """
+    with urlopen(f"{_gen_base()}/api/templates", timeout=30) as r:
+        data = json.loads(r.read())
+    if isinstance(data, dict):
+        data = data.get('templates') or data.get('data') or []
+    return data if isinstance(data, list) else []
 
 
 def generator_original(template_id):
@@ -213,89 +236,223 @@ def _font_for(el):
     for c in candidates:
         if c in fonts:
             return fonts[c]
-    if bold and italic:
-        return 'Helvetica-BoldOblique'
-    if bold:
-        return 'Helvetica-Bold'
-    if italic:
-        return 'Helvetica-Oblique'
-    return 'Helvetica'
+    return _standard_font(fam, bold, italic)
 
 
-def overlay_values(pdf_bytes, text_elements, values, design_w, design_h):
-    """Draw the real variable values onto the generated certificate ourselves —
-    the external generator doesn't substitute {{tokens}} reliably, so we stamp
-    each placeholder element's text at its exact position/font/colour. Never
-    raises; returns the original PDF if anything goes wrong."""
+def _standard_font(family, bold, italic):
+    """reportlab's built-in faces for the generator's system families, so a
+    template laid out in Times or Courier is not silently drawn in Helvetica."""
+    fam = (family or '').lower()
+    if 'times' in fam:
+        return {(False, False): 'Times-Roman', (True, False): 'Times-Bold',
+                (False, True): 'Times-Italic', (True, True): 'Times-BoldItalic'}[(bold, italic)]
+    base = 'Courier' if 'courier' in fam else 'Helvetica'
+    return base + {(False, False): '', (True, False): '-Bold',
+                   (False, True): '-Oblique', (True, True): '-BoldOblique'}[(bold, italic)]
+
+
+def _rgb_from_hex(value, default=(0, 0, 0)):
     try:
+        from reportlab.lib.colors import HexColor
+        return HexColor(value or '#000000')
+    except Exception:  # noqa: BLE001
+        from reportlab.lib.colors import Color
+        return Color(*default)
+
+
+def fitted_font_size(text_lines, font, size, inner_w, char_space=0.0, floor=7.0):
+    """The one fit rule: shrink in 0.5 pt steps until the widest line fits the
+    room the element has, never below the floor. Mirrored in the editor
+    (certificateTextObjects.fittedFontSize) so the studio shows the size the
+    PDF will carry."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    def widest(fs):
+        return max((stringWidth(line.replace('\u00a0', ' '), font, fs) + char_space * max(0, len(line) - 1))
+                   for line in text_lines)
+
+    fs = float(size)
+    if not inner_w:
+        return fs
+    while fs > floor and widest(fs) > inner_w:
+        fs -= 0.5
+    return fs
+
+
+def overlay_values(pdf_bytes, text_elements, values, design_w, design_h, draw_static=True):
+    """Draw the template's elements onto the blank certificate — THE renderer.
+
+    Every path that issues a certificate (campaign worker, career portal,
+    webinar screen) comes through here, starting from the template's untouched
+    original.pdf, so the same template gives the same PDF whichever screen sent
+    it and the external generator's text engine is out of the picture.
+
+    Rules, shared with the studio's preview:
+      - (x, y) is the element box's top-left in the design's points; a page of
+        another size is scaled proportionally.
+      - Text never wraps. A line wider than the box shrinks in 0.5 pt steps to
+        a 7 pt floor (fitted_font_size).
+      - The baseline sits (line_h - fs) / 2 + 0.80 * fs below the top of the
+        line box; several lines stack by line_h; vertical_align places the
+        block inside the box (top by default).
+      - Static text (no {{token}}) is drawn too, unless draw_static is False;
+        a {{qr}} element is never drawn as text (add_verify_qr paints it);
+        an image element with an embedded data: URI is drawn as an image.
+      - Letter spacing, rotation about the box centre, text opacity and
+        text_transform are honoured. Underline and borders are not.
+    Never raises; returns the input PDF if anything goes wrong.
+    """
+    try:
+        import base64
         from io import BytesIO
         from reportlab.pdfgen import canvas
-        from reportlab.lib.colors import HexColor
         from reportlab.pdfbase.pdfmetrics import stringWidth
+        from reportlab.lib.utils import ImageReader
         from pypdf import PdfReader, PdfWriter
 
-        toks = [e for e in (text_elements or []) if _TOKEN_RE.search(e.get('content', '') or '')]
-        if not toks:
+        def is_qr(e):
+            return bool(re.search(r'\{\{\s*qr\s*\}\}', e.get('content', '') or '', re.I))
+
+        drawable = []
+        for e in (text_elements or []):
+            kind = (e.get('element_type') or 'text').lower()
+            if kind == 'image':
+                if str(e.get('image_src') or '').startswith('data:'):
+                    drawable.append(e)
+                continue
+            if is_qr(e):
+                continue
+            if not draw_static and not _TOKEN_RE.search(e.get('content', '') or ''):
+                continue
+            drawable.append(e)
+        if not drawable:
             return pdf_bytes
 
         reader = PdfReader(BytesIO(pdf_bytes))
         writer = PdfWriter()
         for pi, page in enumerate(reader.pages):
-            pw, ph = float(page.mediabox.width), float(page.mediabox.height)
+            # The studio (pdf.js) shows the page's VISIBLE box, and that box does
+            # not always start at (0, 0): one live artwork has its origin at
+            # y = 8.58, which put every stamped value 9 pt low. Draw relative to
+            # the visible box, as the editor's coordinates are.
+            box = page.cropbox if page.cropbox is not None else page.mediabox
+            ox, oy = float(box.left), float(box.bottom)
+            pw, ph = float(box.width), float(box.height)
             sx = pw / (design_w or pw)
             sy = ph / (design_h or ph)
-            page_els = [e for e in toks if int(e.get('page_number', 1) or 1) == pi + 1]
+            page_els = [e for e in drawable if int(e.get('page_number', 1) or 1) == pi + 1]
             if page_els:
                 buf = BytesIO()
                 c = canvas.Canvas(buf, pagesize=(pw, ph))
-                for e in page_els:
-                    text = _TOKEN_RE.sub(lambda m: str(values.get(m.group(1).lower(), '') or ''),
-                                         e.get('content', '') or '').strip()
-                    if not text:
-                        continue
-                    # Match the editor's box model: (x,y) is the element box's TOP-LEFT,
-                    # text is laid out inside it honouring padding, vertical_align and
-                    # line_height (top-anchored by default — NOT centred).
+                c.translate(ox, oy)
+                for e in sorted(page_els, key=lambda el: float(el.get('z_index') or 0)):
                     ex, ey = float(e.get('x', 0)) * sx, float(e.get('y', 0)) * sy
                     ew, eh = float(e.get('width', 0)) * sx, float(e.get('height', 0)) * sy
+                    rotation = float(e.get('rotation') or 0)
+                    c.saveState()
+                    if rotation:
+                        # CSS rotates clockwise for a positive angle about the
+                        # box centre; reportlab rotates counter-clockwise.
+                        cx, cy = ex + ew / 2.0, ph - (ey + eh / 2.0)
+                        c.translate(cx, cy)
+                        c.rotate(-rotation)
+                        c.translate(-cx, -cy)
+                    opacity = e.get('text_opacity')
+                    if opacity is not None and 0 <= float(opacity) < 1:
+                        c.setFillAlpha(float(opacity))
+
+                    if (e.get('element_type') or 'text').lower() == 'image':
+                        try:
+                            raw = base64.b64decode(str(e['image_src']).split(',', 1)[1])
+                            c.drawImage(ImageReader(BytesIO(raw)), ex, ph - ey - eh, ew, eh,
+                                        mask='auto', preserveAspectRatio=True)
+                        except Exception:  # noqa: BLE001 — a bad image must not lose the text
+                            pass
+                        c.restoreState()
+                        continue
+
+                    from config import certificate_text as ct
+                    raw = e.get('content', '') or ''
+                    text = ct.expand(raw, values).strip()
+                    if not ct.strip_markup(text).strip():
+                        c.restoreState()
+                        continue
+                    transform = (e.get('text_transform') or 'none').lower()
+                    if transform == 'uppercase':
+                        text = text.upper()
+                    elif transform == 'lowercase':
+                        text = text.lower()
+                    elif transform == 'capitalize':
+                        text = text.title()
+
                     pl = float(e.get('padding_left', 0) or 0) * sx
                     pr = float(e.get('padding_right', 0) or 0) * sx
                     pt = float(e.get('padding_top', 0) or 0) * sy
                     pb = float(e.get('padding_bottom', 0) or 0) * sy
-                    fs = max(6.0, float(e.get('font_size', 24)) * sy)
-                    font = _font_for(e)
+                    font_regular = _font_for(e)
+                    font_bold = _font_for({**e, 'is_bold': True})
+                    char_space = float(e.get('letter_spacing') or 0) * sx
                     inner_w = max(0.0, ew - pl - pr)
-                    # Shrink to fit the box width (the design's auto-fit behaviour).
-                    while fs > 7 and inner_w and stringWidth(text, font, fs) > inner_w:
-                        fs -= 0.5
-                    tw = stringWidth(text, font, fs)
-                    align = (e.get('text_align') or 'left').lower()
-                    if align == 'center':
-                        tx = ex + pl + max(0, (inner_w - tw) / 2)
-                    elif align == 'right':
-                        tx = ex + pl + max(0, inner_w - tw)
+                    size = max(6.0, float(e.get('font_size', 24)) * sy)
+                    wrap, max_lines = ct.paragraph_options(e)
+
+                    def measure_at(fs):
+                        return lambda frag, bold: stringWidth(frag.replace('\u00a0', ' '), font_bold if bold else font_regular, fs)
+
+                    def lines_at(fs):
+                        if wrap and inner_w:
+                            return ct.wrap_lines(text, inner_w, measure_at(fs), char_space)
+                        return [ct.runs(line) for line in text.split('\n')]
+
+                    # The fit rule. A paragraph wraps at its width and only
+                    # shrinks past its most-lines limit; a one-line object
+                    # shrinks until its widest line fits (0.5 pt steps, 7 pt floor).
+                    fs = size
+                    lines = lines_at(fs)
+                    if wrap:
+                        while max_lines and len(lines) > max_lines and fs > 7:
+                            fs -= 0.5
+                            lines = lines_at(fs)
                     else:
-                        tx = ex + pl
-                    # Vertical: the CSS line box height is font_size * line_height; the
-                    # glyph baseline sits ~0.8 of the font size below the line-box top.
+                        def widest(f):
+                            return max(ct.line_width(ln, measure_at(f), char_space) for ln in lines_at(f))
+                        while fs > 7 and inner_w and widest(fs) > inner_w:
+                            fs -= 0.5
+                        lines = lines_at(fs)
+
                     line_h = fs * float(e.get('line_height', 1.2) or 1.2)
+                    block_h = line_h * len(lines)
                     valign = (e.get('vertical_align') or 'top').lower()
                     inner_h = max(0.0, eh - pt - pb)
                     if valign == 'middle':
-                        top_from_box = pt + max(0.0, (inner_h - line_h) / 2.0)
+                        top_from_box = pt + (inner_h - block_h) / 2.0
                     elif valign == 'bottom':
-                        top_from_box = pt + max(0.0, inner_h - line_h)
-                    else:                       # top (default)
+                        top_from_box = pt + (inner_h - block_h)
+                    else:
                         top_from_box = pt
-                    # distance from the page top down to the glyph baseline
-                    baseline_from_top = ey + top_from_box + (line_h - fs) / 2.0 + fs * 0.80
-                    baseline = ph - baseline_from_top
-                    try:
-                        c.setFillColor(HexColor(e.get('text_color') or '#000000'))
-                    except Exception:  # noqa: BLE001
-                        c.setFillColor(HexColor('#000000'))
-                    c.setFont(font, fs)
-                    c.drawString(tx, baseline, text)
+                    if not wrap:
+                        top_from_box = max(pt, top_from_box)
+                    align = (e.get('text_align') or 'left').lower()
+
+                    c.setFillColor(_rgb_from_hex(e.get('text_color')))
+                    for i, line in enumerate(lines):
+                        tw = ct.line_width(line, measure_at(fs), char_space)
+                        if align == 'center':
+                            tx = ex + pl + max(0.0, (inner_w - tw) / 2.0)
+                        elif align == 'right':
+                            tx = ex + pl + max(0.0, inner_w - tw)
+                        else:
+                            tx = ex + pl
+                        baseline_from_top = ey + top_from_box + i * line_h + (line_h - fs) / 2.0 + fs * 0.80
+                        x = tx
+                        for piece, bold in line:
+                            if not piece:
+                                continue
+                            c.setFont(font_bold if bold else font_regular, fs)
+                            piece = piece.replace('\u00a0', ' ')  # drawn as a plain space; the wrap already kept it together
+                            c.drawString(x, ph - baseline_from_top, piece, charSpace=char_space)
+                            x += stringWidth(piece, font_bold if bold else font_regular, fs) + char_space * len(piece)
+                    c.restoreState()
                 c.save()
                 buf.seek(0)
                 page.merge_page(PdfReader(buf).pages[0])
@@ -304,7 +461,61 @@ def overlay_values(pdf_bytes, text_elements, values, design_w, design_h):
         writer.write(out)
         return out.getvalue()
     except Exception:  # noqa: BLE001 — overlay must never break the send
+        logger.exception('overlay_values failed; returning the input PDF')
         return pdf_bytes
+
+
+_template_lock = threading.Lock()
+_template_cache = {}     # template_id -> (fetched_at, template_json, original_pdf_bytes)
+TEMPLATE_CACHE_SECONDS = 300
+
+
+def template_and_original(template_id):
+    """The template's layout JSON and its untouched original.pdf, fetched once
+    and kept for five minutes — a broadcast to hundreds of people must not
+    download the same artwork hundreds of times. Raises if either fetch fails."""
+    now = time.time()
+    with _template_lock:
+        hit = _template_cache.get(template_id)
+        if hit and now - hit[0] < TEMPLATE_CACHE_SECONDS:
+            return hit[1], hit[2]
+    tpl = generator_get_template(template_id) or {}
+    original = generator_original(template_id)
+    if not original or original[:4] != b'%PDF':
+        raise RuntimeError('the template original PDF could not be fetched')
+    with _template_lock:
+        _template_cache[template_id] = (now, tpl, original)
+    return tpl, original
+
+
+def render_certificate(template_id, values, cert_id='', template=None, original=None, compress=True):
+    """Produce one certificate PDF the one way every screen now shares:
+    the template's blank original + overlay_values for every element + the
+    verification QR (when an id is issued) + compression under CERT_MAX_KB.
+
+    values: {variable: value}, any case; the certificate id should be in it
+    under its variable name if the design prints it.
+    Raises when the template or its original cannot be fetched; the drawing
+    steps themselves never raise.
+    """
+    if template is None or original is None:
+        tpl, blank = template_and_original(template_id)
+        template = template or tpl
+        original = original or blank
+    els = template.get('text_elements') or []
+    pages = template.get('pages') or []
+    design_w = float((pages[0].get('width') if pages else 0) or 842.0)
+    design_h = float((pages[0].get('height') if pages else 0) or 595.0)
+    lc_values = {str(k).lower(): ('' if v is None else str(v)) for k, v in (values or {}).items()}
+    pdf = overlay_values(original, els, lc_values, design_w, design_h)
+    if cert_id:
+        pdf = add_verify_qr(pdf, cert_id, design_w, design_h, els)
+    if compress:
+        try:
+            pdf = compress_pdf(pdf, target_kb=int(getattr(settings, 'CERT_MAX_KB', 500)))
+        except Exception:  # noqa: BLE001
+            pass
+    return pdf
 
 
 def build_cert_data(cert_vars, mapping, row):
@@ -323,6 +534,50 @@ def build_cert_data(cert_vars, mapping, row):
             val = dv if dv.strip() != '' else ZW
         data[str(name).lower()] = val
     return data
+
+
+def preflight_certificate_values(template_id, values, id_var=None):
+    """Refuse a certificate that would print a blank.
+
+    Returns '' when it is safe to generate, else one plain sentence naming the
+    empty fields. Used by every ONE-AT-A-TIME certificate (member internship /
+    LOR / NOC / offer letter); bulk sends go through preflight_campaign.
+
+    Only variables the design actually places are checked: a template may
+    declare a variable it never prints. The certificate number and the QR are
+    skipped because the generator produces those itself. If the check cannot
+    run (generator unreachable) it does not block — generation would fail
+    anyway, with its own error.
+    """
+    try:
+        tpl = generator_get_template(template_id) or {}
+        cert_vars = tpl.get('variables') or []
+        placed = ' '.join(str(e.get('content') or '')
+                          for e in (tpl.get('text_elements') or [])).lower()
+        lc = {str(k).lower(): ('' if v is None else str(v))
+              for k, v in (values or {}).items()}
+        idl = str(id_var or '').lower()
+        blank = []
+        for v in cert_vars:
+            name = str(v.get('name') or '').strip()
+            low = name.lower()
+            if not name or v.get('generator_enabled') or low == idl:
+                continue                      # the number: minted by the generator
+            if 'qr' in low or re.search(r'(^|[^a-z])id([^a-z]|$)|cert', low):
+                continue                      # the QR anchor / id label
+            if ('{{' + low + '}}') not in placed:
+                continue                      # declared but never printed
+            if lc.get(low, '').strip() in ('', ZW):
+                blank.append(name)
+        if blank:
+            return ('This certificate would print blank '
+                    + ', '.join(blank)
+                    + '. Fill ' + ('it' if len(blank) == 1 else 'them')
+                    + ' in before issuing.')
+        return ''
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('certificate pre-flight could not run for %s: %s', template_id, exc)
+        return ''
 
 
 def generate_single_certificate(template_id, values, id_var=None):
@@ -372,53 +627,22 @@ def generate_single_certificate(template_id, values, id_var=None):
     # for other generator vars, and ZW for the vars WE stamp (the generator requires
     # a non-empty value — a plain space is rejected 422 — and ZW is invisible; if it
     # shows as a ⊠ box our overlay covers it).
-    gen_data = {}
-    for v in cert_vars:
-        name = str(v.get('name')).lower()
-        if v.get('generator_enabled'):
-            gen_data[name] = cert_id if (id_pick and name == id_pick.lower()) else ''
-        else:
-            gen_data[name] = ZW
-
-    pdf, gen_error = None, ''
-    for _ in range(2):   # one retry on transient failure
+    # One renderer for every certificate: the template's blank original with
+    # every value — the minted ID included — drawn by overlay_values, then the
+    # QR, then compression (render_certificate). The generator's own text
+    # engine, which wrapped long names and halved their font, is no longer
+    # asked to draw anything.
+    values = dict(lc_values)
+    if id_pick and cert_id:
+        values[id_pick.lower()] = cert_id
+    gen_error = ''
+    for _ in range(2):   # one retry on a transient fetch failure
         try:
-            pdf = generator_generate(template_id, gen_data)
-            break
+            pdf = render_certificate(template_id, values, cert_id=cert_id, template=tpl)
+            return pdf, cert_id, ''
         except Exception as exc:  # noqa: BLE001
             gen_error = str(exc)[:200]
-    if pdf is None:
-        return None, '', f'certificate not generated: {gen_error}'[:300]
-
-    # Stamp the real values onto the placeholders (generator-enabled vars, incl. the
-    # ID, are rendered by the generator itself, so we skip them here).
-    gen_names = {str(v.get('name')).lower() for v in cert_vars if v.get('generator_enabled')}
-    overlay = {name: lc_values.get(name, '') for name in
-               (str(v.get('name')).lower() for v in cert_vars) if name not in gen_names}
-    # The {{qr}} placeholder is drawn as an image (below), not as text — keep it
-    # out of the text overlay so its literal token never gets stamped.
-    text_els = [e for e in (cert_els or []) if '{{qr}}' not in (e.get('content', '') or '').lower()]
-    # Render the values (each step independent so one failing never skips the next,
-    # and — critically — never skips compression, which must ALWAYS run last).
-    try:
-        pdf = overlay_values(pdf, text_els, overlay, design_w, design_h)
-    except Exception:  # noqa: BLE001
-        pass
-    if cert_id:
-        # A cert with an ID gets a verification QR → /verify?id=<id>. It goes where a
-        # {{qr}} field is placed in the template, else the bottom-right corner.
-        try:
-            pdf = add_verify_qr(pdf, cert_id, design_w, design_h, cert_els)
-        except Exception:  # noqa: BLE001
-            pass
-    # Compression is its OWN step so a failure above can never leave a heavy PDF
-    # uncompressed. compress_pdf itself never raises (falls back to input).
-    try:
-        pdf = compress_pdf(pdf, target_kb=int(getattr(settings, 'CERT_MAX_KB', 500)))
-    except Exception:  # noqa: BLE001
-        pass
-
-    return pdf, cert_id, ''
+    return None, '', f'certificate not generated: {gen_error}'[:300]
 
 
 def add_verify_qr(pdf_bytes, cert_id, design_w, design_h, text_elements=None):
@@ -450,10 +674,14 @@ def add_verify_qr(pdf_bytes, cert_id, design_w, design_h, text_elements=None):
         writer = PdfWriter()
         for pi, page in enumerate(reader.pages):
             if pi == 0:
-                pw, ph = float(page.mediabox.width), float(page.mediabox.height)
+                # Relative to the VISIBLE box, like the studio's coordinates
+                # (see overlay_values): its origin is not always (0, 0).
+                box = page.cropbox if page.cropbox is not None else page.mediabox
+                pw, ph = float(box.width), float(box.height)
                 sx = pw / (design_w or pw); sy = ph / (design_h or ph)
                 buf = BytesIO()
                 c = canvas.Canvas(buf, pagesize=(pw, ph))
+                c.translate(float(box.left), float(box.bottom))
                 if qr_el is not None:
                     # square QR that fits the placed box, CENTERED inside it — a
                     # wide box (the editor's default element shape) must not pin
@@ -522,6 +750,13 @@ def _make_cert_id(cert_vars, name):
 # IDs handed out this process but perhaps not yet written to the verify table —
 # prevents two certs in the same bulk run from colliding before either is recorded.
 _ISSUED_THIS_RUN = set()
+# Certificates are generated CONCURRENTLY (ThreadPoolExecutor below), so the
+# check-then-claim in _make_unique_cert_id has to be atomic. Without this lock
+# two threads both saw an id as free and both took it: a 30-person run issued
+# 16 distinct numbers for 30 people, and two recipients shared a certificate id
+# — which is the key the public verify page looks up, so each would see the
+# other's record.
+_ISSUED_LOCK = threading.Lock()
 
 
 def _cert_id_exists(cert_id):
@@ -556,20 +791,26 @@ def _cert_id_exists(cert_id):
 
 def _make_unique_cert_id(cert_vars, name, attempts=25):
     """Like _make_cert_id but regenerates until the ID is unused (or the pattern has
-    no random part, in which case the single value is returned as-is)."""
+    no random part, in which case the single value is returned as-is).
+
+    The check and the claim happen under one lock: recipients are processed on a
+    thread pool, and testing "is this id free?" separately from "mine now" let
+    two threads take the same number.
+    """
     cid = _make_cert_id(cert_vars, name)
     if not cid:
         return ''
-    for _ in range(attempts):
-        if not _cert_id_exists(cid):
-            _ISSUED_THIS_RUN.add(str(cid).upper())
-            return cid
-        nxt = _make_cert_id(cert_vars, name)
-        if nxt == cid:   # pattern is fixed (no # placeholders) — can't vary, accept it
-            break
-        cid = nxt
-    _ISSUED_THIS_RUN.add(str(cid).upper())
-    return cid
+    with _ISSUED_LOCK:
+        for _ in range(attempts):
+            if not _cert_id_exists(cid):
+                _ISSUED_THIS_RUN.add(str(cid).upper())
+                return cid
+            nxt = _make_cert_id(cert_vars, name)
+            if nxt == cid:   # pattern is fixed (no # placeholders) — can't vary, accept it
+                break
+            cid = nxt
+        _ISSUED_THIS_RUN.add(str(cid).upper())
+        return cid
 
 
 CAMPAIGN_DOC_TYPES = {
@@ -796,6 +1037,15 @@ def process_campaign(camp):
         cfg = camp.job_config or {}
         recipients = cfg.get('recipients') or []
         defaults = cfg.get('defaults') or {}
+        # Last line of defence, for a campaign created by ANY route: the same
+        # pre-flight as queue time, before the first mail. A refusal parks the
+        # campaign in 'error' with the reason on the row.
+        refused = preflight_campaign(cfg)
+        if refused:
+            logger.error('campaign %s refused by the worker: %s', cid, refused)
+            EmailCampaign.objects.filter(id=cid).update(
+                status='error', job_config={**cfg, 'refused': refused})
+            return
         subject_src, body_src = cfg.get('subject_src') or '', cfg.get('body_src') or ''
         source, email_field = cfg.get('source') or '', cfg.get('email_field') or 'email'
         actor = cfg.get('actor') or ''
@@ -806,7 +1056,26 @@ def process_campaign(camp):
         # even though it had been delivered and logged.
         event_key = cfg.get('event_key') or ''
         event_type = cfg.get('event_type') or ''
+        # Where replies should land. The plain newsletter edition sets this so
+        # a reader who hits Reply reaches a person, not a bounce; other jobs
+        # leave it unset and SES uses the From address as before.
+        reply_to = cfg.get('reply_to') or None
+        # The plain newsletter edition sets both: no List-Unsubscribe headers
+        # (the loudest mailing-list signal; Gmail requires them only above
+        # 5,000 a day to Gmail, and our busiest day was under 4,000 to
+        # everyone) and a single text/plain message with no HTML part. The
+        # visible unsubscribe line in the body is kept either way.
+        list_headers = cfg.get('list_headers', True)
+        text_only = bool(cfg.get('text_only'))
+        # Function-level import: both modules are loaded by the time a job
+        # runs, so this cannot form an import cycle the way a top-level one could.
+        from accounts_app.newsletter import html_to_text as _html_to_text
         cert = cfg.get('certificate') or None
+        # Admin-uploaded files ({url, filename}) — fetched ONCE, attached to
+        # every recipient's mail next to the certificate (or alone). Queued
+        # sends used to drop them silently: only the inline path attached them.
+        from config.attachments import fetch_url_attachments as _fetch_docs
+        doc_attachments = _fetch_docs(cfg.get('attachments')) if cfg.get('attachments') else []
 
         cert_vars, cert_els, cert_tid, mapping, fname_pat = [], [], '', {}, 'certificate.pdf'
         cert_tpl_name = ''
@@ -833,13 +1102,24 @@ def process_campaign(camp):
         # ticked in the member's certificate matrix under the chosen document.
         # Without it, campaign certificates are plain attachments (old behaviour).
         verify_qr = bool(cert and cert.get('verify_qr'))
+        # A webinar certificate is numbered and recorded through
+        # webinar_app.certificates — the rules the inline path uses — so a
+        # queued send no longer produces WEBINAR-###### ticket numbers filed
+        # as a generic 'Certificate' with the person's job role.
+        webinar_cert = cert if (cert and cert.get('webinar')) else None
         doc_key = str(cert.get('doc_type') or '') if cert else ''
         # A test send delivers the email but records nothing: no verify row, no
         # tick on the member's matrix, and an obviously fake TEST- id. It exists
         # so checking a template cannot mint a real certificate for yourself.
         is_test_send = bool((cert or {}).get('test_send') or getattr(camp, 'test_send', False))
         doc_label = _doc_type_label(doc_key)
-        id_var = next((str(v.get('name')) for v in cert_vars if v.get('generator_enabled')), '')
+        # The certificate-number variable. 'First generator-enabled var' once
+        # picked a template's {{qr}} box (someone had switched its generator on
+        # with a WEBINAR-{######} pattern) and certificates went out numbered
+        # like tickets. Prefer a var whose NAME says id; never accept qr.
+        _gen = [str(v.get('name')) for v in cert_vars if v.get('generator_enabled')]
+        id_var = next((n for n in _gen if 'id' in n.lower() and 'qr' not in n.lower()),
+                      next((n for n in _gen if 'qr' not in n.lower()), ''))
 
         # ── Resume state: recompute counters from whatever's already logged, and
         # remember which emails are already handled so we never send them twice. ──
@@ -869,6 +1149,14 @@ def process_campaign(camp):
                 except Exception:  # noqa: BLE001
                     blank_pdf = None
 
+        # The webinar this campaign is aimed at, resolved once. Its title, date,
+        # time, speakers and registration link fill the template's
+        # {{webinar_*}} tokens, so the same invite template can be reused for
+        # the next event without editing the HTML. Sender-supplied values and
+        # per-row data both still win over these.
+        from config.webinar_vars import webinar_context
+        webinar_ctx = webinar_context(event_key)
+
         lock = threading.Lock()
         seen = set(logged_prior)   # first occurrence sends; later duplicates skip
 
@@ -876,7 +1164,7 @@ def process_campaign(camp):
             row = row if isinstance(row, dict) else {}
             to = str(row.get(email_field, '')).strip()
             name = str(row.get('name', ''))[:200]
-            merged = {**defaults, **row}
+            merged = {**webinar_ctx, **defaults, **row}
             subject = render_tokens(subject_src, merged)
 
             with lock:
@@ -915,7 +1203,12 @@ def process_campaign(camp):
                     return {'email': to, 'name': name, 'subject': subject,
                             'status': 'skipped', 'error': guard['reason'],
                             'cert': '', 'mid': ''}
-                if verify_qr:
+                if verify_qr and webinar_cert and not is_test_send:
+                    from webinar_app import certificates as _wc
+                    cert_id, _reused = _wc.certificate_number(
+                        to, webinar_cert.get('event_title') or event_key, event_key, str(cert_tid or ''))
+                    guard['reuse_cert_id'] = cert_id if _reused else ''
+                elif verify_qr:
                     # An existing holder keeps their number, so the QR already in
                     # their inbox still resolves and no second record is written.
                     cert_id = (guard['reuse_cert_id']
@@ -952,6 +1245,13 @@ def process_campaign(camp):
                         # would double-print it.
                         overlay[vname] = cert_id if from_blank else ''
                         continue
+                    # No generator variable at all (id_var '') but the design
+                    # carries an id-named text box: it still gets the minted
+                    # number, or "Certificate ID:" prints as an empty label.
+                    if (not id_var and cert_id and 'id' in vname
+                            and 'qr' not in vname and vname not in mapping):
+                        overlay[vname] = cert_id
+                        continue
                     src = mapping.get(v.get('name'))
                     rv = _resolve_date_mapping(src)
                     if rv is None:
@@ -962,6 +1262,19 @@ def process_campaign(camp):
                             rv = src.split(':', 1)[1]
                         else:
                             rv = row.get(src) if src else ''
+                            if webinar_cert and (rv is None or not str(rv).strip()):
+                                # Second line of defence for a WEBINAR certificate:
+                                # an unmapped or empty variable is filled from the
+                                # event's own facts, by the same name-guess the
+                                # inline path uses. A certificate must never print
+                                # "For participating in the  on “”" again.
+                                ectx = webinar_cert.get('event_context') or {}
+                                guess = src
+                                if not guess:
+                                    from webinar_app.views import _auto_cert_source
+                                    guess = _auto_cert_source(v.get('name'))
+                                if guess not in ('id', 'custom', 'blank'):
+                                    rv = ectx.get(guess) or row.get(guess) or rv
                     overlay[vname] = '' if rv is None else str(rv)
                 stamp_els = [e for e in cert_els
                              if '{{qr}}' not in (e.get('content', '') or '').lower()]
@@ -974,11 +1287,20 @@ def process_campaign(camp):
                         pass
                 # Shrink the (image-heavy) PDF toward the size cap before attaching.
                 pdf = compress_pdf(pdf, target_kb=int(getattr(settings, 'CERT_MAX_KB', 600)))
-                fname = re.sub(r'[\\/:*?"<>|]+', '', render_tokens(fname_pat, merged)).strip() or 'certificate'
+                # Filename patterns are written with SINGLE braces
+                # ('certificate-{name}.pdf') but render_tokens only replaces
+                # double ones, so every certificate went out literally named
+                # "certificate-{name}.pdf" — which mail clients then mangle to
+                # "certificate-_name_.pdf". Accept both spellings.
+                fname = render_tokens(_dbl_braces(fname_pat), merged)
+                fname = re.sub(r'[\\/:*?"<>|{}]+', '', fname).strip() or 'certificate'
                 if not fname.lower().endswith('.pdf'):
                     fname += '.pdf'
                 cert_fname = fname
                 attachments = [(fname, pdf, 'pdf')]
+
+            if doc_attachments:
+                attachments = list(attachments or []) + list(doc_attachments)
 
             # The body is rendered AFTER certificate generation so the email can
             # use what only exists then: the certificate's ID and its public
@@ -1000,7 +1322,7 @@ def process_campaign(camp):
                     from accounts_app.unsubscribe import (
                         get_or_create_contact, unsubscribe_headers)
                     _contact = get_or_create_contact(to, name=name)
-                    send_headers = unsubscribe_headers(_contact) or None
+                    send_headers = (unsubscribe_headers(_contact) or None) if list_headers else None
                     from accounts_app.unsubscribe import unsubscribe_link
                     unsub_url = unsubscribe_link(_contact)
                 except Exception:  # noqa: BLE001 — never block a send on this
@@ -1040,9 +1362,11 @@ def process_campaign(camp):
             # unsubscribing — but skipping the link meant a test looked nothing
             # like the real thing, so there was no way to check the unsubscribe
             # link before sending to a thousand people.
-            res = send_email(to, subject, body, from_email=source,
+            res = send_email(to, subject, '' if text_only else body,
+                             text_body=(_html_to_text(body, unsub_url) if text_only else None),
+                             from_email=source,
                              attachments=attachments, enabled=True, detailed=True,
-                             headers=send_headers)
+                             headers=send_headers, reply_to=reply_to)
             ok = res.get('ok')
 
             # One retry, then decide. Most failures at this layer are transient —
@@ -1050,9 +1374,11 @@ def process_campaign(camp):
             # fixes them. A second failure means something is actually wrong.
             if not ok:
                 time.sleep(1.5)
-                res = send_email(to, subject, body, from_email=source,
+                res = send_email(to, subject, '' if text_only else body,
+                                 text_body=(_html_to_text(body, unsub_url) if text_only else None),
+                                 from_email=source,
                                  attachments=attachments, enabled=True, detailed=True,
-                                 headers=send_headers)
+                                 headers=send_headers, reply_to=reply_to)
                 ok = res.get('ok')
 
                 if not ok and not cert and not is_test_send:
@@ -1089,11 +1415,27 @@ def process_campaign(camp):
                 # certificate matrix: that is the point of a test. A reused
                 # number is already recorded, so writing again would either
                 # be refused by the unique constraint or duplicate the row.
-                if not is_test_send and not guard.get('reuse_cert_id'):
+                if not is_test_send and not guard.get('reuse_cert_id') and webinar_cert:
+                    from webinar_app import certificates as _wc
+                    _wc.record_certificate(cert_id, name, to, webinar_cert.get('event_context') or {},
+                                           template_id=str(cert_tid or ''), template_name=cert_tpl_name,
+                                           position=str(row.get('role') or ''))
+                elif not is_test_send and not guard.get('reuse_cert_id'):
                     _record_campaign_certificate(cert_id, name, to, doc_key, doc_label,
                                                  cert_tid, cert_tpl_name,
                                                  {**row, 'position': overlay.get('position') or row.get('position') or ''},
                                                  cid)
+                # Webinar sends: the number lands on the registration row so the
+                # Registrations tab can show who holds what. The inline (<26)
+                # path has done this since the write-back; queued sends did not,
+                # which left every worker-issued certificate invisible there.
+                if not is_test_send and cert_id and event_key:
+                    try:
+                        from webinar_app.turso_client import store_registration_certificate
+                        store_registration_certificate(
+                            (cert or {}).get('event_title') or event_key, to, cert_id)
+                    except Exception:  # noqa: BLE001
+                        pass
             return {'email': to, 'name': name, 'subject': subject,
                     'status': 'sent' if ok else 'failed', 'error': res.get('error') or '',
                     'cert': cert_id or cert_fname, 'mid': res.get('message_id') or ''}
@@ -1115,9 +1457,13 @@ def process_campaign(camp):
         chunks = [pending[i:i + batch_size] for i in range(0, len(pending), batch_size)]
 
         def checkpoint(**extra):
+            # .update() bypasses auto_now, so updated_at has to be set by hand.
+            # Without it every campaign looked untouched since creation, and a
+            # job whose worker died was indistinguishable from one still going.
             EmailCampaign.objects.filter(id=cid).update(
                 processed_count=counters['processed'], sent_count=counters['sent'],
-                failed_count=counters['failed'], skipped_count=counters['skipped'], **extra)
+                failed_count=counters['failed'], skipped_count=counters['skipped'],
+                updated_at=timezone.now(), **extra)
 
         checkpoint(batch_size=batch_size, batch_total=len(chunks), batch_index=0)
 
@@ -1165,6 +1511,7 @@ def process_campaign(camp):
 
         final_status = 'canceled' if (canceled or _is_canceled(cid)) else 'done'
         checkpoint(had_attachment=bool(cert), status=final_status)
+        _drop_recipients(cid, final_status)
         _send_completion_email(cid)
     except Exception:  # noqa: BLE001
         try:
@@ -1176,13 +1523,138 @@ def process_campaign(camp):
         connection.close()
 
 
+def _drop_recipients(cid, final_status):
+    """Once a campaign is finished, forget the recipient list it was given.
+
+    The list is stored twice: here, so an interrupted campaign can resume, and
+    as one EmailSendLog row per person, which is the permanent record Send
+    History reads. After the campaign ends the first copy is never read again,
+    and it is by far the biggest thing in the row - measured at 353 KB of a
+    358 KB job_config, with 1.4 MB across all finished campaigns.
+
+    Only `recipients` is removed. The rest of job_config stays, because other
+    code queries it: announce.py and clicks.py both filter on
+    job_config__event_key, and clearing the whole field would silently break
+    the "which campaign announced this post?" lookup.
+
+    Only on a FINISHED status. A campaign that is queued, running or in error
+    keeps its list, because that list is exactly what a resume needs.
+    """
+    if final_status not in ('done', 'canceled'):
+        return
+    try:
+        from .models import EmailCampaign
+        camp = EmailCampaign.objects.filter(id=cid).only('id', 'status', 'job_config').first()
+        if camp is None:
+            return
+        # Re-read the status from the row rather than trusting the argument:
+        # if something re-queued this campaign between the checkpoint and here,
+        # its list must survive.
+        if camp.status not in ('done', 'canceled'):
+            return
+        cfg = camp.job_config or {}
+        if not cfg.get('recipients'):
+            return
+        n = len(cfg.get('recipients') or [])
+        cfg = {**cfg, 'recipients': [], 'recipients_cleared': n}
+        EmailCampaign.objects.filter(id=cid, status__in=('done', 'canceled')).update(job_config=cfg)
+        logger.info('campaign %s finished: cleared %d stored recipients', cid, n)
+    except Exception as exc:  # noqa: BLE001 - housekeeping must never fail a send
+        logger.warning('campaign %s: could not clear recipients: %s', cid, exc)
+
+
 # ── Queue plumbing ──────────────────────────────────────────────────────────
+
+class CampaignRefused(ValueError):
+    """A queued send that would go out wrong. str(exc) is the reason, written
+    for the person who pressed Send."""
+
+
+# Tokens the worker fills per recipient while it runs (ids, links, the row's
+# own name/email) — never blanks, so the pre-flight must not flag them.
+_WORKER_TOKENS = {'name', 'email', 'certificate_id', 'cert_id', 'verify_url',
+                  'portal_url', 'unsubscribe_url'}
+
+
+def preflight_campaign(cfg):
+    """What the worker WILL render for the first recipient, checked before any
+    mail leaves. Returns '' when the job is safe, else one plain sentence
+    saying what would go out blank and how to fix it.
+
+    Two failures this exists for, both after an inline test looked perfect
+    (the test and the worker built their context separately):
+      • a {{token}} in the subject/body that no source provides — a summary
+        mail went out with a blank title, speakers and date;
+      • a certificate variable printed on the design that maps to nothing —
+        28 certificates read "For participating in the  on “”".
+    The check uses the worker's own merge order and mapping, so a green here
+    is a green in the mail. If the check itself cannot run (generator down),
+    it does not block: the send would fail at generation anyway.
+    """
+    try:
+        from config.email_templates import find_tokens
+        cfg = cfg or {}
+        recipients = cfg.get('recipients') or []
+        row = recipients[0] if recipients and isinstance(recipients[0], dict) else {}
+        merged = {}
+        if cfg.get('event_key'):
+            try:
+                from config.webinar_vars import webinar_context
+                merged.update(webinar_context(cfg.get('event_key')) or {})
+            except Exception:  # noqa: BLE001
+                pass
+        merged.update(cfg.get('defaults') or {})
+        merged.update(row)
+        unknown = [t for t in find_tokens(cfg.get('subject_src') or '', cfg.get('body_src') or '')
+                   if t not in merged and t not in _WORKER_TOKENS]
+        if unknown:
+            return ('Refused: this mail would go out with blank '
+                    + ', '.join('{{' + t + '}}' for t in unknown)
+                    + ' — nothing provides ' + ('that token' if len(unknown) == 1 else 'those tokens')
+                    + '. Declare a default on the template or type the value on the send screen.')
+        cert = cfg.get('certificate') or {}
+        tid = cert.get('template_id') if isinstance(cert, dict) else ''
+        if tid:
+            tpl = generator_get_template(tid) or {}
+            cert_vars = tpl.get('variables') or []
+            placed = ' '.join(str(e.get('content') or '') for e in (tpl.get('text_elements') or [])).lower()
+            constants = cert.get('constants') or {}
+            data = build_cert_data(cert_vars, cert.get('mapping') or {},
+                                   {**row, **(constants if isinstance(constants, dict) else {})})
+            blank = []
+            for v in cert_vars:
+                vn = str(v.get('name') or '').strip()
+                low = vn.lower()
+                if (not vn or v.get('generator_enabled') or 'qr' in low
+                        or re.search(r'(^|[^a-z])id([^a-z]|$)|cert', low)):
+                    continue      # minted or drawn by the worker itself
+                if ('{{' + low + '}}') in placed and str(data.get(low, '')).strip() in ('', ZW):
+                    blank.append(vn)
+            if blank:
+                return ('Refused: the certificate would print blank '
+                        + ', '.join('{{' + b + '}}' for b in blank)
+                        + ' for ' + str(row.get('name') or 'the first recipient')
+                        + '. Map ' + ('it' if len(blank) == 1 else 'them') + ' on the send screen (Certificate fields).')
+        return ''
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('campaign pre-flight could not run: %s', exc)
+        return ''
+
 
 def enqueue_campaign(campaign_id, cfg):
     """Persist the full job on the campaign row and mark it queued. The always-on
     worker process picks it up — nothing runs in the web request, so the send
-    survives the tab closing AND a server restart."""
+    survives the tab closing AND a server restart.
+
+    Refuses (CampaignRefused, campaign marked error with the reason) when the
+    first recipient would render blank — see preflight_campaign."""
     from .models import EmailCampaign
+    refused = preflight_campaign(cfg)
+    if refused:
+        logger.error('campaign %s refused at queue time: %s', campaign_id, refused)
+        EmailCampaign.objects.filter(id=campaign_id).update(
+            job_config={**(cfg or {}), 'refused': refused}, status='error')
+        raise CampaignRefused(refused)
     EmailCampaign.objects.filter(id=campaign_id).update(
         job_config=cfg, status='queued', cancel_requested=False)
 

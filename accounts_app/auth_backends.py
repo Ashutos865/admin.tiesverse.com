@@ -2,8 +2,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.db.models import Q
 
+from .cached_perms import CachedPermissionsMixin
 
-class EmailOrUsernameBackend(ModelBackend):
+
+class EmailOrUsernameBackend(CachedPermissionsMixin, ModelBackend):
     """Authenticate with either the username OR the email address.
 
     The login form accepts "Username or Email", but the default ModelBackend

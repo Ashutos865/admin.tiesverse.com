@@ -7,6 +7,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import ProtectedRoute from './components/layout/ProtectedRoute';
 import DarkReaderGuard from './components/DarkReaderGuard';
 import ChunkErrorBoundary from './components/ChunkErrorBoundary';
+import PublicFormRedirect from './components/PublicFormRedirect';
 // Use a resilient lazy(): if a route chunk 404s after a new deploy (stale
 // index.html referencing an old hash), it retries once then hard-reloads so the
 // user gets fresh chunks instead of a blank page. Aliased to `lazy` so the
@@ -25,6 +26,7 @@ const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 const UserManagement = lazy(() => import('./pages/Accounts/UserManagement'));
 const PermissionsManagement = lazy(() => import('./pages/Accounts/PermissionsManagement'));
+const CertificateAutomation = lazy(() => import('./pages/Accounts/CertificateAutomation'));
 const ProfileSettings = lazy(() => import('./pages/Accounts/ProfileSettings'));
 const EmailTemplates = lazy(() => import('./pages/Accounts/EmailTemplates'));
 const MailAutomation = lazy(() => import('./pages/Accounts/MailAutomation'));
@@ -36,6 +38,8 @@ const WebinarDashboard = lazy(() => import('./pages/Webinar/WebinarDashboard'));
 const Registrations = lazy(() => import('./pages/Webinar/Registrations.jsx'));
 const Coupons = lazy(() => import('./pages/Webinar/Coupons.jsx'));
 const MasterSheet = lazy(() => import('./pages/Webinar/MasterSheet.jsx'));
+const WebinarCertificates = lazy(() => import('./pages/Webinar/Certificates.jsx'));
+const Subscribers = lazy(() => import('./pages/Tiesverse/Subscribers.jsx'));
 const PortalAccess = lazy(() => import('./pages/Webinar/PortalAccess.jsx'));
 
 // Tiesverse
@@ -43,6 +47,7 @@ const EventsManagement = lazy(() => import('./pages/Tiesverse/EventsManagement')
 const TiesverseAdminPanel = lazy(() => import('./pages/Tiesverse/Admin.jsx'));
 const MediaPosts = lazy(() => import('./pages/Tiesverse/MediaPosts.jsx'));
 const ResearchPageManager = lazy(() => import('./pages/Tiesverse/ResearchPage.jsx'));
+const Blogs = lazy(() => import('./pages/Tiesverse/Blogs.jsx'));
 const TechProducts = lazy(() => import('./pages/Tiesverse/TechProducts.jsx'));
 const Brands = lazy(() => import('./pages/Tiesverse/Brands.jsx'));
 const WebsiteImages = lazy(() => import('./pages/Tiesverse/WebsiteImages.jsx'));
@@ -50,9 +55,11 @@ const Podcasts = lazy(() => import('./pages/Tiesverse/Podcasts.jsx'));
 const ContactMessages = lazy(() => import('./pages/Tiesverse/ContactMessages.jsx'));
 const TalentPool = lazy(() => import('./pages/Tiesverse/TalentPool.jsx'));
 const DataApi = lazy(() => import('./pages/Tiesverse/DataApi.jsx'));
+const RsvpGuests = lazy(() => import('./pages/Tiesverse/RsvpGuests.jsx'));
 
 // Career
 const CareerAdmin = lazy(() => import('./pages/Career/Admin.jsx'));
+const CareerPortalAccess = lazy(() => import('./pages/Career/PortalAccess.jsx'));
 const OnboardingManagement = lazy(() => import('./pages/Career/OnboardingManagement.jsx'));
 const HRDepartments = lazy(() => import('./pages/Career/HRDepartments.jsx'));
 const CertificatesMatrix = lazy(() => import('./pages/Career/CertificatesMatrix.jsx'));
@@ -62,6 +69,7 @@ const CrewIdentity = lazy(() => import('./pages/Career/CrewIdentity.jsx'));
 const AttendancePage = lazy(() => import('./pages/Career/AttendancePage.jsx'));
 const LeavePage = lazy(() => import('./pages/Career/LeavePage.jsx'));
 const OffboardingPage = lazy(() => import('./pages/Career/OffboardingPage.jsx'));
+const TenurePage = lazy(() => import('./pages/Career/TenurePage.jsx'));
 const AssetsPage = lazy(() => import('./pages/Career/AssetsPage.jsx'));
 const TasksPage = lazy(() => import('./pages/Career/TasksPage.jsx'));
 const ProjectsPage = lazy(() => import('./pages/Career/ProjectsPage.jsx'));
@@ -87,6 +95,7 @@ const MailAdmin = lazy(() => import('./pages/Mail/MailAdmin.jsx'));
 
 // Content Calendar
 const ContentCalendar = lazy(() => import('./pages/Content/ContentCalendar.jsx'));
+const SocialPublishing = lazy(() => import('./pages/Content/SocialPublishing.jsx'));
 
 // Finance (advisory / finance / superadmin only)
 const FinancePage = lazy(() => import('./pages/Finance/FinancePage.jsx'));
@@ -103,10 +112,10 @@ const FormsListPage = lazy(() => import('./pages/Forms/FormsListPage.jsx'));
 const FormBuilder = lazy(() => import('./pages/Forms/FormBuilder.jsx'));
 const FormFillPage = lazy(() => import('./pages/Forms/FormFillPage.jsx'));
 const FormResponsesPage = lazy(() => import('./pages/Forms/FormResponsesPage.jsx'));
-const PublicFormPage = lazy(() => import('./pages/Forms/PublicFormPage.jsx'));
-const PublicFormEditPage = lazy(() => import('./pages/Forms/PublicFormEditPage.jsx'));
 
 // Certificate Generator
+const PushNotifications = lazy(() => import('./pages/Content/PushNotifications.jsx'));
+const ContentPortalAccess = lazy(() => import('./pages/Content/PortalAccess.jsx'));
 const CertificateTemplates = lazy(() => import('./pages/Certificates/CertificateTemplates.jsx'));
 const CertificateEditor = lazy(() => import('./pages/Certificates/CertificateEditor.jsx'));
 const CertificateGenerate = lazy(() => import('./pages/Certificates/CertificateGenerate.jsx'));
@@ -125,7 +134,7 @@ const SiteMenuManager = lazy(() => import('./pages/WordPress/SiteMenuManager.jsx
 const WPMedia = lazy(() => import('./pages/WordPress/MediaLibrary.jsx'));
 const WPTaxonomies = lazy(() => import('./pages/WordPress/Taxonomies.jsx'));
 const WPComments = lazy(() => import('./pages/WordPress/CommentsManager.jsx'));
-const WPUsers = lazy(() => import('./pages/WordPress/Users.jsx'));
+const WPAuthors = lazy(() => import('./pages/WordPress/Authors.jsx'));
 
 // Lightweight fallback shown while a route chunk is fetched.
 const RouteFallback = () => (
@@ -148,8 +157,20 @@ function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/signup/:hash" element={<PublicSignup />} />
-            <Route path="/f/:token" element={<PublicFormPage />} />
-            <Route path="/f/:token/edit/:editToken" element={<PublicFormEditPage />} />
+            {/* The public form RENDERERS are deliberately not imported here
+                any more — the admin bundle should not be able to draw a public
+                form at all, only point at the host that does.
+
+                Public forms belong on forms.tiesverse.com. On the ADMIN host
+                these sit behind login: an applicant must never end up filling
+                a form here, and a signed-in reviewer opening the link should
+                land on the real thing rather than a copy served from the
+                wrong domain. ProtectedRoute sends anyone else to /login
+                first, and the redirect runs once they are through. */}
+            <Route path="/f/:token"
+                   element={<ProtectedRoute><PublicFormRedirect /></ProtectedRoute>} />
+            <Route path="/f/:token/edit/:editToken"
+                   element={<ProtectedRoute><PublicFormRedirect edit /></ProtectedRoute>} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/" element={<Navigate to="/tiesverse/dashboard" replace />} />
@@ -182,11 +203,13 @@ function App() {
               <Route path="/mail" element={<MailApp />} />
               <Route path="/mail/admin" element={<MailAdmin />} />
               <Route path="/content/calendar" element={<ContentCalendar />} />
+              <Route path="/content/social" element={<SocialPublishing />} />
               <Route path="/advisory/finance" element={<FinancePage />} />
 
               {/* Accounts Routes */}
               <Route path="/accounts/users" element={<UserManagement />} />
               <Route path="/accounts/permissions" element={<PermissionsManagement />} />
+              <Route path="/accounts/certificate-automation" element={<CertificateAutomation />} />
               <Route path="/accounts/email-templates" element={<EmailTemplates />} />
               <Route path="/accounts/mail-automation" element={<MailAutomation />} />
               <Route path="/accounts/settings" element={<ProfileSettings />} />
@@ -204,6 +227,7 @@ function App() {
               <Route path="/tiesverse/homepage" element={<Navigate to="/tiesverse/website-images" replace />} />
               <Route path="/tiesverse/media-showcase" element={<MediaPosts />} />
               <Route path="/tiesverse/research-page" element={<ResearchPageManager />} />
+              <Route path="/tiesverse/blogs" element={<Blogs />} />
               <Route path="/tiesverse/tech-products" element={<TechProducts />} />
               <Route path="/tiesverse/brands" element={<Brands />} />
               <Route path="/tiesverse/website-images" element={<WebsiteImages />} />
@@ -211,6 +235,7 @@ function App() {
               <Route path="/tiesverse/messages" element={<ContactMessages />} />
               <Route path="/tiesverse/talent-pool" element={<TalentPool />} />
               <Route path="/tiesverse/data-api" element={<DataApi />} />
+              <Route path="/tiesverse/rsvp-guests" element={<RsvpGuests />} />
 
               {/* Career Routes */}
               <Route path="/career/positions" element={<CareerAdmin tab="positions" />} />
@@ -220,6 +245,7 @@ function App() {
               <Route path="/career/candidates" element={<Navigate to="/career/applications" replace />} />
               <Route path="/career/form_gates" element={<CareerAdmin tab="form_gates" />} />
               <Route path="/career/onboarding" element={<OnboardingManagement />} />
+              <Route path="/career/access" element={<CareerPortalAccess />} />
               {/* Backward-compat redirects → HR Portal */}
               <Route path="/career/team" element={<Navigate to="/hr/team" replace />} />
               <Route path="/career/hr-departments" element={<Navigate to="/hr/departments" replace />} />
@@ -237,6 +263,7 @@ function App() {
               <Route path="/hr/attendance" element={<AttendancePage />} />
               <Route path="/hr/leave" element={<LeavePage />} />
               <Route path="/hr/offboarding" element={<OffboardingPage />} />
+              <Route path="/hr/tenure" element={<TenurePage />} />
               <Route path="/hr/assets" element={<AssetsPage />} />
               <Route path="/hr/tasks" element={<TasksPage />} />
               <Route path="/projects" element={<ProjectsPage />} />
@@ -263,6 +290,8 @@ function App() {
               <Route path="/forms/:id" element={<FormFillPage />} />
 
               {/* Certificate Generator Routes */}
+              <Route path="/content/notifications" element={<PushNotifications />} />
+              <Route path="/content/access" element={<ContentPortalAccess />} />
               <Route path="/certificates/templates" element={<CertificateTemplates />} />
               <Route path="/certificates/templates/:id/editor" element={<CertificateEditor />} />
               <Route path="/certificates/templates/:id/generate" element={<CertificateGenerate />} />
@@ -277,6 +306,9 @@ function App() {
               <Route path="/webinar/registrations" element={<Registrations />} />
               <Route path="/webinar/coupons" element={<Coupons />} />
               <Route path="/webinar/master-sheet" element={<MasterSheet />} />
+              <Route path="/webinar/certificates" element={<WebinarCertificates />} />
+              <Route path="/tiesverse/subscribers" element={<Subscribers />} />
+              <Route path="/webinar/subscribers" element={<Subscribers />} />
               <Route path="/webinar/access" element={<PortalAccess />} />
               <Route path="/webinar/event_registrations" element={<WebinarsWorkshops />} />
 
@@ -287,7 +319,7 @@ function App() {
               <Route path="/wordpress/media" element={<WPMedia />} />
               <Route path="/wordpress/taxonomies" element={<WPTaxonomies />} />
               <Route path="/wordpress/comments" element={<WPComments />} />
-              <Route path="/wordpress/users" element={<WPUsers />} />
+              <Route path="/wordpress/users" element={<WPAuthors />} />
               <Route path="/wordpress/navigation" element={<SiteNavManager />} />
               <Route path="/wordpress/blog-menu" element={<SiteMenuManager />} />
             </Route>

@@ -8,14 +8,21 @@ allowed roles the split is:
     finance   approves, marks paid, sees reporting
     admin     both, plus the restricted Finance department itself
 """
+import logging
 from datetime import date
 
+from django.http import HttpResponse
 from rest_framework import permissions, viewsets
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config import google_drive as drive
+
 from . import currency, services
+
+logger = logging.getLogger(__name__)
 from .models import (
     AssetItem, ExchangeRate, FinanceAuditLog, FinanceCategory, PurchaseRequest,
     Subscription,
@@ -195,10 +202,199 @@ class RequestPaidView(_DecisionView):
                 obj, request.user,
                 paid_on=request.data.get('paid_on') or None,
                 invoice_url=request.data.get('invoice_url', ''),
-                invoice_no=request.data.get('invoice_no', ''))
+                invoice_no=request.data.get('invoice_no', ''),
+                # How the money left: method, who paid, card or UPI. Every one
+                # optional — a payment is recorded the moment it happens, and
+                # the details that are not known yet get filled in later
+                # through RequestPaymentView.
+                extra=request.data)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)
+        # Keep the connected sheet current. Never raises: a payment is recorded
+        # whether or not Google is reachable.
+        from . import sheet_sync
+        sheet_sync.sync_quietly()
         return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
+
+
+class RequestInvoiceUploadView(_DecisionView):
+    """Upload an invoice straight into the Tiesverse Google Drive.
+
+    The file goes to the Drive of the Google account the server already holds a
+    token for (hello@tiesverse.com), into one Finance folder, and the resulting
+    link is saved on the request. Nothing is made public: the file is private in
+    that Drive and shown back through /invoice/ below.
+
+    Uploading is a convenience over pasting a link, never a replacement for it.
+    When Google is unconfigured or refuses, the message says so and the pasted
+    link keeps working exactly as before.
+    """
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, pk):
+        obj, err = self._get(request, pk)
+        if err:
+            return err
+
+        upload = request.FILES.get('file')
+        if not upload:
+            return Response({'error': 'Choose a file to upload.'}, status=400)
+
+        # A name that says what this is when seen in Drive months later,
+        # without the request title running away with the filename.
+        ext = drive.ALLOWED_TYPES.get(
+            (upload.content_type or '').split(';')[0].strip().lower(), '')
+        stamp = (obj.paid_on or date.today()).strftime('%Y-%m-%d')
+        name = drive.safe_name(f'{stamp} {obj.title} #{obj.id}') + ext
+
+        try:
+            # The file object is handed over as-is: Django spools anything over
+            # 2.5MB to disk, and reading it here would undo that.
+            info = drive.upload_invoice(upload, filename=name)
+        except drive.DriveError as exc:
+            return Response({'error': str(exc)}, status=400)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception('invoice upload failed for request %s', obj.id)
+            return Response({'error': f'The upload did not finish: {exc}'}, status=400)
+
+        # Replacing an invoice: the old file is left in Drive on purpose. A
+        # finance record's history should not quietly lose the document it was
+        # justified by, and Drive space is not the constraint here.
+        obj.invoice_url = info['url']
+        obj.invoice_drive_id = info['id']
+        if not obj.invoice_label:
+            obj.invoice_label = upload.name[:200]
+        obj.save(update_fields=['invoice_url', 'invoice_drive_id', 'invoice_label',
+                                'updated_at'])
+        services.log(request.user, 'updated', 'request', obj.id,
+                     f'Invoice uploaded to Drive: {info["name"]}')
+        return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
+
+
+class RequestInvoiceFileView(_DecisionView):
+    """Show an uploaded invoice back, without making it public.
+
+    The server fetches the file from Drive with the organisation's credentials
+    and streams it to a signed-in person who is allowed to see finance records.
+    That is the whole reason the file is never shared with 'anyone with the
+    link': an invoice carries account numbers and addresses, and a public link
+    is public to anybody who ever sees it.
+    """
+    def get(self, request, pk):
+        obj, err = self._get(request, pk)
+        if err:
+            return err
+        if not obj.invoice_drive_id:
+            return Response(
+                {'error': 'This invoice is a pasted link, not an uploaded file. '
+                          'Open the link itself.'}, status=404)
+        try:
+            content, mime, name = drive.fetch_file(obj.invoice_drive_id)
+        except drive.DriveError as exc:
+            return Response({'error': str(exc)}, status=400)
+        resp = HttpResponse(content, content_type=mime)
+        # inline: a PDF or photo opens in the browser instead of landing in
+        # Downloads, which is what "view" should mean.
+        resp['Content-Disposition'] = f'inline; filename="{drive.safe_name(name)}"'
+        resp['X-Content-Type-Options'] = 'nosniff'
+        return resp
+
+
+class RequestPaymentView(_DecisionView):
+    """Correct the invoice and payment details after the fact.
+
+    Separate from /paid/ because it changes nothing about the status: a
+    request that is already paid stays paid, and one that was never paid
+    cannot be given payment details through here. Finance only, and every
+    change is written to the audit log with its old and new value.
+    """
+    def post(self, request, pk):
+        obj, err = self._get(request, pk)
+        if err:
+            return err
+        if obj.status != 'paid':
+            return Response(
+                {'error': 'Payment details belong to a paid request. '
+                          'Mark it paid first.'}, status=400)
+        try:
+            services.update_payment(obj, request.user, request.data)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=400)
+        from . import sheet_sync
+        sheet_sync.sync_quietly()
+        return Response(PurchaseRequestSerializer(obj, context={'show_money': True}).data)
+
+
+class FinanceSheetView(APIView):
+    """The finance record mirrored into a Google Sheet.
+
+    GET     what is connected, and whether Google is set up at all
+    POST    connect a sheet (new, or an existing one by URL) and fill it
+    PUT     rewrite the connected sheet with the current data
+    DELETE  forget the sheet — the spreadsheet itself is left alone
+
+    Deliberately narrower than the rest of Finance: advisory may raise requests
+    and see the board, but sending the whole payment record — card last four,
+    UPI ids, invoice links — out to a Google account is a Finance decision.
+    Deleting the connection is left at the same level: it destroys nothing, and
+    a sheet nobody can disconnect is worse than one anybody can.
+    """
+    permission_classes = [IsAuthenticated, FinancePermission]
+
+    def _gate(self, request):
+        tier, _member = _tier(request.user)
+        if tier not in ('finance', 'admin'):
+            return Response(
+                {'error': 'Only Finance can connect the sheet.'}, status=403)
+        return None
+
+    def get(self, request):
+        from config import google_sheets
+        from . import sheet_sync
+        link = sheet_sync.get_link()
+        return Response({
+            'configured': google_sheets.is_configured(),
+            'connected': bool(link),
+            'url': (link or {}).get('url', ''),
+        })
+
+    def post(self, request):
+        from config import google_sheets
+        from . import sheet_sync
+        gate = self._gate(request)
+        if gate:
+            return gate
+        try:
+            out = sheet_sync.connect(
+                share_with=request.data.get('share_with') or '',
+                existing_url=request.data.get('sheet_url') or '')
+        except google_sheets.SheetsError as exc:
+            # 502: Google refused, not the caller's mistake.
+            return Response({'error': str(exc)}, status=502)
+        logger.info('finance sheet connected by %s (%s rows)',
+                    getattr(request.user, 'username', '?'), out['rows'])
+        return Response(out)
+
+    def put(self, request):
+        from config import google_sheets
+        from . import sheet_sync
+        gate = self._gate(request)
+        if gate:
+            return gate
+        try:
+            rows = sheet_sync.sync()
+        except google_sheets.SheetsError as exc:
+            return Response({'error': str(exc)}, status=502)
+        link = sheet_sync.get_link() or {}
+        return Response({'rows': rows, 'url': link.get('url', '')})
+
+    def delete(self, request):
+        from . import sheet_sync
+        gate = self._gate(request)
+        if gate:
+            return gate
+        sheet_sync.clear_link()
+        return Response({'connected': False})
 
 
 class FinanceSummaryView(APIView):

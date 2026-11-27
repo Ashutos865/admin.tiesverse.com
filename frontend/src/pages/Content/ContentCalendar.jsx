@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   CalendarDays, Table2, LayoutGrid, Plus, RefreshCw, Search, X, Loader2,
   ChevronLeft, ChevronRight, ExternalLink, Trash2, Filter, User, Archive, RotateCcw,
+  BarChart3,
 } from 'lucide-react';
 import {
   getContentBoard, createContentItem, updateContentItem, deleteContentItem,
@@ -9,13 +11,15 @@ import {
   createContentCategory, archiveContentItem, publishContentToMedia,
 } from '../../apiClient';
 import ContentPanel from './ContentPanel.jsx';
+import WorkloadView from './WorkloadView.jsx';
 
 /* Content Calendar — the Content department's planning workspace.
 
-   One dataset, three ways to look at it:
+   One dataset, four ways to look at it:
      Table    — every field, for scanning and editing
      Board    — Kanban by production stage; dragging a card moves the stage
      Calendar — month grid keyed on release date; dragging a chip reschedules
+     Workload — who is assigned how much, split by writing/editing/graphics
 
    Clicking anything opens the side panel, which is the single place an item is
    edited. Items optionally own a real Task, so assigned work shows up in the
@@ -40,8 +44,8 @@ const input = {
 };
 
 const STATUS_COLOR = {
-  idea: '#7c7267', scripting: '#2563eb', design: '#7c3aed', editing: '#c2410c',
-  review: '#b45309', scheduled: '#0891b2', published: '#067a50',
+  writing: '#2563eb', editing: '#c2410c', designing: '#7c3aed',
+  published: '#067a50', rejected: '#b91c1c', reassigned: '#b45309',
 };
 const PRIORITY_COLOR = { low: '#7c7267', medium: '#2563eb', high: '#c2410c', urgent: '#b91c1c' };
 
@@ -66,11 +70,14 @@ function Pill({ text, color, title }) {
 /* One person's face. Uses their real profile picture when they have one and
    falls back to initials — a broken image would otherwise leave a blank hole,
    so a failed load flips back to initials too. */
-function Face({ person, size = 24, style }) {
+function Face({ person, size = 24, style, role = '' }) {
   const [broken, setBroken] = useState(false);
   const src = !broken ? (person.avatar_url || '') : '';
+  // A face alone says somebody is on this, not what they are doing. The role
+  // is what a writer is actually asking when they look for their editor.
+  const label = role ? `${person.name} · ${role}` : person.name;
   return (
-    <span title={person.name} style={{
+    <span title={label} style={{
       width: size, height: size, borderRadius: '50%', display: 'grid', placeItems: 'center',
       overflow: 'hidden', flex: 'none',
       fontSize: size * 0.38, fontWeight: 800,
@@ -86,12 +93,12 @@ function Face({ person, size = 24, style }) {
   );
 }
 
-function Avatars({ people = [], size = 24 }) {
+function Avatars({ people = [], size = 24, role = '' }) {
   if (!people.length) return <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>—</span>;
   return (
     <span style={{ display: 'inline-flex' }}>
       {people.slice(0, 3).map((p, i) => (
-        <Face key={p.id} person={p} size={size} style={{ marginLeft: i ? -7 : 0 }} />
+        <Face key={p.id} person={p} size={size} role={role} style={{ marginLeft: i ? -7 : 0 }} />
       ))}
       {people.length > 3 && (
         <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 5, alignSelf: 'center' }}>
@@ -103,7 +110,21 @@ function Avatars({ people = [], size = 24 }) {
 }
 
 export default function ContentCalendar() {
-  const [view, setView] = useState('table');
+  // ?item=<id> opens that piece straight away, so a task in the tracker can
+  // link to the work it belongs to instead of leaving somebody to find it.
+  const [params, setParams] = useSearchParams();
+  // The sidebar links straight to a view (?view=workload), so the URL is
+  // the source of truth and a link lands on the right tab.
+  const [view, setViewState] = useState(() => {
+    const v = params.get('view');
+    return ['table', 'board', 'calendar', 'workload'].includes(v) ? v : 'table';
+  });
+  const setView = (v) => {
+    setViewState(v);
+    const next = new URLSearchParams(params);
+    if (v === 'table') next.delete('view'); else next.set('view', v);
+    setParams(next, { replace: true });
+  };
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState(null);
@@ -134,8 +155,37 @@ export default function ContentCalendar() {
 
   useEffect(() => { load(mine, showArchived); }, [load, mine, showArchived]);
 
+  // Open the piece named in ?item=, once the board has arrived.
+  //
+  // The id is cleared from the address afterwards so that closing the panel and
+  // reloading does not spring it open again, and so the link is not carried
+  // into whatever the person does next.
+  useEffect(() => {
+    const want = params.get('item');
+    if (!want || !data?.items) return;
+    const found = data.items.find((i) => String(i.id) === String(want));
+    if (found) setSelected(found);
+    else flash('error', 'That piece is not on this board — it may be archived, or hidden by a filter.');
+    const next = new URLSearchParams(params);
+    next.delete('item');
+    setParams(next, { replace: true });
+  }, [params, data, setParams]);
+
   const choices = data?.choices || {};
-  const canEdit = data?.tier === 'full' || data?.tier === 'member';
+  // What the server says this person may do, granted on the Content Portal
+  // Access page. Kept separate from `tier` so a grant widens access without
+  // anybody's department or role being changed.
+  const caps = useMemo(() => new Set(data?.capabilities || []), [data]);
+  const canEdit = data?.tier === 'full' || data?.tier === 'member' || data?.tier === 'assignee'
+    || caps.has('edit_all');
+  // Assignees update their own cards but never plan the board: no New
+  // button, no archive — unless they have been granted it explicitly.
+  // The server enforces all of this regardless.
+  const canPlan = data?.tier === 'full' || data?.tier === 'member'
+    || caps.has('create') || caps.has('delete');
+  // Everyone who can reach the calendar can edit anything on it. Roles here
+  // move around — the same person writes, edits and assigns — so the panel does
+  // not try to decide which of those someone is. The server agrees.
 
   const items = useMemo(() => {
     let list = data?.items || [];
@@ -244,7 +294,8 @@ export default function ContentCalendar() {
         </div>
         <div style={{ flex: 1 }} />
         <div style={{ display: 'flex', gap: 3, background: 'var(--surface-container-low)', padding: 3, borderRadius: 9 }}>
-          {[['table', 'Table', Table2], ['board', 'Board', LayoutGrid], ['calendar', 'Calendar', CalendarDays]]
+          {[['table', 'Table', Table2], ['board', 'Board', LayoutGrid],
+            ['calendar', 'Calendar', CalendarDays], ['workload', 'Workload', BarChart3]]
             .map(([k, label, I]) => (
               <button key={k} onClick={() => setView(k)} style={{
                 display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px',
@@ -258,7 +309,7 @@ export default function ContentCalendar() {
         <button style={btn} onClick={() => load(mine)} disabled={loading}>
           <RefreshCw size={14} className={loading ? 'nm-spin' : ''} />
         </button>
-        {canEdit && (
+        {canPlan && (
           <button style={btnPrimary} onClick={() => { setCreating(true); setSelected(null); }}>
             <Plus size={15} /> New
           </button>
@@ -276,7 +327,7 @@ export default function ContentCalendar() {
       {/* Categories — brands and projects, as pills across the top of the
           board. This is the "group by project" row: one tap narrows every
           view, and the counts say how much work each project is carrying. */}
-      {(categories.length > 0 || (data?.archived_count || 0) > 0) && (
+      {view !== 'workload' && (categories.length > 0 || (data?.archived_count || 0) > 0) && (
         <div className="cc-pills" style={{
           display: 'flex', gap: 8, marginBottom: 12, overflowX: 'auto', paddingBottom: 4,
         }}>
@@ -319,7 +370,9 @@ export default function ContentCalendar() {
         </div>
       )}
 
-      {/* filters */}
+      {/* filters — item views only: the workload figures come from the server
+          with their own date range, so these controls would do nothing there. */}
+      {view !== 'workload' && (
       <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
         <div style={{ position: 'relative', flex: 1, minWidth: 200, maxWidth: 340 }}>
           <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--text-muted)' }} />
@@ -350,16 +403,22 @@ export default function ContentCalendar() {
           {loading ? '…' : `${items.length} item${items.length === 1 ? '' : 's'}`}
         </span>
       </div>
+      )}
 
       {loading && !data ? (
         <div style={{ ...card, padding: 50, textAlign: 'center', color: 'var(--text-muted)' }}>
           <Loader2 size={22} className="nm-spin" /> Loading…
         </div>
       ) : view === 'table' ? (
-        <TableView items={visibleItems} onOpen={setSelected} onArchive={onArchive}
+        <TableView items={visibleItems} onOpen={setSelected} onArchive={canPlan ? onArchive : null}
           archived={showArchived} canEdit={canEdit} />
       ) : view === 'board' ? (
         <BoardView items={visibleItems} choices={choices} onOpen={setSelected} onMove={onMove} canEdit={canEdit} />
+      ) : view === 'workload' ? (
+        <WorkloadView onOpenItem={(id) => {
+          const it = items.find((x) => x.id === id);
+          if (it) setSelected(it);
+        }} />
       ) : (
         <MonthView items={items} month={month} setMonth={setMonth}
           onOpen={setSelected} onReschedule={onReschedule} canEdit={canEdit} />
@@ -437,21 +496,21 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
               </span>
             )}
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{i.content_type}</span>
-            {i.release_date && (
-              <span style={{ fontSize: 12, color: 'var(--text-main)', fontWeight: 600 }}>
-                {fmtDay(i.release_date)}
+            {i.due_date && (
+              <span title={i.is_overdue ? 'Past due' : undefined} style={{
+                fontSize: 12, color: i.is_overdue ? '#b91c1c' : 'var(--text-main)',
+                fontWeight: i.is_overdue ? 700 : 600,
+              }}>
+                Due {fmtDay(i.due_date)}
               </span>
-            )}
-            {i.is_overdue && (
-              <span style={{ fontSize: 10.5, fontWeight: 800, color: '#b91c1c' }}>OVERDUE</span>
             )}
           </div>
           {(i.content_assignees_detail?.length > 0 || i.editor_assignees_detail?.length > 0
             || i.graphics_assignees_detail?.length > 0) && (
             <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
-              <Avatars people={i.content_assignees_detail} />
-              <Avatars people={i.editor_assignees_detail} />
-              <Avatars people={i.graphics_assignees_detail} />
+              <Avatars people={i.content_assignees_detail} role="Writer" />
+              <Avatars people={i.editor_assignees_detail} role="Editor" />
+              <Avatars people={i.graphics_assignees_detail} role="Graphics" />
             </div>
           )}
           {canEdit && onArchive && (
@@ -472,12 +531,12 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
     </div>
 
     <div className="cc-table" style={{ ...card, overflowX: 'auto' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1050 }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 980 }}>
         <thead>
           <tr>
             <th style={th}>Content</th><th style={th}>Category</th><th style={th}>Type</th>
             <th style={th}>Stage</th><th style={th}>Writer</th><th style={th}>Editor</th><th style={th}>Graphics</th>
-            <th style={th}>Due</th><th style={th}>Release</th><th style={th}>Platforms</th>
+            <th style={th}>Due</th><th style={th}>Platforms</th>
             <th style={th}>Priority</th>
             {canEdit && onArchive && <th style={th} />}
           </tr>
@@ -489,18 +548,19 @@ function TableView({ items, onOpen, onArchive, archived = false, canEdit = false
               onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}>
               <td style={{ ...td, fontWeight: 700, color: 'var(--text-main)', maxWidth: 300 }}>
                 {i.title}
-                {i.is_overdue && <span style={{ marginLeft: 7, fontSize: 10.5, fontWeight: 800, color: '#b91c1c' }}>OVERDUE</span>}
               </td>
               <td style={{ ...td, color: 'var(--text-muted)' }}>{i.category_detail?.name || i.brand || '—'}</td>
               <td style={{ ...td, color: 'var(--text-muted)' }}>{i.content_type}</td>
               <td style={td}><Pill text={i.status} color={STATUS_COLOR[i.status] || '#7c7267'} /></td>
-              <td style={td}><Avatars people={i.content_assignees_detail} /></td>
-              <td style={td}><Avatars people={i.editor_assignees_detail} /></td>
-              <td style={td}><Avatars people={i.graphics_assignees_detail} /></td>
-              <td style={{ ...td, color: i.is_overdue ? '#b91c1c' : 'var(--text-muted)', fontWeight: i.is_overdue ? 700 : 400 }}>
+              <td style={td}><Avatars people={i.content_assignees_detail} role="Writer" /></td>
+              <td style={td}><Avatars people={i.editor_assignees_detail} role="Editor" /></td>
+              <td style={td}><Avatars people={i.graphics_assignees_detail} role="Graphics" /></td>
+              <td title={i.is_overdue ? 'Past due' : undefined} style={{
+                ...td, color: i.is_overdue ? '#b91c1c' : 'var(--text-muted)',
+                fontWeight: i.is_overdue ? 700 : 400, whiteSpace: 'nowrap',
+              }}>
                 {fmtDay(i.due_date)}
               </td>
-              <td style={{ ...td, color: 'var(--text-main)', fontWeight: 600 }}>{fmtDay(i.release_date)}</td>
               <td style={{ ...td, color: 'var(--text-muted)', fontSize: 12 }}>
                 {(i.platforms || []).join(', ') || '—'}
               </td>
@@ -582,7 +642,17 @@ function BoardView({ items, choices, onOpen, onMove, canEdit }) {
                 </div>
                 {i.brand && <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 6 }}>{i.brand}</div>}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <Avatars people={[...(i.content_assignees_detail || []), ...(i.graphics_assignees_detail || [])]} size={21} />
+                  {/* Everybody on the item, editors included. The editor used
+                      to be left out of this card, so a writer looking at the
+                      board could see who was on graphics but not who would be
+                      editing their piece — the one person they most need to
+                      know. */}
+                  {(i.content_assignees_detail || []).length > 0 &&
+                    <Avatars people={i.content_assignees_detail} size={21} role="Writer" />}
+                  {(i.editor_assignees_detail || []).length > 0 &&
+                    <Avatars people={i.editor_assignees_detail} size={21} role="Editor" />}
+                  {(i.graphics_assignees_detail || []).length > 0 &&
+                    <Avatars people={i.graphics_assignees_detail} size={21} role="Graphics" />}
                   <div style={{ flex: 1 }} />
                   {i.release_date && (
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{fmtDay(i.release_date)}</span>

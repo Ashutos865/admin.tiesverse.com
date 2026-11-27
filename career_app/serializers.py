@@ -1,5 +1,37 @@
 from rest_framework import serializers
+from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
+
+
+def safe_fk(obj, field):
+    """Follow a foreign key that may point at a row which no longer exists.
+
+    career_app tables live in turso_db while auth.User lives in the default
+    database, so those FKs are declared db_constraint=False — SQLite cannot
+    enforce integrity across two files. Deleting a user therefore leaves
+    dangling ids behind, and Django raises DoesNotExist when the id is read.
+
+    `if obj.assigned_by_admin:` does NOT guard against this: evaluating the
+    attribute is what raises, before the `if` ever runs. Measured live — one
+    task pointed at user 80, which does not exist, and it broke the entire
+    Tasks list for every admin, not just that row.
+
+    Returns None instead, so the caller renders "Unassigned".
+    """
+    try:
+        return getattr(obj, field, None)
+    except ObjectDoesNotExist:
+        return None
+
+
+def person_name(user):
+    """A Django user's display name, or '' if the user is gone."""
+    if user is None:
+        return ''
+    try:
+        return user.get_full_name() or user.username
+    except ObjectDoesNotExist:
+        return ''
 from .models import (
     Position, Enrollment, OfferLetter, HRDepartment, OnboardingSubmission,
     MemberAccount, DocumentAuditLog, AttendanceRecord, LeaveRequest, Asset, Task, TaskStep,
@@ -49,6 +81,25 @@ class OnboardingSubmissionSerializer(serializers.ModelSerializer):
     account_username = serializers.SerializerMethodField()
     avatar_url = serializers.SerializerMethodField()
 
+    # Fields the list endpoint does not need to send. Checked exhaustively
+    # against all 149 frontend files before removing any of them: none is read
+    # anywhere, and no PATCH sends the whole object back (every write names its
+    # fields), so nothing round-trips through here.
+    #
+    # Two look risky and are not:
+    #   candidate_id    — only ever WRITTEN, when onboarding is initiated
+    #   notify_whatsapp — read by MyWork, but from getMyNotificationPrefs,
+    #                     a different view that builds its own dict
+    #
+    # The storage keys are deliberate: they are internal paths to private
+    # documents, and the UI fetches those through the audited /doc/ route, not
+    # by building a URL from a key.
+    LIST_EXCLUDE = (
+        'aadhaar_key', 'college_id_key', 'photo_key',
+        'candidate_id', 'notify_whatsapp', 'member_notes', 'deactivation_reason',
+        'cert_internship_issued_by', 'cert_lor_issued_by', 'cert_noc_issued_by',
+    )
+
     class Meta:
         model = OnboardingSubmission
         fields = '__all__'
@@ -59,34 +110,109 @@ class OnboardingSubmissionSerializer(serializers.ModelSerializer):
             'crew_id', 'legacy_id', 'account_status', 'identity_class',
         ]
 
+    def __init__(self, *args, **kwargs):
+        """Drop the unused fields only when asked (`slim=True`).
+
+        Off by default, so the detail view and every other caller keep the full
+        object. The list view opts in.
+        """
+        slim = kwargs.pop('slim', False)
+        super().__init__(*args, **kwargs)
+        if slim:
+            for name in self.LIST_EXCLUDE:
+                self.fields.pop(name, None)
+
     def get_docs_complete(self, obj):
         # The college / institute ID is optional — not everyone joining is
         # studying — so a submission is complete without it.
         return obj.has_aadhaar and obj.has_photo
 
+    # --- bulk lookup -------------------------------------------------
+    # Member records live in turso_db; the login and profile they point at
+    # live in the default database. SQLite cannot join across two files, so
+    # asking per member costs 3 queries each (226 for 78 people). Instead the
+    # view calls bulk_context() once and passes the two maps in, turning the
+    # whole list into 3 queries.
+    #
+    # Every accessor below falls back to querying on its own when the maps are
+    # absent, so OnboardingDetailView and any other caller that serializes a
+    # single object keeps working untouched.
+
+    @staticmethod
+    def bulk_context(subs):
+        """{'usernames': {user_id: username}, 'avatars': {user_id: url}}
+
+        Safe on an empty list, and never raises: a failure here must degrade to
+        the per-object path, not break the page.
+        """
+        ctx = {'usernames': {}, 'avatars': {}}
+        try:
+            uids = [s.account.user_id for s in subs
+                    if getattr(s, 'account', None) and s.account.user_id]
+            if not uids:
+                return ctx
+            uids = list(set(uids))
+            from django.contrib.auth.models import User
+            from accounts_app.models import UserProfile
+            ctx['usernames'] = dict(
+                User.objects.filter(id__in=uids).values_list('id', 'username'))
+            ctx['avatars'] = dict(
+                UserProfile.objects.filter(user_id__in=uids)
+                .values_list('user_id', 'avatar_url'))
+        except Exception:  # noqa: BLE001 — fall back to per-object lookups
+            return {'usernames': {}, 'avatars': {}}
+        return ctx
+
+    def _account(self, obj):
+        """The member's login record, or None. select_related makes this free."""
+        try:
+            return getattr(obj, 'account', None)
+        except ObjectDoesNotExist:
+            # hasattr() swallows this; getattr does not. A member with no
+            # account is normal (5 of 78 today), not an error.
+            return None
+
     def get_avatar_url(self, obj):
         # The member's profile picture (set in Profile settings, stored on UserProfile).
+        acc = self._account(obj)
+        if not acc or not acc.user_id:
+            return ''
+        avatars = self.context.get('avatars')
+        if avatars is not None:
+            return avatars.get(acc.user_id) or ''
         try:
-            if hasattr(obj, 'account') and obj.account and obj.account.user_id:
-                from accounts_app.models import UserProfile
-                pr = UserProfile.objects.filter(user_id=obj.account.user_id).first()
-                return (pr.avatar_url if pr else '') or ''
+            from accounts_app.models import UserProfile
+            pr = UserProfile.objects.filter(user_id=acc.user_id).first()
+            return (pr.avatar_url if pr else '') or ''
         except Exception:  # noqa: BLE001
-            pass
-        return ''
+            return ''
 
     def get_has_account(self, obj):
-        return hasattr(obj, 'account')
+        return self._account(obj) is not None
 
     def get_account_username(self, obj):
-        if hasattr(obj, 'account') and obj.account.user:
-            return obj.account.user.username
-        return None
+        acc = self._account(obj)
+        if not acc or not acc.user_id:
+            return None
+        usernames = self.context.get('usernames')
+        if usernames is not None:
+            # A map miss means the login row is gone; fall through rather than
+            # reporting None, which the UI reads as "no account".
+            hit = usernames.get(acc.user_id)
+            if hit is not None:
+                return hit
+        try:
+            return acc.user.username if acc.user else None
+        except ObjectDoesNotExist:
+            return None
 
 
 class MemberAccountSerializer(serializers.ModelSerializer):
-    username = serializers.CharField(source='user.username', read_only=True)
-    email = serializers.CharField(source='user.email', read_only=True)
+    # SerializerMethodField, not source='user.username': the FK crosses
+    # databases and can dangle, and a source= traversal raises DoesNotExist
+    # rather than yielding None. Same bug as the Tasks crash.
+    username = serializers.SerializerMethodField()
+    email = serializers.SerializerMethodField()
     member_name = serializers.CharField(source='submission.candidate_name', read_only=True)
     created_by_name = serializers.SerializerMethodField()
 
@@ -94,10 +220,16 @@ class MemberAccountSerializer(serializers.ModelSerializer):
         model = MemberAccount
         fields = ['id', 'username', 'email', 'member_name', 'is_active', 'created_at', 'created_by_name']
 
+    def get_username(self, obj):
+        u = safe_fk(obj, 'user')
+        return getattr(u, 'username', '') if u else ''
+
+    def get_email(self, obj):
+        u = safe_fk(obj, 'user')
+        return getattr(u, 'email', '') if u else ''
+
     def get_created_by_name(self, obj):
-        if obj.created_by:
-            return obj.created_by.get_full_name() or obj.created_by.username
-        return ''
+        return person_name(safe_fk(obj, 'created_by'))
 
 
 class DocumentAuditLogSerializer(serializers.ModelSerializer):
@@ -160,9 +292,8 @@ class AssetSerializer(serializers.ModelSerializer):
         read_only_fields = ['added_at', 'returned_at']
 
     def get_assigned_to_name(self, obj):
-        if obj.assigned_to:
-            return obj.assigned_to.candidate_name
-        return None
+        member = safe_fk(obj, 'assigned_to')
+        return member.candidate_name if member else None
 
 
 class TaskSerializer(serializers.ModelSerializer):
@@ -171,6 +302,13 @@ class TaskSerializer(serializers.ModelSerializer):
     steps_total = serializers.SerializerMethodField()
     steps_done = serializers.SerializerMethodField()
     actual_hours = serializers.SerializerMethodField()
+    # Where this task came from, when it came from the content calendar.
+    #
+    # The link is a reverse relation declared on ContentItem, and `fields =
+    # '__all__'` covers concrete columns only — so a task arrived carrying no
+    # sign it was content work at all, and the tracker could not offer the
+    # production stages or a way back to the piece.
+    content_item = serializers.SerializerMethodField()
 
     class Meta:
         model = Task
@@ -190,17 +328,36 @@ class TaskSerializer(serializers.ModelSerializer):
     def get_steps_done(self, obj):
         return obj.steps.filter(is_done=True).count()
 
+    def get_content_item(self, obj):
+        """The content item behind this task: id, title, stage, draft link.
+
+        None for an ordinary task, which is what tells the UI not to show the
+        content controls at all.
+        """
+        try:
+            from content_app.services import items_for_task
+            item = items_for_task(obj.id).first()
+            if not item:
+                return None
+            return {
+                'id': item.id,
+                'title': item.title,
+                'status': item.status,
+                'doc_url': item.doc_url or '',
+                'release_date': item.release_date,
+            }
+        except Exception:  # noqa: BLE001 — a task must still render without it
+            return None
+
     def get_assigned_to_name(self, obj):
-        if obj.assigned_to:
-            return obj.assigned_to.candidate_name
-        return None
+        member = safe_fk(obj, 'assigned_to')
+        return member.candidate_name if member else None
 
     def get_assigned_by_name(self, obj):
-        if obj.assigned_by:
-            return obj.assigned_by.candidate_name
-        if obj.assigned_by_admin:
-            return obj.assigned_by_admin.get_full_name() or obj.assigned_by_admin.username
-        return None
+        member = safe_fk(obj, 'assigned_by')
+        if member:
+            return member.candidate_name
+        return person_name(safe_fk(obj, 'assigned_by_admin')) or None
 
 
 class TaskStepSerializer(serializers.ModelSerializer):
@@ -243,9 +400,7 @@ class PolicySerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at', 'updated_at', 'created_by_user']
 
     def get_created_by_name(self, obj):
-        if obj.created_by_user:
-            return obj.created_by_user.get_full_name() or obj.created_by_user.username
-        return ''
+        return person_name(safe_fk(obj, 'created_by_user'))
 
 
 class FormSerializer(serializers.ModelSerializer):
@@ -259,30 +414,57 @@ class FormSerializer(serializers.ModelSerializer):
             'id', 'title', 'description', 'schema', 'theme', 'settings',
             'visibility', 'is_published', 'token', 'created_by_name',
             'response_count', 'created_at', 'updated_at',
+            'owner_email', 'created_via',
         ]
+        read_only_fields = ['owner_email', 'created_via']
         read_only_fields = ['id', 'token', 'created_by_name', 'response_count', 'created_at', 'updated_at']
 
     def get_created_by_name(self, obj):
-        if obj.created_by_user:
-            return obj.created_by_user.get_full_name() or obj.created_by_user.username
-        return ''
+        return person_name(safe_fk(obj, 'created_by_user'))
 
     def get_response_count(self, obj):
-        return obj.responses.count()
+        # The view annotates this so a list of N forms costs one query, not
+        # N. Falling back to .count() keeps every single-object caller
+        # working unchanged — two forms today, but this is 200 queries at
+        # 200 forms.
+        n = getattr(obj, 'response_n', None)
+        return n if n is not None else obj.responses.count()
 
 
 class PublicFormSerializer(serializers.ModelSerializer):
     """Slim, safe representation exposed to anyone filling a form.
     Never leaks token/responses/creator or the accepting/close internals."""
     anonymous = serializers.SerializerMethodField()
+    settings = serializers.SerializerMethodField()
 
     class Meta:
         model = Form
-        fields = ['id', 'title', 'description', 'schema', 'theme', 'visibility', 'anonymous']
+        fields = ['id', 'title', 'description', 'schema', 'theme', 'visibility',
+                  'anonymous', 'settings']
+
+    # Presentation only. Everything else in settings stays server-side:
+    # `accepting` and `close_date` decide whether the form is served at all
+    # (checked in the view), `require_login` and `one_response` are enforced on
+    # submit, and none of them is the browser's business.
+    PUBLIC_SETTING_KEYS = (
+        'multi_page', 'pages',
+        'thank_you', 'thank_you_title', 'thank_you_emoji',
+        'thank_you_button_text', 'thank_you_button_url',
+        'show_footer', 'collect_email', 'anonymous',
+    )
+
+    def get_settings(self, obj):
+        """The keys the renderer needs to draw the form, and only those.
+
+        Without this a multi-page form silently collapsed into one long page:
+        the field `page` indexes arrived but `multi_page` did not, so
+        pageCount() returned 1.
+        """
+        src = obj.settings or {}
+        return {k: src[k] for k in self.PUBLIC_SETTING_KEYS if k in src}
 
     def get_anonymous(self, obj):
-        # Expose ONLY this one flag (not the full settings) so the public form
-        # knows whether to skip asking for the person's name & email.
+        # Kept as its own field for the callers that already read it.
         return bool((obj.settings or {}).get('anonymous'))
 
 
@@ -293,6 +475,11 @@ class FormResponseSerializer(serializers.ModelSerializer):
             'id', 'form', 'answers', 'submitter_name', 'submitter_email',
             'submitted_by_user', 'submitted_at', 'edited_at', 'edit_count',
             'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'referrer',
+            # Hiring state. Without these the reviewer panel could book an
+            # interview and then show no sign of it on the next read.
+            'stage', 'stage_changed_at', 'reviewer_note',
+            'interview_at', 'interview_duration_min', 'interview_link',
+            'interviewer_name', 'interviewer_email',
         ]
         read_only_fields = ['id', 'submitted_at', 'edited_at', 'edit_count']
 
@@ -412,11 +599,10 @@ class ProjectSerializer(serializers.ModelSerializer):
         ]
 
     def get_created_by_name(self, obj):
-        if obj.created_by:
-            return obj.created_by.candidate_name
-        if obj.created_by_admin:
-            return obj.created_by_admin.get_full_name() or obj.created_by_admin.username
-        return None
+        member = safe_fk(obj, 'created_by')
+        if member:
+            return member.candidate_name
+        return person_name(safe_fk(obj, 'created_by_admin')) or None
 
     def get_member_count(self, obj):
         return obj.members.count()

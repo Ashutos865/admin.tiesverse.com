@@ -119,3 +119,110 @@ class CalendarEvent(models.Model):
 
     def __str__(self):
         return f"Calendar sync for {self.webinar.title}"
+
+
+class WebinarReminderSchedule(models.Model):
+    """One administrator-scheduled reminder for a listed webinar or workshop.
+
+    ``event_id`` refers to ``tiesverse_app.EventRegistration``. It is stored as
+    an integer rather than a cross-app foreign key because both apps are routed
+    to the same SQLite database but are also imported independently by the
+    registration sync tools.
+    """
+
+    STATUS_SCHEDULED = 'scheduled'
+    STATUS_SENDING = 'sending'
+    STATUS_PARTIAL = 'partial'
+    STATUS_SENT = 'sent'
+    STATUS_CANCELLED = 'cancelled'
+    STATUS_MISSED = 'missed'
+    STATUS_CHOICES = [
+        (STATUS_SCHEDULED, 'Scheduled'),
+        (STATUS_SENDING, 'Sending'),
+        (STATUS_PARTIAL, 'Retrying failed recipients'),
+        (STATUS_SENT, 'Sent'),
+        (STATUS_CANCELLED, 'Cancelled'),
+        (STATUS_MISSED, 'Missed'),
+    ]
+
+    event_id = models.PositiveBigIntegerField(db_index=True)
+    event_title = models.CharField(max_length=255)
+    scheduled_for = models.DateTimeField(db_index=True)
+    status = models.CharField(
+        max_length=12, choices=STATUS_CHOICES, default=STATUS_SCHEDULED,
+        db_index=True,
+    )
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    sent_count = models.PositiveIntegerField(default=0)
+    failed_count = models.PositiveIntegerField(default=0)
+    note = models.CharField(max_length=300, blank=True)
+    created_by = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'webinar_reminder_schedules'
+        ordering = ['scheduled_for', 'id']
+        indexes = [
+            models.Index(
+                fields=['status', 'scheduled_for'],
+                name='webinar_reminder_due',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.event_title} at {self.scheduled_for}'
+
+
+class ShareEvent(models.Model):
+    """One row per press of a share button on the post-registration screen.
+
+    Crew status is resolved SERVER-side from the sharer's email at the moment
+    of the click and stamped here — never read from the browser, and never
+    looked up later. Someone who leaves the team in November keeps their
+    October referrals attributed as crew, because that is what was true when
+    they shared.
+
+    Lives in turso_db (local) rather than the remote registrations table: this
+    is high-volume, low-value telemetry and must never sit on the registration
+    write path.
+    """
+    KIND_CREW = 'crew'
+    KIND_PUBLIC = 'public'
+
+    # Who shared — identified by the email they registered with.
+    sharer_email = models.EmailField(db_index=True)
+    sharer_name = models.CharField(max_length=255, blank=True)
+
+    # Crew or not, decided at click time.
+    sharer_kind = models.CharField(
+        max_length=10, default=KIND_PUBLIC, db_index=True,
+        choices=[(KIND_CREW, 'Crew'), (KIND_PUBLIC, 'Public')])
+    # Set only for crew — the two ways to reach their record.
+    sharer_crew_id = models.CharField(max_length=32, blank=True)
+    sharer_member_id = models.IntegerField(null=True, blank=True)
+    # Set only for non-crew — enough to name them without a second lookup.
+    sharer_organization = models.CharField(max_length=255, blank=True)
+
+    # What they shared.
+    event_id = models.CharField(max_length=255, blank=True, db_index=True)
+    event_title = models.CharField(max_length=255, blank=True)
+    channel = models.CharField(max_length=24, blank=True)   # whatsapp|linkedin|x|copy|native
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    ip = models.CharField(max_length=64, blank=True)
+
+    # Once the event is over, the list of WHO registered under this sharer is
+    # deleted, but the credit is not. These bank the totals at that moment, so
+    # "Ahalya brought 4" survives while the four names do not.
+    referred_archived = models.IntegerField(default=0)
+    referred_paid_archived = models.IntegerField(default=0)
+    referrals_purged_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'share_events'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.sharer_email} shared {self.event_title} via {self.channel}'

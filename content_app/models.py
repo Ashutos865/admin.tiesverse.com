@@ -15,24 +15,20 @@ uses db_constraint=False, and is never select_related across the DB boundary.
 from django.conf import settings
 from django.db import models
 
-# Kanban columns, in board order. Deliberately richer than Task.STATUS_CHOICES —
-# content has production stages a generic task does not; services.py maps between
-# the two so the linked task still reads sensibly in the task tracker.
-STATUS_IDEA = 'idea'
-STATUS_SCRIPTING = 'scripting'
-STATUS_DESIGN = 'design'
+# Kanban columns, in board order. Linked tasks use their own, broader statuses.
+STATUS_WRITING = 'writing'
 STATUS_EDITING = 'editing'
-STATUS_REVIEW = 'review'
-STATUS_SCHEDULED = 'scheduled'
+STATUS_DESIGNING = 'designing'
 STATUS_PUBLISHED = 'published'
+STATUS_REJECTED = 'rejected'
+STATUS_REASSIGNED = 'reassigned'
 STATUS_CHOICES = [
-    (STATUS_IDEA, 'Idea'),
-    (STATUS_SCRIPTING, 'Scripting'),
-    (STATUS_DESIGN, 'Design'),
+    (STATUS_WRITING, 'Writing'),
     (STATUS_EDITING, 'Editing'),
-    (STATUS_REVIEW, 'Review'),
-    (STATUS_SCHEDULED, 'Scheduled'),
+    (STATUS_DESIGNING, 'Designing'),
     (STATUS_PUBLISHED, 'Published'),
+    (STATUS_REJECTED, 'Rejected'),
+    (STATUS_REASSIGNED, 'Reassigned'),
 ]
 BOARD_ORDER = [s for s, _ in STATUS_CHOICES]
 
@@ -84,7 +80,7 @@ class ContentItem(models.Model):
     content_type = models.CharField(
         max_length=20, choices=CONTENT_TYPE_CHOICES, default='other')
     status = models.CharField(
-        max_length=20, choices=STATUS_CHOICES, default=STATUS_IDEA, db_index=True)
+        max_length=20, choices=STATUS_CHOICES, default=STATUS_WRITING, db_index=True)
 
     # Two independent assignment tracks — the writing side and the design side
     # are usually different people and are scheduled separately.
@@ -148,6 +144,181 @@ class ContentItem(models.Model):
 
     def __str__(self):
         return f'{self.title} [{self.status}]'
+
+
+class SocialOAuthApp(models.Model):
+    provider = models.CharField(max_length=16, unique=True, choices=[
+        ('instagram', 'Instagram'), ('youtube', 'YouTube')])
+    client_id = models.CharField(max_length=300)
+    client_secret_encrypted = models.TextField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_oauth_apps'
+
+
+class SocialAccount(models.Model):
+    provider = models.CharField(max_length=16, choices=[
+        ('instagram', 'Instagram'), ('youtube', 'YouTube')])
+    provider_id = models.CharField(max_length=100)
+    display_name = models.CharField(max_length=200)
+    access_token_encrypted = models.TextField(blank=True)
+    refresh_token_encrypted = models.TextField(blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    connected = models.BooleanField(default=True)
+    connected_at = models.DateTimeField(auto_now_add=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    source_mode = models.CharField(max_length=16, default='oauth', choices=[
+        ('oauth', 'Official API'), ('public', 'Public profile')])
+    username = models.CharField(max_length=30, blank=True)
+    connection_error = models.CharField(max_length=350, blank=True)
+    oauth_scopes = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_accounts'
+        constraints = [models.UniqueConstraint(
+            fields=['provider', 'provider_id'], name='unique_social_provider_account')]
+
+    def __str__(self):
+        return f'{self.provider}: {self.display_name}'
+
+
+class SocialRoute(models.Model):
+    source = models.ForeignKey(SocialAccount, on_delete=models.PROTECT,
+                               related_name='outgoing_routes')
+    destination = models.ForeignKey(SocialAccount, on_delete=models.PROTECT,
+                                    related_name='incoming_routes')
+    enabled = models.BooleanField(default=False)
+    enabled_at = models.DateTimeField(null=True, blank=True)
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    interval_minutes = models.PositiveIntegerField(default=0)
+    next_slot_at = models.DateTimeField(null=True, blank=True)
+    last_uploaded_at = models.DateTimeField(null=True, blank=True)
+    rewrite_metadata = models.BooleanField(default=True)
+    editorial_context = models.TextField(blank=True)
+    auto_approve = models.BooleanField(default=False)
+    rights_confirmed = models.BooleanField(default=False)
+    keep_original_audio = models.BooleanField(default=False)
+    youtube_privacy = models.CharField(max_length=8, default='private', choices=[
+        ('private', 'Private'), ('unlisted', 'Unlisted'), ('public', 'Public')])
+    made_for_kids = models.BooleanField(default=False)
+    post_first_comment = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'content_social_routes'
+        constraints = [models.UniqueConstraint(
+            fields=['source', 'destination'], name='unique_social_route')]
+
+
+class SocialOAuthAttempt(models.Model):
+    state_digest = models.CharField(max_length=64, unique=True)
+    provider = models.CharField(max_length=16)
+    admin_user_id = models.PositiveBigIntegerField()
+    redirect_uri = models.URLField(max_length=500)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'content_social_oauth_attempts'
+
+
+class SocialPublication(models.Model):
+    """One Instagram post headed to one YouTube channel."""
+
+    STATUS_CHOICES = [
+        ('review', 'Needs review'),
+        ('approved', 'Approved'),
+        ('processing', 'Processing'),
+        ('uploaded_private', 'Uploaded privately'),
+        ('uploaded_unlisted', 'Uploaded unlisted'),
+        ('published', 'Published'),
+        ('failed', 'Needs attention'),
+        ('skipped', 'Skipped'),
+    ]
+
+    content_item = models.ForeignKey(
+        ContentItem, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='social_publications')
+    route = models.ForeignKey(SocialRoute, on_delete=models.SET_NULL, null=True,
+                              blank=True, related_name='publications')
+    instagram_account_id = models.CharField(max_length=100)
+    instagram_media_id = models.CharField(max_length=100)
+    youtube_channel_id = models.CharField(max_length=100)
+    instagram_url = models.URLField(max_length=1000, blank=True)
+    media_type = models.CharField(max_length=32)
+    instagram_caption = models.TextField(blank=True)
+    source_timestamp = models.DateTimeField(null=True, blank=True)
+    youtube_title = models.CharField(max_length=100)
+    youtube_description = models.TextField(blank=True)
+    alternate_titles = models.JSONField(default=list, blank=True)
+    youtube_tags = models.JSONField(default=list, blank=True)
+    youtube_hashtags = models.JSONField(default=list, blank=True)
+    first_comment = models.TextField(blank=True)
+    media_summary = models.TextField(blank=True)
+    metadata_required = models.BooleanField(default=False)
+    metadata_status = models.CharField(max_length=16, default='pending', choices=[
+        ('pending', 'Pending'), ('processing', 'Generating'), ('ready', 'Ready'),
+        ('needs_review', 'Needs context'), ('failed', 'Failed')])
+    metadata_error = models.CharField(max_length=350, blank=True)
+    metadata_claimed_at = models.DateTimeField(null=True, blank=True)
+    metadata_retry_at = models.DateTimeField(null=True, blank=True)
+    scheduled_for = models.DateTimeField(null=True, blank=True, db_index=True)
+    uploaded_at = models.DateTimeField(null=True, blank=True)
+    comment_started = models.BooleanField(default=False)
+    youtube_comment_id = models.CharField(max_length=200, blank=True)
+    comment_error = models.CharField(max_length=350, blank=True)
+    youtube_privacy = models.CharField(max_length=8, choices=[
+        ('private', 'Private'), ('unlisted', 'Unlisted'), ('public', 'Public')], default='private')
+    made_for_kids = models.BooleanField(default=False)
+    keep_original_audio = models.BooleanField(default=False)
+    rights_confirmed = models.BooleanField(default=False)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='review', db_index=True)
+    youtube_video_id = models.CharField(max_length=100, blank=True)
+    upload_started = models.BooleanField(default=False)
+    upload_started_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=500, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    approved_by_admin = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+')
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_publications'
+        ordering = ['-created_at']
+        constraints = [models.UniqueConstraint(
+            fields=['instagram_account_id', 'instagram_media_id', 'youtube_channel_id'],
+            name='unique_social_destination')]
+        indexes = [models.Index(fields=['status', 'created_at'])]
+
+    def __str__(self):
+        return f'{self.instagram_media_id} -> {self.youtube_channel_id} ({self.status})'
+
+
+class SocialAutomationConfig(models.Model):
+    """The single admin-owned worker configuration. Secrets never leave the API."""
+
+    enabled = models.BooleanField(default=False)
+    sync_interval_minutes = models.PositiveSmallIntegerField(default=5)
+    monthly_upload_limit = models.PositiveIntegerField(default=20)
+    ai_model = models.CharField(max_length=200, default='openrouter/free')
+    ai_key_encrypted = models.TextField(blank=True)
+    system_prompt = models.TextField(blank=True)
+    ai_daily_limit = models.PositiveSmallIntegerField(default=20)
+    ai_usage_date = models.DateField(null=True, blank=True)
+    ai_usage_count = models.PositiveIntegerField(default=0)
+    sync_requested_at = models.DateTimeField(null=True, blank=True)
+    last_discovery_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'content_social_automation_config'
 
 
 class WhatsAppLog(models.Model):
@@ -247,3 +418,101 @@ class ContentCategory(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PushDevice(models.Model):
+    """One phone belonging to one member.
+
+    A person may carry a phone and a tablet, so this is not one-to-one. The
+    identifier is what Google needs to deliver a message; it is not a password
+    and cannot be used to read anything.
+
+    Rows are deactivated rather than deleted when Google reports a phone is
+    gone, so the history of which devices existed is not silently rewritten.
+    """
+    member = models.ForeignKey(
+        'career_app.OnboardingSubmission', on_delete=models.CASCADE,
+        related_name='push_devices',
+    )
+    # Kept alongside the member so a notification can skip the person who
+    # caused the event, which is the difference between useful and irritating.
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+',
+    )
+    token = models.CharField(max_length=255, unique=True, db_index=True)
+    platform = models.CharField(max_length=20, default='android')
+    device_name = models.CharField(max_length=120, blank=True)
+    # {kind: false} for anything this person switched off. Absent means on, so
+    # a phone registered before a new kind existed still receives it.
+    prefs = models.JSONField(default=dict, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'content_push_devices'
+        ordering = ['-last_used_at', '-created_at']
+
+    def __str__(self):
+        return f'{self.member_id}: {self.device_name or self.platform}'
+
+
+class PushBroadcast(models.Model):
+    """One notification sent by hand from the panel.
+
+    Written down because sending to everybody's phone is not a small act: it
+    should be possible, afterwards, to see who did it and what it said. Nothing
+    reads these rows except the page that lists them.
+    """
+    sent_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+',
+    )
+    sent_by_name = models.CharField(max_length=120, blank=True)
+    title = models.CharField(max_length=200)
+    body = models.TextField()
+    # How many phones were addressed, and how many Firebase accepted. They
+    # differ when a phone has gone away since it last registered.
+    devices_targeted = models.PositiveIntegerField(default=0)
+    devices_reached = models.PositiveIntegerField(default=0)
+    # Who it went to, by name, so the record still reads sensibly after
+    # somebody leaves and their member row is gone.
+    recipients = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'content_push_broadcasts'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.created_at:%Y-%m-%d %H:%M} {self.title[:40]}'
+
+
+class NotificationTone(models.Model):
+    """The notification sound, uploaded from the panel.
+
+    Only the newest row matters; the rest are kept so a previous sound can be
+    looked at, and so it is clear who changed it and when.
+
+    `version` is what the phone compares against. Android fixes a notification
+    channel's sound when the channel is created and ignores later changes, so
+    the app cannot swap the sound in place — it makes a new channel named after
+    this version and deletes the old one. That is invisible to the person: the
+    settings screen still shows a single entry.
+    """
+    version = models.PositiveIntegerField(unique=True)
+    # The prepared file: mono, normalised, in a format Android will play.
+    audio = models.BinaryField()
+    filename = models.CharField(max_length=200, blank=True)
+    duration_ms = models.PositiveIntegerField(default=0)
+    size_bytes = models.PositiveIntegerField(default=0)
+    uploaded_by_name = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'content_notification_tones'
+        ordering = ['-version']
+
+    def __str__(self):
+        return f'tone v{self.version} ({self.filename})'

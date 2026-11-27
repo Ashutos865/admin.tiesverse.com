@@ -14,7 +14,10 @@ redis>=4.2
 google-auth>=2.30
 google-api-python-client>=2.130
 google-auth-oauthlib>=1.2
+cryptography>=42.0
 gunicorn>=21.2
 Pillow>=10.0
+requests>=2.31
+instaloader>=4.14,<5
 qrcode
 mcp>=2.3.0,<3

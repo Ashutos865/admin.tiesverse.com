@@ -21,6 +21,10 @@ const PermissionsManagement = () => {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
   const [selectedUser, setSelectedUser] = useState(null);
+  // Real names from the crew directory (logins are just emails), and the
+  // search box: 79 accounts is too many to scroll through by address.
+  const [names, setNames] = useState({});
+  const [query, setQuery] = useState('');
   
   // State for the pop-up modal
   const [activeModal, setActiveModal] = useState(null); // { appLabel, modelName, perms }
@@ -50,6 +54,18 @@ const PermissionsManagement = () => {
       ]);
       const staffUsers = (usersRes.data || []).filter(u => !u.is_superuser);
       setUsers(staffUsers);
+      // Names, best effort: the directory is a separate call and must not
+      // stop the page from loading if it is slow or refused.
+      axios.get(`${API_URL}/api/career/onboarding/`, { headers })
+        .then((res) => {
+          const map = {};
+          (Array.isArray(res.data) ? res.data : (res.data?.results || [])).forEach((m) => {
+            const em = String(m.candidate_email || '').trim().toLowerCase();
+            if (em && m.candidate_name && !map[em]) map[em] = m.candidate_name;
+          });
+          setNames(map);
+        })
+        .catch(() => {});
       setAvailablePermissions(permsRes.data || []);
       const permMap = {}, groupMap = {};
       staffUsers.forEach(u => {
@@ -185,6 +201,14 @@ const PermissionsManagement = () => {
   };
 
   const getPermCount = (userId) => availablePermissions.filter(p => isGranted(userId, p.codename)).length;
+
+  // The person, not the login: directory name → profile display name → username.
+  const displayName = (u) => names[String(u.email || '').toLowerCase()]
+    || u.profile?.display_name || u.username || u.email || '';
+  const q = query.trim().toLowerCase();
+  const visibleUsers = users
+    .filter((u) => !q || [displayName(u), u.email, u.username].some((s) => String(s || '').toLowerCase().includes(q)))
+    .sort((a, b) => displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base' }));
   const getTotalPerms = () => availablePermissions.length;
   const selectedUserObj = users.find(u => u.id === selectedUser);
 
@@ -342,13 +366,38 @@ const PermissionsManagement = () => {
           </p>
         </div>
       ) : (
-        <div style={styles.layout}>
+        <div style={styles.layout} className="pm-layout">
+          <style>{`
+            /* Narrow screens: the fixed 260px list beside a detail panel left
+               the panel cut off. Stack them, cap the list, let the detail
+               take the full width. */
+            @media (max-width: 900px) {
+              .pm-layout { flex-direction: column !important; height: auto !important; min-height: 0 !important; }
+              .pm-userlist { width: 100% !important; max-height: 44vh; }
+              .pm-detail { overflow: visible !important; }
+            }
+            /* !important: index.css's global input rule (a long :not() chain) outranks this class and was resetting the padding. */
+            .pm-search { width: 100%; padding: 0.55rem 0.75rem 0.55rem 2.1rem !important; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-main); font: inherit; font-size: 0.85rem; }
+            .pm-search:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.12); }
+          `}</style>
 
           {/* ── Left: User List ── */}
-          <div style={styles.userListWrap}>
-            <div style={styles.userListHeader}>Staff Users</div>
+          <div style={styles.userListWrap} className="pm-userlist">
+            <div style={styles.userListHeader}>Staff Users · {visibleUsers.length}{q ? ` of ${users.length}` : ''}</div>
+            <div style={{ padding: '0.6rem 0.6rem 0' }}>
+              <div style={{ position: 'relative' }}>
+                <Users size={14} style={{ position: 'absolute', left: '0.7rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                <input className="pm-search" type="search" placeholder="Search name or email…" value={query}
+                  onChange={(e) => setQuery(e.target.value)} aria-label="Search staff users" />
+              </div>
+            </div>
             <div style={styles.userList}>
-              {users.map(u => {
+              {visibleUsers.length === 0 && (
+                <div style={{ padding: '1rem 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem', textAlign: 'center' }}>
+                  Nobody matches “{query}”.
+                </div>
+              )}
+              {visibleUsers.map(u => {
                 const isSelected = selectedUser === u.id;
                 const count = getPermCount(u.id);
                 const total = getTotalPerms();
@@ -364,7 +413,7 @@ const PermissionsManagement = () => {
                     }}
                   >
                     <div style={styles.userCardTop}>
-                      <span style={styles.userName}>{u.username}</span>
+                      <span style={styles.userName}>{displayName(u)}</span>
                       <span style={{
                         ...styles.roleBadge,
                         background: u.is_staff ? 'rgba(59,130,246,0.15)' : 'rgba(148,163,184,0.1)',
@@ -385,14 +434,17 @@ const PermissionsManagement = () => {
           </div>
 
           {/* ── Right: Permission Detail ── */}
-          <div style={styles.detailWrap}>
+          <div style={{ ...styles.detailWrap, minWidth: 0 }} className="pm-detail">
             {selectedUserObj && (
               <>
                 <div style={styles.detailBanner}>
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <span style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--text-main)' }}>
-                      {selectedUserObj.username}
+                      {displayName(selectedUserObj)}
                     </span>
+                    {displayName(selectedUserObj) !== selectedUserObj.email && (
+                      <span style={{ color: 'var(--text-muted)', marginLeft: '0.6rem', fontSize: '0.8rem' }}>{selectedUserObj.email}</span>
+                    )}
                     <span style={{ color: 'var(--text-muted)', marginLeft: '0.75rem', fontSize: '0.8rem' }}>
                       {getPermCount(selectedUser)} permissions assigned
                     </span>

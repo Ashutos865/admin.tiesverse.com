@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
+import RichText from '../../components/RichText';
 import { useMe } from '../../context/MeContext';
 import {
   getAdvisoryTaskOversight, getAdvisoryDailyUpdates,
@@ -72,7 +73,7 @@ export default function AdvisoryPanel() {
               <tbody>
                 {tasks.map(t => (
                   <tr key={t.id}>
-                    <td style={S.td}><strong>{t.title}</strong>{t.description ? <div style={S.dim}>{t.description}</div> : null}</td>
+                    <td style={S.td}><strong>{t.title}</strong>{t.description ? <RichText text={t.description} style={S.dim} /> : null}</td>
                     <td style={S.td}>{t.team_lead || '—'}</td>
                     <td style={S.td}>{t.completer || '—'}</td>
                     <td style={S.td}>{dept(t.department)}</td>

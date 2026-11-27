@@ -13,7 +13,7 @@ import re
 
 from django.core.cache import cache
 from django.utils.text import slugify
-from rest_framework.decorators import api_view, permission_classes, parser_classes
+from rest_framework.decorators import api_view, authentication_classes, parser_classes, permission_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
@@ -177,7 +177,6 @@ def podcast_audio_upload(request, pk):
     if ext not in ('mp3', 'm4a', 'aac', 'wav', 'ogg', 'weba'):
         return Response({'error': 'Upload an MP3, M4A, WAV or OGG file.'}, status=415)
 
-    data = f.read()
     # The browser decodes the file to play it anyway, so it knows the exact
     # length for free. Reading it server-side would mean shipping an audio
     # library to production for a number the client already holds.
@@ -190,7 +189,10 @@ def podcast_audio_upload(request, pk):
     import secrets
     key = f'{R2_PREFIX}/{p.id}-{secrets.token_hex(6)}.{ext}'
     try:
-        R2Storage().put_object(key, data, ctype or 'audio/mpeg')
+        # `f` is handed over unread: at up to 200 MB this is the difference
+        # between one temp file on disk and 200 MB on the heap of a worker
+        # thread that three other requests are sharing.
+        R2Storage().put_object(key, f, ctype or 'audio/mpeg')
     except Exception as e:  # noqa: BLE001
         return Response({'error': f'Upload failed: {e}'}, status=502)
 
@@ -204,6 +206,10 @@ def podcast_audio_upload(request, pk):
 
 # ── public ───────────────────────────────────────────────────────────────
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_podcasts(request):
     """Published episodes for tiesverse.com. Cached; writes bust it."""
@@ -221,6 +227,7 @@ def public_podcasts(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_podcast_audio(request, name):
     """Stream an episode. Public by design — a podcast is meant to be heard."""

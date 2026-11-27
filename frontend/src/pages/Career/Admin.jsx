@@ -4,15 +4,25 @@ import {
     getPositions, createPosition, updatePosition, deletePosition,
     getOfferLetters, createOfferLetter, updateOfferLetter, deleteOfferLetter,
     getCandidates, updateCandidateStatus, scheduleInterview, rescheduleInterview,
+    addCandidateRemark, updateCandidateRemark, deleteCandidateRemark,
     sendInterviewLink, getFormGates, updateFormGates,
-    getOnboardingList, downloadFile, sendOffer, initiateOnboarding
+    getOnboardingList, getInterviewers, downloadFile, sendOffer, initiateOnboarding,
+    uploadFile
 } from '../../apiClient';
-import { Plus, Edit2, Trash2, X, Sparkles, Briefcase, FileText, Mail, ToggleRight, CheckCircle, ExternalLink, Search, Download, Eye, UserCheck, Award, Send, CalendarDays, List as ListIcon } from 'lucide-react';
+import { Plus, Edit2, Trash2, X, Sparkles, Briefcase, FileText, Mail, ToggleRight, CheckCircle, ExternalLink, Search, Download, Eye, UserCheck, Award, Send, CalendarDays, List as ListIcon, MessageSquare } from 'lucide-react';
 import ScheduleCalendar from '../../components/ScheduleCalendar.jsx';
 import SearchableSelect from '../../components/SearchableSelect';
 import GenerateCertModal from './GenerateCertModal';
 import InterviewerPicker from './InterviewerPicker';
 import jsPDF from 'jspdf';
+
+// A link typed without a scheme ("www.linkedin.com/in/x") is a RELATIVE href
+// and opened under the admin's own domain. Give it one; drop non-links ("NA").
+const toHref = (raw) => {
+  const v = String(raw || '').trim();
+  if (!v || !/[a-z0-9]\.[a-z]{2,}/i.test(v) || /\s/.test(v)) return '';
+  return /^https?:\/\//i.test(v) ? v : `https://${v.replace(/^\/+/, '')}`;
+};
 
 const viewToggleStyle = (active) => ({
     display: 'inline-flex', alignItems: 'center', gap: 5, padding: '6px 12px', border: 'none',
@@ -306,6 +316,11 @@ const CareerAdmin = ({ tab = 'positions' }) => {
 
     // Onboarding initiation
     const [initiatingOnboarding, setInitiatingOnboarding] = useState(null);
+    // Initiate Onboarding asks first: the invite may carry the offer letter and
+    // any other PDF, so the candidate gets one email instead of two.
+    const [onboardModal, setOnboardModal] = useState(null);   // null | candidate
+    const [onboardFiles, setOnboardFiles] = useState([]);     // [{url, filename, bytes}]
+    const [onboardUploading, setOnboardUploading] = useState(false);
     const [onboardingInitiated, setOnboardingInitiatedRaw] = useState(() => {
         try { return JSON.parse(localStorage.getItem('tv_onboarding_init') || '{}'); } catch { return {}; }
     });
@@ -333,6 +348,17 @@ const CareerAdmin = ({ tab = 'positions' }) => {
     const [detailsModal, setDetailsModal] = useState({ open: false, candidate: null });
     const [detailsTab, setDetailsTab] = useState('summary');
     const [applicationDrafts, setApplicationDrafts] = useState({});
+    // Remarks are their own rows, saved the moment they are posted (not part
+    // of the evaluation draft), so several interviewers can each leave one.
+    const [remarkDrafts, setRemarkDrafts] = useState({});       // candidate id -> text being typed
+    const [remarkBusy, setRemarkBusy] = useState(null);          // candidate id or remark id in flight
+    const [editingRemark, setEditingRemark] = useState(null);    // { id, text }
+    // "3 min ago" labels re-read the clock once a minute, not on every render.
+    const [clockNow, setClockNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setClockNow(Date.now()), 60000);
+        return () => clearInterval(timer);
+    }, []);
     const [savingApplication, setSavingApplication] = useState(null);
     const [schedulingId, setSchedulingId] = useState(null);
     const [linkSendingId, setLinkSendingId] = useState(null);
@@ -340,18 +366,32 @@ const CareerAdmin = ({ tab = 'positions' }) => {
     const [appView, setAppView] = useState('list');   // 'list' | 'calendar' (applications tab)
 
     useEffect(() => {
-        getOnboardingList().then((list) => {
-            const arr = Array.isArray(list) ? list : [];
-            // Any verified member with an email can be an interviewer — not just
-            // leads/admin/advisory. Leads/HR/admin sort to the top for convenience.
-            const verified = arr.filter((m) => m.status === 'verified' && m.candidate_email);
-            const rank = (r) => ({ admin: 0, hr: 1, team_lead: 2, advisory: 3 }[r] ?? 9);
-            verified.sort((a, b) => rank(a.portal_role) - rank(b.portal_role)
-                || (a.candidate_name || '').localeCompare(b.candidate_name || ''));
-            setHrList(verified.map((m) => ({ name: m.candidate_name, email: m.candidate_email, role: m.portal_role || '' })));
+        // Org-wide, so a lead can pick a colleague from any department (the
+        // member directory is team-scoped and hid everyone outside the team).
+        getInterviewers().then((res) => {
+            const rows = Array.isArray(res?.interviewers) ? res.interviewers : [];
+            if (rows.length) { setHrList(rows.map((m) => ({ name: m.name, email: m.email, role: m.role || '' }))); return; }
+            return getOnboardingList().then((list) => {
+                const arr = Array.isArray(list) ? list : [];
+                const verified = arr.filter((m) => m.status === 'verified' && m.candidate_email);
+                const rank = (r) => ({ admin: 0, hr: 1, team_lead: 2, advisory: 3 }[r] ?? 9);
+                verified.sort((a, b) => rank(a.portal_role) - rank(b.portal_role)
+                    || (a.candidate_name || '').localeCompare(b.candidate_name || ''));
+                setHrList(verified.map((m) => ({ name: m.candidate_name, email: m.candidate_email, role: m.portal_role || '' })));
+            });
         }).catch(() => {});
     }, []);
     const [gateDraft, setGateDraft] = useState({});
+    const [openings, setOpenings] = useState([]);
+    // Departments come from the server so a custom one is offered the
+    // moment it exists, rather than after a rebuild.
+    const [departments, setDepartments] = useState(['Content', 'Media', 'Operations', 'Tech']);
+    const [customDepts, setCustomDepts] = useState([]);
+    const [deptDraft, setDeptDraft] = useState(null);
+    // null = closed, {} = creating, {key:…} = editing that one.
+    const [openingDraft, setOpeningDraft] = useState(null);
+    const [openingBusy, setOpeningBusy] = useState(false);
+    const [openingError, setOpeningError] = useState('');
     const [savingGates, setSavingGates] = useState(false);
 
     const showNotice = (msg, type = 'success') => {
@@ -432,7 +472,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         setSendingOffer(null);
     };
 
-    const handleInitiateOnboarding = async (candidate) => {
+    const handleInitiateOnboarding = async (candidate, attachments = []) => {
         const cKey = candidate.email;
         setInitiatingOnboarding(cKey);
         try {
@@ -441,6 +481,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                 candidate_name: `${candidate.first_name || ''} ${candidate.last_name || ''}`.trim(),
                 candidate_email: candidate.email,
                 role_offered: candidate.roles || '',
+                attachments,
             });
             if (result?.error) throw new Error(result.error);
             setOnboardingInitiated(prev => ({ ...prev, [cKey]: result.upload_link || true }));
@@ -467,6 +508,13 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     const gatesArray = Object.entries(gates).map(([key, value]) => ({ id: key, name: key, is_open: value }));
                     setItems(gatesArray);
                     setGateDraft(gates);
+                    // Openings created from this screen. They arrive with the
+                    // gates so the list and its toggles can never disagree.
+                    setOpenings(Array.isArray(data?.openings) ? data.openings : []);
+                    if (Array.isArray(data?.departments) && data.departments.length) {
+                        setDepartments(data.departments);
+                    }
+                    setCustomDepts(Array.isArray(data?.custom_departments) ? data.custom_departments : []);
                 } else if (tab === 'applications') {
                     setItems(data.data || data || []);
                 } else {
@@ -563,10 +611,11 @@ const CareerAdmin = ({ tab = 'positions' }) => {
             return matchDept && matchStatus;
         });
 
-        const tableColumns = ['Name', 'Email', 'Role', 'Dept', 'Interviewer', 'Rating', 'Decision'];
+        const tableColumns = ['Name', 'Email', 'Role', 'Dept', 'Interviewer', 'Rating', 'Decision', 'Latest remark'];
         const tableRows = exportItems.map(i => [
             `${i.first_name || ''} ${i.last_name || ''}`, i.email || '-', i.roles || '-', i.department || '-',
-            i.interviewer || '-', i.rating || '-', i.final_decision || 'Under Review'
+            i.interviewer || '-', i.rating || '-', i.final_decision || 'Under Review',
+            i.latest_remark ? `${i.latest_remark.text}${i.latest_remark.author_name ? ` — ${i.latest_remark.author_name}` : ''}` : '-',
         ]);
 
         autoTable(doc, {
@@ -743,8 +792,8 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         return null;
     };
 
-    const openApplicationDetails = (candidate) => {
-        setDetailsTab('summary');
+    const openApplicationDetails = (candidate, tab = 'summary') => {
+        setDetailsTab(tab);
         setDetailsModal({ open: true, candidate });
     };
 
@@ -905,6 +954,251 @@ const CareerAdmin = ({ tab = 'positions' }) => {
         }
     };
 
+    // ---- remarks ---------------------------------------------------------
+    // A star rating says how much; a remark says why. Each one is posted on
+    // its own, with the signed-in person as its author, and shows on the card
+    // (latest two), in the details modal (all), and in the PDF report (latest).
+
+    const relativeTime = (iso) => {
+        if (!iso) return '';
+        const then = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
+        if (Number.isNaN(then.getTime())) return '';
+        const minutes = Math.round((clockNow - then.getTime()) / 60000);
+        if (minutes < 1) return 'just now';
+        if (minutes < 60) return `${minutes} min ago`;
+        const hours = Math.round(minutes / 60);
+        if (hours < 24) return `${hours} h ago`;
+        const days = Math.round(hours / 24);
+        if (days < 7) return `${days} d ago`;
+        return then.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    };
+
+    // Apply a change to one candidate's remark list everywhere it is shown.
+    const patchCandidateRemarks = (candidateId, updater) => {
+        const apply = (c) => {
+            if (!c || String(getApplicationId(c)) !== String(candidateId)) return c;
+            const remarks = updater(c.remarks || []);
+            return { ...c, remarks, remarks_count: remarks.length, latest_remark: remarks[0] || null };
+        };
+        setItems((current) => current.map(apply));
+        setDetailsModal((current) => (current?.candidate ? { ...current, candidate: apply(current.candidate) } : current));
+    };
+
+    const addRemark = async (application) => {
+        const id = getApplicationId(application);
+        const text = String(remarkDrafts[id] || '').trim();
+        if (!text) { showNotice('Write the remark first.', 'error'); return; }
+        setRemarkBusy(id);
+        try {
+            const res = await addCandidateRemark(id, { text, kind: 'interview' });
+            if (res?.error || !res?.remark) throw new Error(res?.error || 'Could not save the remark');
+            patchCandidateRemarks(id, (remarks) => [res.remark, ...remarks]);
+            setRemarkDrafts((current) => ({ ...current, [id]: '' }));
+            showNotice('Remark added.');
+        } catch (error) {
+            showNotice(`Could not add the remark: ${error?.message || 'Unknown error'}`, 'error');
+        } finally {
+            setRemarkBusy(null);
+        }
+    };
+
+    const saveRemarkEdit = async (application) => {
+        if (!editingRemark) return;
+        const id = getApplicationId(application);
+        const text = String(editingRemark.text || '').trim();
+        if (!text) { showNotice('A remark cannot be empty. Delete it instead.', 'error'); return; }
+        setRemarkBusy(editingRemark.id);
+        try {
+            const res = await updateCandidateRemark(id, editingRemark.id, { text });
+            if (res?.error || !res?.remark) throw new Error(res?.error || 'Could not save the remark');
+            patchCandidateRemarks(id, (remarks) => remarks.map((r) => (r.id === res.remark.id ? res.remark : r)));
+            setEditingRemark(null);
+            showNotice('Remark updated.');
+        } catch (error) {
+            showNotice(`Could not update the remark: ${error?.message || 'Unknown error'}`, 'error');
+        } finally {
+            setRemarkBusy(null);
+        }
+    };
+
+    const removeRemark = async (application, remark) => {
+        if (!window.confirm('Delete this remark? This cannot be undone.')) return;
+        const id = getApplicationId(application);
+        setRemarkBusy(remark.id);
+        try {
+            const res = await deleteCandidateRemark(id, remark.id);
+            if (res?.error) throw new Error(res.error);
+            patchCandidateRemarks(id, (remarks) => remarks.filter((r) => r.id !== remark.id));
+            if (editingRemark?.id === remark.id) setEditingRemark(null);
+            showNotice('Remark deleted.');
+        } catch (error) {
+            showNotice(`Could not delete the remark: ${error?.message || 'Unknown error'}`, 'error');
+        } finally {
+            setRemarkBusy(null);
+        }
+    };
+
+    const renderRemarks = (application, { compact = false } = {}) => {
+        const id = getApplicationId(application);
+        const remarks = application.remarks || [];
+        const shown = compact ? remarks.slice(0, 2) : remarks;
+        const draft = remarkDrafts[id] || '';
+        const posting = remarkBusy === id;
+        return (
+            <div className={`application-remarks ${compact ? 'is-compact' : ''}`}>
+                <div className="application-remarks-list">
+                    {remarks.length === 0 && (
+                        <p className="application-remarks-empty">No remarks yet. What stood out in the interview, and what should happen next?</p>
+                    )}
+                    {shown.map((remark) => (
+                        <article className="application-remark" key={remark.id}>
+                            <header>
+                                <strong>{remark.author_name || remark.author_email || 'HR'}</strong>
+                                <time dateTime={remark.created_at} title={remark.created_at ? new Date(`${remark.created_at}Z`).toLocaleString('en-IN') : ''}>
+                                    {relativeTime(remark.created_at)}{remark.updated_at ? ' · edited' : ''}
+                                </time>
+                                {remark.can_edit && editingRemark?.id !== remark.id && (
+                                    <span className="application-remark-actions">
+                                        <button type="button" onClick={() => setEditingRemark({ id: remark.id, text: remark.text })} aria-label="Edit remark" title="Edit"><Edit2 size={13} /></button>
+                                        <button type="button" className="is-danger" disabled={remarkBusy === remark.id} onClick={() => removeRemark(application, remark)} aria-label="Delete remark" title="Delete"><Trash2 size={13} /></button>
+                                    </span>
+                                )}
+                            </header>
+                            {editingRemark?.id === remark.id ? (
+                                <div className="application-remark-edit">
+                                    <textarea
+                                        value={editingRemark.text}
+                                        maxLength={2000}
+                                        autoFocus
+                                        onChange={(event) => setEditingRemark({ ...editingRemark, text: event.target.value })}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Escape') setEditingRemark(null);
+                                            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') saveRemarkEdit(application);
+                                        }}
+                                    />
+                                    <div>
+                                        <button type="button" className="application-save-button" disabled={remarkBusy === remark.id} onClick={() => saveRemarkEdit(application)}>
+                                            {remarkBusy === remark.id ? 'Saving…' : 'Save'}
+                                        </button>
+                                        <button type="button" className="application-remark-cancel" onClick={() => setEditingRemark(null)}>Cancel</button>
+                                    </div>
+                                </div>
+                            ) : <p>{remark.text}</p>}
+                        </article>
+                    ))}
+                    {compact && remarks.length > shown.length && (
+                        <button type="button" className="application-remarks-more" onClick={() => openApplicationDetails(application, 'remarks')}>
+                            All {remarks.length} remarks →
+                        </button>
+                    )}
+                </div>
+                <div className="application-remark-compose">
+                    <textarea
+                        value={draft}
+                        maxLength={2000}
+                        placeholder="Add a remark — what went well, concerns, the next step…"
+                        onChange={(event) => setRemarkDrafts((current) => ({ ...current, [id]: event.target.value }))}
+                        onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') addRemark(application); }}
+                    />
+                    <div>
+                        <small>{draft.length ? `${draft.length}/2000 · ` : ''}Saved the moment you post it · Ctrl+Enter</small>
+                        <button type="button" className="application-save-button" disabled={posting || !draft.trim()} onClick={() => addRemark(application)}>
+                            <Send size={13} /> {posting ? 'Posting…' : 'Add remark'}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        );
+    };
+
+    // ---- custom openings -------------------------------------------------
+
+    const saveDepartment = async () => {
+        const name = String(deptDraft?.name || '').trim();
+        if (!name) { setOpeningError('Give the department a name.'); return; }
+        setOpeningBusy(true);
+        setOpeningError('');
+        try {
+            const res = await updateFormGates({
+                action: 'create_department', name, hint: deptDraft?.hint || '',
+            });
+            if (res?.status === 'success') {
+                setDeptDraft(null);
+                await fetchData();
+            } else {
+                setOpeningError(res?.message || res?.error || 'Could not create that department.');
+            }
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not create that department.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
+    const removeDepartment = async (name) => {
+        if (!window.confirm(`Remove the "${name}" department?`)) return;
+        setOpeningBusy(true);
+        try {
+            const res = await updateFormGates({ action: 'delete_department', name });
+            if (res?.status === 'success') await fetchData();
+            // The server refuses while openings still point at it, and says
+            // which ones — surface that rather than a generic failure.
+            else setOpeningError(res?.message || 'Could not remove that department.');
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not remove that department.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
+    const saveOpening = async () => {
+        const draft = openingDraft || {};
+        const label = String(draft.label || '').trim();
+        const department = String(draft.department || 'Content');
+        if (!label) { setOpeningError('Give the opening a title.'); return; }
+
+        setOpeningBusy(true);
+        setOpeningError('');
+        try {
+            const res = await updateFormGates({
+                action: draft.key ? 'update_opening' : 'create_opening',
+                key: draft.key || undefined,
+                label,
+                department,
+                // One question per line is how people actually think about a
+                // list; blank lines are dropped rather than becoming empty
+                // questions on the public form.
+                questions: String(draft.questions || '')
+                    .split('\n').map((q) => q.trim()).filter(Boolean),
+            });
+            if (res?.status === 'success') {
+                setOpeningDraft(null);
+                await fetchData();           // re-read; never guess the new state
+            } else {
+                setOpeningError(res?.message || res?.error || 'Could not save that opening.');
+            }
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not save that opening.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
+    const removeOpening = async (opening) => {
+        // Deleting removes a live application route, so it asks first.
+        if (!window.confirm(`Delete "${opening.label}"? It will stop appearing on the careers form.`)) return;
+        setOpeningBusy(true);
+        try {
+            const res = await updateFormGates({ action: 'delete_opening', key: opening.key });
+            if (res?.status === 'success') await fetchData();
+            else setOpeningError(res?.message || 'Could not delete that opening.');
+        } catch (err) {
+            setOpeningError(err?.message || 'Could not delete that opening.');
+        } finally {
+            setOpeningBusy(false);
+        }
+    };
+
     const renderFormGateCard = (key, isCategory = false) => {
         const isOpen = gateDraft[key] !== false;
         return (
@@ -950,6 +1244,190 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                 <div className="form-gate-grid is-categories">
                     {Object.keys(FORM_GATE_CATEGORIES).map((key) => renderFormGateCard(key, true))}
                 </div>
+            </div>
+
+            {/* Custom openings — created here rather than in code. Built-in
+                roles stay where they are: they work, and moving them would be
+                risk with no reward. */}
+            <div className="form-gate-detailed">
+                <header className="form-gate-detailed-heading">
+                    <h2>Your Openings</h2>
+                    <span>
+                        {openings.length
+                            ? `${openings.length} created here`
+                            : 'None yet — built-in roles are listed below'}
+                    </span>
+                    <button
+                        type="button"
+                        className="opening-new is-ghost"
+                        onClick={() => { setOpeningError(''); setDeptDraft({}); }}
+                    >
+                        + New department
+                    </button>
+                    <button
+                        type="button"
+                        className="is-primary opening-new"
+                        onClick={() => { setOpeningError(''); setOpeningDraft({ department: departments[0] || 'Content' }); }}
+                    >
+                        + New opening
+                    </button>
+                </header>
+
+                {openingError && <p className="opening-error">{openingError}</p>}
+
+                {deptDraft && (
+                    <div className="opening-form">
+                        <div className="opening-row">
+                            <label>
+                                <span>Department name</span>
+                                <input
+                                    type="text"
+                                    value={deptDraft.name || ''}
+                                    placeholder="e.g. Research"
+                                    onChange={(e) => setDeptDraft({ ...deptDraft, name: e.target.value })}
+                                />
+                            </label>
+                            <label>
+                                <span>Short description <em>optional</em></span>
+                                <input
+                                    type="text"
+                                    value={deptDraft.hint || ''}
+                                    placeholder="e.g. Policy & analysis"
+                                    onChange={(e) => setDeptDraft({ ...deptDraft, hint: e.target.value })}
+                                />
+                            </label>
+                        </div>
+                        <div className="opening-actions">
+                            <button type="button" onClick={() => { setDeptDraft(null); setOpeningError(''); }}>
+                                Cancel
+                            </button>
+                            <button type="button" className="is-primary" disabled={openingBusy} onClick={saveDepartment}>
+                                {openingBusy ? 'Creating…' : 'Create department'}
+                            </button>
+                        </div>
+                        <p className="opening-hint">
+                            It becomes a category on this screen and a choice on the careers form.
+                            The four built-in departments cannot be renamed or removed — applications
+                            already carry those names.
+                        </p>
+                    </div>
+                )}
+
+                {customDepts.length > 0 && (
+                    <div className="custom-dept-row">
+                        <span>Your departments:</span>
+                        {customDepts.map((d) => (
+                            <span className="custom-dept-chip" key={d.name}>
+                                {d.name}
+                                <button type="button" onClick={() => removeDepartment(d.name)} aria-label={`Remove ${d.name}`}>
+                                    ×
+                                </button>
+                            </span>
+                        ))}
+                    </div>
+                )}
+
+                {openingDraft && (
+                    <div className="opening-form">
+                        <div className="opening-row">
+                            <label>
+                                <span>Title</span>
+                                <input
+                                    type="text"
+                                    value={openingDraft.label || ''}
+                                    placeholder="e.g. Researcher & Scriptwriter"
+                                    onChange={(e) => setOpeningDraft({ ...openingDraft, label: e.target.value })}
+                                />
+                            </label>
+                            <label>
+                                <span>Department</span>
+                                <select
+                                    value={openingDraft.department || 'Content'}
+                                    onChange={(e) => setOpeningDraft({ ...openingDraft, department: e.target.value })}
+                                >
+                                    {departments.map((d) => (
+                                        <option key={d} value={d}>{d}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
+                        <label className="opening-questions">
+                            <span>Application questions <em>one per line, optional</em></span>
+                            <textarea
+                                rows={5}
+                                value={openingDraft.questions || ''}
+                                placeholder={'Link to your portfolio.\nWhy this role?'}
+                                onChange={(e) => setOpeningDraft({ ...openingDraft, questions: e.target.value })}
+                            />
+                        </label>
+                        <div className="opening-actions">
+                            <button type="button" onClick={() => { setOpeningDraft(null); setOpeningError(''); }}>
+                                Cancel
+                            </button>
+                            <button type="button" className="is-primary" disabled={openingBusy} onClick={saveOpening}>
+                                {openingBusy ? 'Saving…' : (openingDraft.key ? 'Save changes' : 'Create opening')}
+                            </button>
+                        </div>
+                        {openingDraft.key && (
+                            <p className="opening-hint">
+                                The title and questions can change; the internal key stays as it is so
+                                applications already submitted keep pointing at this opening.
+                            </p>
+                        )}
+                    </div>
+                )}
+
+                {openings.length > 0 && (
+                    <div className="form-gate-grid">
+                        {openings.map((o) => {
+                            const isOpen = gateDraft[o.key] !== false;
+                            return (
+                                <article
+                                    className={`form-gate-card is-position is-custom ${isOpen ? 'is-open' : 'is-closed'}`}
+                                    key={o.key}
+                                >
+                                    <div className="opening-card-main">
+                                        <h3>{o.label}</h3>
+                                        <p>{o.department} · {o.questions?.length || 0} question{(o.questions?.length || 0) === 1 ? '' : 's'}</p>
+                                        <div className="opening-card-actions">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setOpeningError('');
+                                                    setOpeningDraft({
+                                                        key: o.key,
+                                                        label: o.label,
+                                                        department: o.department,
+                                                        questions: (o.questions || []).join('\n'),
+                                                    });
+                                                }}
+                                            >
+                                                Edit
+                                            </button>
+                                            <button type="button" className="is-danger" onClick={() => removeOpening(o)}>
+                                                Delete
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="form-gate-card-actions">
+                                        <span className={`form-gate-badge ${isOpen ? 'is-open' : 'is-closed'}`}>
+                                            {isOpen ? 'Open' : 'Closed'}
+                                        </span>
+                                        <label className="form-gate-switch">
+                                            <input
+                                                type="checkbox"
+                                                checked={isOpen}
+                                                onChange={(event) => handleFormGateToggle(o.key, event.target.checked)}
+                                                aria-label={`${isOpen ? 'Close' : 'Open'} ${o.label} applications`}
+                                            />
+                                            <span />
+                                        </label>
+                                    </div>
+                                </article>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             <div className="form-gate-detailed">
@@ -1045,7 +1523,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                         </dl>
                         <div className="application-links">
                             {item.resume_link && <button type="button" onClick={() => downloadFile(item.resume_link, `resume_${item.first_name || 'applicant'}.pdf`)}>Resume <Download size={13} /></button>}
-                            {item.linkedin && <a href={item.linkedin} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
+                            {toHref(item.linkedin) && <a href={toHref(item.linkedin)} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
                             {portfolioUrl && <a href={portfolioUrl} target="_blank" rel="noreferrer">Portfolio <ExternalLink size={12} /></a>}
                         </div>
                         <button type="button" className="application-details-button" onClick={() => openApplicationDetails(item)}>
@@ -1116,6 +1594,10 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                 ))}
                             </div>
                         </fieldset>
+                        <fieldset className="application-remarks-field">
+                            <legend><MessageSquare size={11} style={{ verticalAlign: '-1px', marginRight: 4 }} />Remarks{(item.remarks_count || 0) > 0 ? ` (${item.remarks_count})` : ''}</legend>
+                            {renderRemarks(item, { compact: true })}
+                        </fieldset>
                     </section>
 
                     <section className="application-card-decision">
@@ -1144,7 +1626,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                 <button
                                     type="button"
                                     disabled={initiatingOnboarding === item.email}
-                                    onClick={() => handleInitiateOnboarding(item)}
+                                    onClick={() => { setOnboardFiles([]); setOnboardModal(item); }}
                                     style={{ minHeight: 40, border: '1px solid color-mix(in srgb, var(--primary) 30%, transparent)', borderRadius: 9, background: 'color-mix(in srgb, var(--primary) 8%, transparent)', color: 'var(--primary)', cursor: initiatingOnboarding === item.email ? 'wait' : 'pointer', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: initiatingOnboarding === item.email ? 0.65 : 1, transition: 'all 150ms ease' }}
                                 >
                                     <UserCheck size={13} /> {initiatingOnboarding === item.email ? 'Sending…' : 'Initiate Onboarding'}
@@ -1257,7 +1739,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     {tab === 'applications' && (
                         <div className="application-toolbar">
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', flex: 1 }}>
-                                <div style={{ position: 'relative', flex: '1 1 240px' }}>
+                                <div className="application-search-wrap">
                                     <Search size={16} className="application-search-icon" />
                                     <input className="application-filter-control application-search" type="text" placeholder="Search name, email, or role..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
                                 </div>
@@ -1581,9 +2063,9 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                     <span>Links</span>
                                     <strong className="application-detail-links">
                                         {detailCandidate.resume_link && <button type="button" onClick={() => downloadFile(detailCandidate.resume_link, `resume_${detailCandidate.first_name || 'applicant'}.pdf`)}>Resume</button>}
-                                        {detailCandidate.linkedin && <a href={detailCandidate.linkedin} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
+                                        {toHref(detailCandidate.linkedin) && <a href={toHref(detailCandidate.linkedin)} target="_blank" rel="noreferrer">LinkedIn <ExternalLink size={12} /></a>}
                                         {detailPortfolio && <a href={detailPortfolio} target="_blank" rel="noreferrer">Portfolio <ExternalLink size={12} /></a>}
-                                        {!detailCandidate.resume_link && !detailCandidate.linkedin && !detailPortfolio && '—'}
+                                        {!detailCandidate.resume_link && !toHref(detailCandidate.linkedin) && !detailPortfolio && '—'}
                                     </strong>
                                 </div>
                             </div>
@@ -1591,6 +2073,9 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                             <div className="application-detail-tabs" role="tablist" aria-label="Application detail sections">
                                 <button type="button" role="tab" aria-selected={detailsTab === 'summary'} className={detailsTab === 'summary' ? 'is-active' : ''} onClick={() => setDetailsTab('summary')}>Summary</button>
                                 <button type="button" role="tab" aria-selected={detailsTab === 'assessment'} className={detailsTab === 'assessment' ? 'is-active' : ''} onClick={() => setDetailsTab('assessment')}>Assessment</button>
+                                <button type="button" role="tab" aria-selected={detailsTab === 'remarks'} className={detailsTab === 'remarks' ? 'is-active' : ''} onClick={() => setDetailsTab('remarks')}>
+                                    Remarks{(detailCandidate.remarks_count || 0) > 0 ? ` (${detailCandidate.remarks_count})` : ''}
+                                </button>
                             </div>
 
                             {detailsTab === 'summary' ? (
@@ -1598,6 +2083,13 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                     <div className="application-detail-tile is-wide">
                                         <span>Why join Tiesverse?</span>
                                         <p>{detailCandidate.why_join || 'No summary was provided.'}</p>
+                                    </div>
+                                </section>
+                            ) : detailsTab === 'remarks' ? (
+                                <section className="application-detail-panel" role="tabpanel">
+                                    <div className="application-detail-tile is-wide">
+                                        <span>Interview remarks</span>
+                                        {renderRemarks(detailCandidate)}
                                     </div>
                                 </section>
                             ) : (
@@ -1618,7 +2110,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                         </div>
 
                         <footer className="application-detail-footer">
-                            <span>Rating: {detailCandidate.rating || 0}/5</span>
+                            <span>Rating: {detailCandidate.rating || 0}/5{(detailCandidate.remarks_count || 0) > 0 ? ` · ${detailCandidate.remarks_count} remark${detailCandidate.remarks_count === 1 ? '' : 's'}` : ''}</span>
                             {detailCandidate.resume_link && (
                                 <button type="button" onClick={() => downloadFile(detailCandidate.resume_link, `resume_${detailCandidate.first_name || 'applicant'}.pdf`)}>
                                     <Download size={16} /> Download Resume
@@ -1669,6 +2161,81 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     />
                 );
             })()}
+
+            {/* ── Initiate Onboarding: send the upload link, optionally with the
+                   offer letter and any other PDF attached ─────────────────── */}
+            {onboardModal && (
+                <div onClick={() => !initiatingOnboarding && setOnboardModal(null)}
+                    style={{ position: 'fixed', inset: 0, zIndex: 10001, background: 'rgba(25,28,30,0.72)', backdropFilter: 'blur(10px)', display: 'grid', placeItems: 'center', padding: 16 }}>
+                    <div onClick={(e) => e.stopPropagation()}
+                        style={{ background: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant)', borderRadius: 14, width: '100%', maxWidth: 520, overflow: 'hidden' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
+                            <UserCheck size={16} style={{ color: 'var(--primary)' }} />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--text-main)' }}>Initiate onboarding</div>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {`${onboardModal.first_name || ''} ${onboardModal.last_name || ''}`.trim()} · {onboardModal.email}
+                                </div>
+                            </div>
+                            <button onClick={() => setOnboardModal(null)} disabled={!!initiatingOnboarding} aria-label="Close"
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 4 }}><X size={18} /></button>
+                        </div>
+
+                        <div style={{ padding: '16px 20px' }}>
+                            <p style={{ margin: '0 0 14px', fontSize: '0.8125rem', lineHeight: 1.55, color: 'var(--text-muted)' }}>
+                                They receive an email with a private link to upload their Aadhaar, college ID and photo.
+                                Once uploaded, they appear under Onboarding for you to verify.
+                            </p>
+
+                            <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: 6 }}>
+                                Attach the offer letter or any other PDF <span style={{ fontWeight: 500, color: 'var(--text-muted)' }}>(optional)</span>
+                            </div>
+                            <p style={{ margin: '0 0 10px', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                Anything you attach is sent with this same email, so they get one message instead of two.
+                            </p>
+
+                            {onboardFiles.map((f, i) => (
+                                <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.78rem', padding: '6px 0' }}>
+                                    <FileText size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.filename}</span>
+                                    <button type="button" onClick={() => setOnboardFiles(prev => prev.filter((_, j) => j !== i))}
+                                        style={{ background: 'none', border: 'none', color: '#b3261e', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 700 }}>Remove</button>
+                                </div>
+                            ))}
+
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, padding: '8px 12px', borderRadius: 8, border: '1px dashed var(--outline-variant)', cursor: onboardUploading ? 'wait' : 'pointer', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-main)' }}>
+                                <Plus size={13} />
+                                {onboardUploading ? 'Uploading…' : (onboardFiles.length ? 'Add another PDF' : 'Choose a PDF')}
+                                <input type="file" accept=".pdf" hidden disabled={onboardUploading}
+                                    onChange={async (e) => {
+                                        const files = Array.from(e.target.files || []);
+                                        if (e.target) e.target.value = '';
+                                        if (!files.length) return;
+                                        setOnboardUploading(true);
+                                        for (const f of files) {
+                                            const res = await uploadFile(f).catch(() => ({ error: 'Upload failed' }));
+                                            if (res?.url) setOnboardFiles(prev => [...prev, { url: res.url, filename: res.filename || f.name, bytes: res.bytes || f.size }]);
+                                            else showNotice(res?.error || `Could not upload ${f.name}`, 'error');
+                                        }
+                                        setOnboardUploading(false);
+                                    }} />
+                            </label>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 10, padding: '0 20px 18px' }}>
+                            <button onClick={() => setOnboardModal(null)} disabled={!!initiatingOnboarding}
+                                style={{ flex: 1, minHeight: 42, background: 'var(--surface-container)', border: '1px solid var(--outline-variant)', borderRadius: 9, color: 'var(--text-main)', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer' }}>Cancel</button>
+                            <button
+                                disabled={!!initiatingOnboarding || onboardUploading}
+                                onClick={async () => { const c = onboardModal; await handleInitiateOnboarding(c, onboardFiles); setOnboardModal(null); setOnboardFiles([]); }}
+                                style={{ flex: 2, minHeight: 42, background: 'var(--primary)', border: 'none', borderRadius: 9, color: 'var(--on-primary, #fff)', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                                <Send size={13} />
+                                {initiatingOnboarding ? 'Sending…' : onboardFiles.length ? `Send link + ${onboardFiles.length} PDF${onboardFiles.length > 1 ? 's' : ''}` : 'Send upload link'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* ── Mail Template Preview Modal ──────────────────────────────────── */}
             {previewModal.open && previewModal.type === 'mail' && previewModal.candidate && (() => {

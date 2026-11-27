@@ -39,9 +39,14 @@ export const MeProvider = ({ children }) => {
     articleAccess: me?.article_access || 'none',
     // Nimble Monitor portal access tier: 'full' | 'none'.
     nimbleAccess: me?.nimble_access || 'none',
+    blogAccess: me?.blog_access || 'none',        // 'admin' | 'advisory' | 'granted' | 'none'
     mailAccess: me?.mail_access || 'none',        // 'admin' | 'user' | 'none'
     contentAccess: me?.content_access || 'none',  // 'full' | 'member' | 'none'
     financeAccess: me?.finance_access || 'none',  // 'admin' | 'finance' | 'advisory' | 'none'
+    // What this user may do in the webinar portal, as decided by the server —
+    // the same capabilities the webinar API itself enforces, so the menu and
+    // the API cannot disagree about who is allowed in.
+    webinarAccess: me?.webinar_access || [],
     mailAddresses: me?.mail_addresses || [],
     // Can this user manage others' article publishing access?
     canManageArticles: Boolean(me?.can_manage_articles),

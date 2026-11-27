@@ -98,6 +98,45 @@ export const uploadCertificateTemplate = (file, onProgress) => {
   form.append('file', file);
   return upload('/api/templates/upload', form, onProgress);
 };
+// Import a designed PDF as a laid-out template: the admin reads its text
+// layer, turns placeholders ("NAME HERE", "{{date}}") into fields at their
+// position/font/size/alignment and blanks them from the artwork. dryRun
+// analyses only and returns the report; otherwise the template is stored.
+export const importCertificatePdf = (file, { name = '', dryRun = false, selection = null, substitutions = null, onProgress } = {}) => new Promise((resolve, reject) => {
+  const form = new FormData();
+  form.append('file', file);
+  if (name) form.append('name', name);
+  if (dryRun) form.append('dry_run', '1');
+  // {line_key: variable}: which of the design's text lines become fields.
+  if (selection) form.append('selection', JSON.stringify(selection));
+  // {design font: stand-in font} for faces Google Fonts cannot supply.
+  if (substitutions && Object.keys(substitutions).length) form.append('substitutions', JSON.stringify(substitutions));
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `${API_URL}/api/certificates/import-pdf/`);
+  xhr.setRequestHeader('Authorization', `Bearer ${getApiToken()}`);
+  xhr.responseType = 'text';
+  xhr.upload.onprogress = (event) => {
+    if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * (dryRun ? 40 : 90)));
+  };
+  xhr.onerror = () => reject(new Error('Network request failed.'));
+  xhr.onload = () => {
+    let payload;
+    try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : undefined; } catch { payload = undefined; }
+    if (xhr.status === 401) {
+      setApiToken(null);
+      window.location.href = '/login';
+      reject(new Error('Session expired.'));
+      return;
+    }
+    if (xhr.status < 200 || xhr.status >= 300) {
+      reject(new Error(payload?.detail || xhr.statusText || 'Import failed.'));
+      return;
+    }
+    resolve(payload);
+  };
+  xhr.send(form);
+});
+
 export const saveCertificateLayout = (id, payload) => request(`/api/templates/${id}/save-layout`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
@@ -115,6 +154,28 @@ export const uploadCertificateFont = (file, family, onProgress) => {
   if (family?.trim()) form.append('family', family.trim());
   return upload('/api/editor/fonts', form, onProgress);
 };
+// The studio's own downloads come from the admin's renderer — the one every
+// campaign and webinar send uses — not from the generator's text engine.
+// One row answers with a PDF, several with a ZIP; the count headers match.
+export const renderCertificates = async (templateId, rows, filenameVar = '') => {
+  const response = await fetch(`${API_URL}/api/certificates/render/`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ template_id: templateId, rows, filename_var: filenameVar }),
+  });
+  if (response.status === 401) {
+    setApiToken(null);
+    window.location.href = '/login';
+    throw new Error('Session expired.');
+  }
+  if (!response.ok) throw new Error(await parseError(response));
+  return {
+    blob: await response.blob(),
+    generated_count: Number(response.headers.get('X-Generated-Count') || rows.length),
+    error_count: Number(response.headers.get('X-Generation-Error-Count') || 0),
+  };
+};
+
 export const generateCertificate = (id, data) => requestBlob(`/api/templates/${id}/generate`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
@@ -186,6 +247,14 @@ export const certificatePdfSource = (id) => ({
   httpHeaders: authHeaders(),
 });
 export const certificateAssetUrl = (path) => `${PROXY_BASE}${path}`;
+
+// A generator-hosted file (an uploaded font) as bytes, through the
+// authenticated proxy — FontFace cannot send the bearer header itself.
+export const fetchCertificateAssetBuffer = async (path) => {
+  const response = await fetch(certificateAssetUrl(path), { headers: authHeaders() });
+  if (!response.ok) throw new Error(await parseError(response));
+  return response.arrayBuffer();
+};
 
 export const downloadCertificateAsset = async (path, filename) => {
   const blob = path instanceof Blob

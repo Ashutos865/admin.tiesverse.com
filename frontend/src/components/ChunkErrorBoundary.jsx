@@ -29,7 +29,13 @@ export default class ChunkErrorBoundary extends Component {
     return { error };
   }
 
-  componentDidCatch(error) {
+  componentDidCatch(error, info) {
+    // Log it. A boundary that hides the error leaves nothing to diagnose from
+    // — the page says "something went wrong" and the console stays empty,
+    // which is exactly the position this left us in.
+    try {
+      console.error('[page error]', error?.message || error, error?.stack, info?.componentStack);
+    } catch { /* never let logging throw */ }
     if (isChunkError(error)) {
       let alreadyReloaded = false;
       try { alreadyReloaded = sessionStorage.getItem(RELOAD_FLAG) === '1'; } catch { /* ignore */ }
@@ -63,6 +69,16 @@ export default class ChunkErrorBoundary extends Component {
           <p style={{ margin: '0 0 16px', fontSize: 13.5, color: 'var(--text-muted)' }}>
             Try reloading. If it keeps happening, let the tech team know.
           </p>
+          {/* The actual message, so a report can name the fault instead of
+              describing the screen. */}
+          {error?.message && (
+            <p style={{ margin: '0 0 16px', fontSize: 12, lineHeight: 1.5, color: 'var(--text-muted)',
+                        fontFamily: 'ui-monospace, Menlo, monospace', wordBreak: 'break-word',
+                        background: 'var(--surface-container-low, #f3f4f6)', padding: '8px 10px',
+                        borderRadius: 8, textAlign: 'left' }}>
+              {String(error.message).slice(0, 300)}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => window.location.reload()}

@@ -2,6 +2,7 @@ import { useContext } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Menu } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
+import NotificationsBell from './NotificationsBell';
 
 /* The topbar carries only where you are: a way back, and who is greeted.
  *
@@ -41,6 +42,14 @@ const Navbar = ({ setIsSidebarOpen }) => {
           <ArrowLeft size={19} />
         </button>
         <span className="portal-topbar-title">{greeting}, {firstName}</span>
+      </div>
+      {/* Mentions, DMs and project events were being written to a table no
+          screen ever showed — the bell existed but was mounted nowhere
+          (integration audit, gap G1). It polls once a minute, only while the
+          tab is visible, and the server answers an empty 304 when nothing
+          changed. */}
+      <div className="portal-topbar-actions">
+        <NotificationsBell />
       </div>
     </header>
   );

@@ -2,14 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Wallet, Repeat, ReceiptText, TrendingUp, Plus, RefreshCw, X,
   Loader2, Check, Ban, IndianRupee, Search, AlertTriangle, ExternalLink, Trash2,
-  Tags, Users, UserPlus, UserMinus,
+  Tags, Users, UserPlus, UserMinus, Pencil, Upload, Eye, Download,
 } from 'lucide-react';
 import {
   getFinanceBoard, createSubscription, updateSubscription, deleteSubscription,
   createFinanceRequest, approveFinanceRequest, rejectFinanceRequest,
-  payFinanceRequest, getFinanceSummary,
+  payFinanceRequest, updateFinancePayment, uploadFinanceInvoice,
+  fetchFinanceInvoiceUrl, getFinanceSummary,
   createFinanceCategory, updateFinanceCategory, deleteFinanceCategory,
   getFinanceTeam, setFinanceTeam,
+  getFinanceSheet, connectFinanceSheet, syncFinanceSheet, disconnectFinanceSheet,
 } from '../../apiClient';
 
 /* Finance — the confidential half of the portal.
@@ -34,6 +36,13 @@ const btn = {
   fontSize: 13, fontWeight: 700, cursor: 'pointer',
 };
 const btnPrimary = { ...btn, background: 'var(--primary)', color: '#fff', border: 'none' };
+/* An upload that did not finish. Said plainly and in place, because the person
+   can still paste a link and carry on — it is a setback, not a dead end. */
+const uploadWarn = {
+  fontSize: 12.5, color: '#b45309', background: 'rgba(245,158,11,0.10)',
+  border: '1px solid rgba(245,158,11,0.35)', borderRadius: 8,
+  padding: '8px 10px', marginBottom: 13, lineHeight: 1.5,
+};
 const input = {
   width: '100%', padding: '9px 11px', borderRadius: 8, fontSize: 13,
   border: '1px solid var(--outline-variant)', background: 'var(--surface-container-lowest)',
@@ -67,6 +76,188 @@ const catLabel = (r) => r.custom_category_name
   || ((r.category === 'other' && r.category_other) ? r.category_other
       : String(r.category || '').replace(/_/g, ' '));
 
+/* Every request as a spreadsheet.
+ *
+ * The board answers "what is pending"; a spreadsheet answers the questions a
+ * board never can — totals per vendor, what a card was used for across a year,
+ * what is approved but still unpaid. So this exports the FULL payment record,
+ * not the seven columns the table has room for.
+ *
+ * CSV rather than a real .xlsx: Google Sheets imports it directly (File →
+ * Import, or just drag it in), Excel opens it, and it needs no library.
+ */
+const CSV_COLUMNS = [
+  ['Request', (r) => r.title],
+  ['Description', (r) => r.description],
+  ['Category', (r) => catLabel(r)],
+  ['Status', (r) => r.status],
+  ['Raised by', (r) => r.requested_by_name],
+  ['Raised on', (r) => isoDate(r.raised_on)],
+  ['Needed by', (r) => isoDate(r.needed_by)],
+  ['Approved on', (r) => isoDate(r.approved_on)],
+  ['Decided by', (r) => r.decided_by_name],
+  ['Decision note', (r) => r.decision_note],
+  ['Paid on', (r) => isoDate(r.paid_on)],
+  ['Amount', (r) => numOrBlank(r.amount)],
+  ['Currency', (r) => r.currency],
+  ['Amount in INR', (r) => numOrBlank(r.amount_inr)],
+  ['Approved amount', (r) => numOrBlank(r.approved_amount)],
+  ['FX rate', (r) => numOrBlank(r.fx_rate)],
+  ['FX date', (r) => isoDate(r.fx_date)],
+  ['Payment method', (r) => r.payment_method],
+  ['Paid by', (r) => r.paid_by_name],
+  ['Card', (r) => r.card_label],
+  ['Card last 4', (r) => r.card_last4],
+  ['UPI ID', (r) => r.upi_id],
+  ['UPI reference', (r) => r.upi_reference],
+  ['Invoice no', (r) => r.invoice_no],
+  ['Invoice label', (r) => r.invoice_label],
+  ['Invoice link', (r) => r.invoice_url],
+  ['Linked asset', (r) => r.linked_asset_name],
+];
+
+/* Dates go out as YYYY-MM-DD, not the screen's "26 Aug 26".
+   A spreadsheet can sort and filter the first and cannot the second. */
+const isoDate = (v) => (v ? String(v).slice(0, 10) : '');
+
+/* Numbers unformatted, so a column can actually be summed. No ₹, no commas —
+   those turn a number into text the moment it lands in a cell. */
+const numOrBlank = (v) => (v === null || v === undefined || v === '' ? '' : String(v));
+
+function toCsv(rows) {
+  const esc = (v) => {
+    const s = String(v ?? '');
+    // A field containing a comma, a quote or a newline must be quoted, and an
+    // inner quote doubled — otherwise one description with a comma in it
+    // silently shifts every later column on that row.
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const head = CSV_COLUMNS.map(([label]) => esc(label)).join(',');
+  const body = rows.map((r) => CSV_COLUMNS.map(([, get]) => esc(get(r))).join(','));
+  return [head, ...body].join('\r\n');
+}
+
+function downloadRequestsCsv(rows, { filtered }) {
+  // The BOM matters: without it Excel reads UTF-8 as its own local codepage and
+  // a name with an accent, or a ₹, arrives mangled. Sheets ignores it.
+  const blob = new Blob(['﻿' + toCsv(rows)], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.download = `tiesverse-finance-${filtered ? 'filtered-' : ''}${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  // Freeing it immediately can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* The same record, living in a Google Sheet.
+ *
+ * A download answers a question once. A sheet stays answerable — it opens on a
+ * phone, it can be shared with whoever is doing the books, and it can be
+ * pivoted without anybody exporting anything again. It rewrites itself whenever
+ * a payment is recorded, so it does not quietly go stale.
+ *
+ * Finance only: sending the full payment record — card last four, UPI ids,
+ * invoice links — out to a Google account is their call, not advisory's.
+ */
+function SheetButton({ canDecide, flash }) {
+  const [state, setState] = useState(null);   // {configured, connected, url}
+  const [busy, setBusy] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [email, setEmail] = useState('');
+
+  useEffect(() => {
+    if (!canDecide) return;
+    let alive = true;
+    getFinanceSheet()
+      .then((r) => { if (alive && r && !r.error) setState(r); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [canDecide]);
+
+  if (!canDecide || !state) return null;
+  // Nothing to offer if the server has no Google credentials at all — better a
+  // missing button than one that always fails.
+  if (!state.configured) return null;
+
+  const connect = async () => {
+    setBusy('connect');
+    const res = await connectFinanceSheet(email.trim() ? { share_with: email.trim() } : {});
+    setBusy('');
+    if (res?.error) { flash('error', res.error); return; }
+    setState({ ...state, connected: true, url: res.url });
+    setAsking(false);
+    flash('ok', `Sheet created with ${res.rows} rows.`);
+    window.open(res.url, '_blank', 'noopener');
+  };
+
+  const resync = async () => {
+    setBusy('sync');
+    const res = await syncFinanceSheet();
+    setBusy('');
+    if (res?.error) { flash('error', res.error); return; }
+    flash('ok', `Sheet updated — ${res.rows} rows.`);
+  };
+
+  const disconnect = async () => {
+    if (!window.confirm('Stop updating this sheet?\n\nThe spreadsheet itself is not deleted — it just stops receiving new data.')) return;
+    setBusy('off');
+    const res = await disconnectFinanceSheet();
+    setBusy('');
+    if (res?.error) { flash('error', res.error); return; }
+    setState({ ...state, connected: false, url: '' });
+    flash('ok', 'Disconnected. The sheet is still in your Drive.');
+  };
+
+  if (state.connected) {
+    return (
+      <>
+        <a href={state.url} target="_blank" rel="noreferrer"
+           style={{ ...btn, textDecoration: 'none' }}
+           title="Open the connected Google Sheet">
+          <ExternalLink size={14} /> Google Sheet
+        </a>
+        <button style={btn} onClick={resync} disabled={busy === 'sync'}
+          title="Rewrite the sheet with the current data">
+          {busy === 'sync' ? <Loader2 size={14} className="fin-spin" /> : <RefreshCw size={14} />}
+          {busy === 'sync' ? 'Updating…' : 'Update sheet'}
+        </button>
+        <button style={{ ...btn, color: 'var(--text-muted)' }} onClick={disconnect}
+          disabled={busy === 'off'} title="Stop updating this sheet">
+          <X size={14} />
+        </button>
+      </>
+    );
+  }
+
+  if (asking) {
+    return (
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input style={{ ...input, width: 210 }} value={email} type="email"
+          placeholder="Share with (email, optional)"
+          onChange={(e) => setEmail(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') connect(); }} />
+        <button style={{ ...btn, background: 'var(--primary)', color: '#fff', border: 'none' }}
+          onClick={connect} disabled={busy === 'connect'}>
+          {busy === 'connect' ? <Loader2 size={14} className="fin-spin" /> : <Check size={14} />}
+          {busy === 'connect' ? 'Creating…' : 'Create sheet'}
+        </button>
+        <button style={btn} onClick={() => setAsking(false)} disabled={busy === 'connect'}>Cancel</button>
+      </div>
+    );
+  }
+
+  return (
+    <button style={btn} onClick={() => setAsking(true)}
+      title="Create a Google Sheet that stays up to date">
+      <ExternalLink size={14} /> Connect Google Sheet
+    </button>
+  );
+}
+
 function Pill({ text, color }) {
   const c = color || STATUS_COLOR[text] || '#7c7267';
   return (
@@ -75,6 +266,118 @@ function Pill({ text, color }) {
       whiteSpace: 'nowrap', color: c,
       background: `color-mix(in srgb, ${c} 13%, transparent)`,
     }}>{String(text).replace(/_/g, ' ')}</span>
+  );
+}
+
+/* ── filtering by date ──────────────────────────────────────────────────────
+   A purchase carries three dates — when it was raised, approved and paid — so
+   a filter has to say which one it means, or the answer is ambiguous. Paid is
+   the default: "what went out in August" is the question actually asked of a
+   finance page.
+
+   Months are offered as whole months because that is how spending is reviewed
+   and reported, with an exact from/to underneath for the times it isn't. */
+const DATE_FIELDS = [
+  ['paid_on', 'Paid'],
+  ['raised_on', 'Raised'],
+  ['approved_on', 'Approved'],
+];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+  'August', 'September', 'October', 'November', 'December'];
+
+/* A row's date as YYYY-MM-DD, or '' when it has none. Comparing the stored
+   string directly avoids new Date() shifting a date across a day boundary in
+   the browser's timezone — a payment on the 1st must not read as the 31st. */
+const dateKey = (row, field) => String(row?.[field] || '').slice(0, 10);
+
+/** Rows whose chosen date falls in the window. Rows with no such date are
+ *  excluded whenever a window is set: a request never paid is not an answer to
+ *  "what was paid in August". */
+function filterByDate(rows, { field, from, to }) {
+  if (!from && !to) return rows || [];
+  return (rows || []).filter((r) => {
+    const d = dateKey(r, field);
+    if (!d) return false;
+    if (from && d < from) return false;
+    if (to && d > to) return false;
+    return true;
+  });
+}
+
+/** Last day of a month, so a range covers it whole. */
+const monthEnd = (year, month) => new Date(Date.UTC(year, month + 1, 0))
+  .toISOString().slice(0, 10);
+
+function DateFilter({ value, onChange, years }) {
+  const { field, from, to } = value;
+  const set = (patch) => onChange({ ...value, ...patch });
+  const active = Boolean(from || to);
+
+  /* Which month is currently selected, if the range happens to be exactly one
+     whole month. Keeps the dropdowns in step with a range typed by hand. */
+  const y = from ? Number(from.slice(0, 4)) : null;
+  const m = from ? Number(from.slice(5, 7)) - 1 : null;
+  const isWholeMonth = Boolean(
+    from && to && y && to === monthEnd(y, m)
+    && from === `${from.slice(0, 4)}-${from.slice(5, 7)}-01`,
+  );
+
+  const pickMonth = (year, month) => {
+    if (year === '' || month === '') return;
+    const yy = Number(year);
+    const mm = Number(month);
+    set({ from: `${yy}-${String(mm + 1).padStart(2, '0')}-01`, to: monthEnd(yy, mm) });
+  };
+
+  return (
+    <div style={{ display: 'flex', gap: 7, alignItems: 'center', flexWrap: 'wrap' }}>
+      <select
+        style={{ ...input, width: 'auto', padding: '8px 9px', fontWeight: 700 }}
+        value={field} onChange={(e) => set({ field: e.target.value })}
+        title="Which date to filter on"
+      >
+        {DATE_FIELDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+
+      <select
+        style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={isWholeMonth ? m : ''}
+        onChange={(e) => pickMonth(isWholeMonth ? y : (years[0] || new Date().getFullYear()), e.target.value)}
+      >
+        <option value="">Any month</option>
+        {MONTHS.map((name, i) => <option key={name} value={i}>{name}</option>)}
+      </select>
+
+      <select
+        style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={isWholeMonth ? y : (y || '')}
+        onChange={(e) => {
+          const yy = e.target.value;
+          if (!yy) { set({ from: '', to: '' }); return; }
+          // A year on its own means the whole year; with a month, that month.
+          if (isWholeMonth) pickMonth(yy, m);
+          else set({ from: `${yy}-01-01`, to: `${yy}-12-31` });
+        }}
+      >
+        <option value="">Any year</option>
+        {years.map((yr) => <option key={yr} value={yr}>{yr}</option>)}
+      </select>
+
+      <input type="date" style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={from} max={to || undefined} title="From"
+        onChange={(e) => set({ from: e.target.value })} />
+      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>to</span>
+      <input type="date" style={{ ...input, width: 'auto', padding: '8px 9px' }}
+        value={to} min={from || undefined} title="To"
+        onChange={(e) => set({ to: e.target.value })} />
+
+      {active && (
+        <button style={{ ...btn, padding: '7px 10px' }} onClick={() => set({ from: '', to: '' })}
+          title="Clear the date filter">
+          <X size={13} /> Clear
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -97,6 +400,9 @@ export default function FinancePage() {
   const [msg, setMsg] = useState(null);
   const [modal, setModal] = useState(null);   // {kind, row}
   const [search, setSearch] = useState('');
+  /* Which date, and the window on it. Paid by default: "what went out last
+     month" is the question a finance page is usually opened to answer. */
+  const [dateRange, setDateRange] = useState({ field: 'paid_on', from: '', to: '' });
 
   const flash = (type, text) => { setMsg({ type, text }); setTimeout(() => setMsg(null), 4500); };
 
@@ -114,11 +420,30 @@ export default function FinancePage() {
   const choices = data?.choices || {};
   const summary = data?.summary || {};
 
-  const filtered = (rows, keys) => {
+  /* Text first, then the date window. Both narrow the same list, so searching
+     within a month works the way anyone would expect it to. */
+  const filtered = (rows, keys, dateable = true) => {
     const q = search.trim().toLowerCase();
-    if (!q) return rows || [];
-    return (rows || []).filter((r) => keys.some((k) => String(r[k] || '').toLowerCase().includes(q)));
+    let out = rows || [];
+    if (q) out = out.filter((r) => keys.some((k) => String(r[k] || '').toLowerCase().includes(q)));
+    if (dateable) out = filterByDate(out, dateRange);
+    return out;
   };
+
+  /* The years actually present in the data, newest first — so the dropdown
+     offers what exists rather than an arbitrary span of years. */
+  const years = useMemo(() => {
+    const seen = new Set();
+    for (const r of data?.requests || []) {
+      for (const [f] of DATE_FIELDS) {
+        const d = dateKey(r, f);
+        if (d) seen.add(Number(d.slice(0, 4)));
+      }
+    }
+    if (summary.year) seen.add(Number(summary.year));
+    seen.add(new Date().getFullYear());
+    return [...seen].sort((a, b) => b - a);
+  }, [data, summary.year]);
 
   const act = async (fn, okMsg) => {
     const res = await fn();
@@ -203,15 +528,51 @@ export default function FinancePage() {
         )}
       </div>
 
+      {tab === 'requests' && (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
+                      marginBottom: 12 }}>
+          <DateFilter value={dateRange} onChange={setDateRange} years={years} />
+          {(dateRange.from || dateRange.to) && (
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {filtered(data?.requests, ['title', 'description']).length} of {(data?.requests || []).length}
+            </span>
+          )}
+          <div style={{ flex: 1 }} />
+          <SheetButton canDecide={canDecide} flash={flash} />
+          {/* Exports what is on screen, filters and all — so "the September
+              card spend" is a filter away rather than a spreadsheet to prune
+              afterwards. The label says which, so nobody sends the finance
+              team a filtered file thinking it was everything. */}
+          {(() => {
+            const rows = filtered(data?.requests, ['title', 'description']);
+            const isFiltered = Boolean(dateRange.from || dateRange.to || search.trim());
+            return (
+              <button
+                style={{ ...btn, opacity: rows.length ? 1 : 0.5,
+                         cursor: rows.length ? 'pointer' : 'not-allowed' }}
+                disabled={!rows.length}
+                title={rows.length
+                  ? 'Download as CSV — opens in Google Sheets or Excel'
+                  : 'Nothing to download'}
+                onClick={() => downloadRequestsCsv(rows, { filtered: isFiltered })}>
+                <Download size={14} />
+                {isFiltered ? `Download these ${rows.length}` : 'Download all'}
+              </button>
+            );
+          })()}
+        </div>
+      )}
+
       {loading && !data ? (
         <div style={{ ...card, padding: 50, textAlign: 'center', color: 'var(--text-muted)' }}>
           <Loader2 size={22} className="fin-spin" /> Loading…
         </div>
       ) : tab === 'requests' ? (
         <RequestTable rows={filtered(data?.requests, ['title', 'description'])}
-          canDecide={canDecide} onOpen={(r) => setModal({ kind: 'decide', row: r })} />
+          canDecide={canDecide} onOpen={(r) => setModal({ kind: 'decide', row: r })}
+          filtering={Boolean(dateRange.from || dateRange.to || search.trim())} />
       ) : tab === 'subscriptions' ? (
-        <SubTable rows={filtered(data?.subscriptions, ['name', 'vendor'])}
+        <SubTable rows={filtered(data?.subscriptions, ['name', 'vendor'], false)}
           onDelete={(id) => window.confirm('Delete this subscription?')
             && act(() => deleteSubscription(id), 'Subscription deleted.')} />
       ) : tab === 'categories' ? (
@@ -243,8 +604,12 @@ function Empty({ children }) {
   return <div style={{ ...card, padding: 46, textAlign: 'center', color: 'var(--text-muted)' }}>{children}</div>;
 }
 
-function RequestTable({ rows, canDecide, onOpen }) {
-  if (!rows.length) return <Empty>No requests yet.</Empty>;
+function RequestTable({ rows, canDecide, onOpen, filtering }) {
+  if (!rows.length) {
+    return <Empty>{filtering
+      ? 'Nothing matches that. Try a wider date range, or clear the filter.'
+      : 'No requests yet.'}</Empty>;
+  }
   return (
     <div style={{ ...card, overflowX: 'auto' }}>
       <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 950 }}>
@@ -547,10 +912,213 @@ function Modal({ modal, choices, members, customCategories, canDecide, canManage
   );
 }
 
+/* The invoice and payment fields, shared by "Mark paid" and the later edit.
+   One component on purpose: two copies of the same form is how the two slowly
+   stop agreeing about what a card field means.
+
+   Everything here is optional. A payment gets recorded the moment it happens,
+   and the details nobody has yet are filled in afterwards. */
+function PaymentFields({ f, set, busy, onUpload, uploading }) {
+  return (
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+        <div><label style={label}>Invoice number</label>
+          <input style={input} value={f.invoice_no} disabled={busy}
+            onChange={(e) => set('invoice_no', e.target.value)} /></div>
+        <div><label style={label}>Paid on</label>
+          <input style={input} type="date" value={f.paid_on} disabled={busy}
+            onChange={(e) => set('paid_on', e.target.value)} /></div>
+      </div>
+
+      {/* Upload straight into the Tiesverse Drive, or paste a link that is
+          already there. Uploading fills the link in, so the two are the same
+          field in the end — one is just less work. */}
+      <div style={{ marginBottom: 13 }}>
+        <label style={label}>Invoice</label>
+        {onUpload && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+            <label style={{ ...btn, cursor: uploading ? 'default' : 'pointer', opacity: uploading ? 0.6 : 1 }}>
+              {uploading
+                ? <><Loader2 size={14} className="fin-spin" /> Uploading…</>
+                : <><Upload size={14} /> Upload to Drive</>}
+              <input
+                type="file" hidden disabled={busy || uploading}
+                accept="application/pdf,image/jpeg,image/png,image/webp,image/heic"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';       // same file twice in a row still fires
+                  if (file) onUpload(file);
+                }}
+              />
+            </label>
+            {f.invoice_drive_id
+              ? <span style={{ fontSize: 12.5, color: '#067a50', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Check size={13} /> In Drive
+                </span>
+              : <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  PDF or photo, up to 15MB
+                </span>}
+          </div>
+        )}
+        <input style={input} type="url" value={f.invoice_url} disabled={busy || uploading}
+          placeholder="…or paste a Drive link"
+          onChange={(e) => set('invoice_url', e.target.value)} />
+      </div>
+
+      <div style={{ marginBottom: 13 }}>
+        <label style={label}>What the link is</label>
+        <input style={input} value={f.invoice_label} disabled={busy}
+          placeholder="e.g. Canva annual invoice"
+          onChange={(e) => set('invoice_label', e.target.value)} />
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+        <div><label style={label}>Paid by</label>
+          <select style={input} value={f.payment_method} disabled={busy}
+            onChange={(e) => set('payment_method', e.target.value)}>
+            <option value="">Not stated</option>
+            <option value="upi">UPI</option>
+            <option value="card">Card</option>
+            <option value="bank">Bank transfer</option>
+            <option value="cash">Cash</option>
+            <option value="other">Other</option>
+          </select></div>
+        <div><label style={label}>Who paid</label>
+          <input style={input} value={f.paid_by_name} disabled={busy}
+            placeholder="Name of the person"
+            onChange={(e) => set('paid_by_name', e.target.value)} /></div>
+      </div>
+
+      {/* Card and UPI boxes appear only for the method chosen: asking for a
+          card number on a cash payment is noise. */}
+      {f.payment_method === 'card' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+          <div><label style={label}>Card, last 4 digits</label>
+            <input style={input} value={f.card_last4} disabled={busy}
+              inputMode="numeric" maxLength={4} placeholder="4242"
+              onChange={(e) => set('card_last4', e.target.value.replace(/\D/g, '').slice(0, 4))} />
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
+              Only the last four. Never the full number.
+            </div></div>
+          <div><label style={label}>Which card</label>
+            <input style={input} value={f.card_label} disabled={busy}
+              placeholder="e.g. HDFC corporate"
+              onChange={(e) => set('card_label', e.target.value)} /></div>
+        </div>
+      )}
+
+      {f.payment_method === 'upi' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 13 }}>
+          <div><label style={label}>UPI id</label>
+            <input style={input} value={f.upi_id} disabled={busy}
+              autoCapitalize="none" spellCheck="false" placeholder="name@bank"
+              onChange={(e) => set('upi_id', e.target.value)} /></div>
+          <div><label style={label}>Transaction reference</label>
+            <input style={input} value={f.upi_reference} disabled={busy}
+              onChange={(e) => set('upi_reference', e.target.value)} /></div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Blank form values, or the ones already recorded on a row. */
+const paymentValues = (row) => ({
+  invoice_no: row?.invoice_no || '',
+  invoice_url: row?.invoice_url || '',
+  invoice_label: row?.invoice_label || '',
+  invoice_drive_id: row?.invoice_drive_id || '',
+  paid_on: (row?.paid_on || '').slice(0, 10),
+  payment_method: row?.payment_method || '',
+  paid_by_name: row?.paid_by_name || '',
+  card_last4: row?.card_last4 || '',
+  card_label: row?.card_label || '',
+  upi_id: row?.upi_id || '',
+  upi_reference: row?.upi_reference || '',
+});
+
+/* What was recorded, in plain words, for a request already paid. */
+function PaymentSummary({ row }) {
+  const METHODS = {
+    upi: 'UPI', card: 'Card', bank: 'Bank transfer', cash: 'Cash', other: 'Other',
+  };
+  const bits = [];
+  if (row.payment_method) bits.push(METHODS[row.payment_method] || row.payment_method);
+  if (row.paid_by_name) bits.push(`by ${row.paid_by_name}`);
+  if (row.payment_method === 'card' && row.card_last4) {
+    bits.push(`•••• ${row.card_last4}${row.card_label ? ` (${row.card_label})` : ''}`);
+  }
+  if (row.payment_method === 'upi' && row.upi_id) bits.push(row.upi_id);
+
+  return (
+    <div style={{ ...card, padding: 12, marginBottom: 16, background: 'var(--surface-container-low)' }}>
+      <div style={{ ...label, marginBottom: 4 }}>Payment</div>
+      <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+        <div>{bits.length ? bits.join(' · ') : <span style={{ color: 'var(--text-muted)' }}>Method not stated</span>}</div>
+        {row.upi_reference && (
+          <div style={{ color: 'var(--text-muted)' }}>Ref {row.upi_reference}</div>
+        )}
+        {row.invoice_url || row.invoice_drive_id ? (
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {/* Uploaded files are shown by the server, which fetches them with
+                the organisation's own credentials — the invoice is never shared
+                publicly in Drive. A pasted link just opens where it points. */}
+            {row.invoice_drive_id && (
+              <button
+                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                         color: '#2563eb', fontSize: 13, fontWeight: 700,
+                         display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={async () => {
+                  // The endpoint needs the JWT in a header, so the file is
+                  // fetched and opened from a blob rather than linked to.
+                  const url = await fetchFinanceInvoiceUrl(row.id);
+                  if (url) window.open(url, '_blank', 'noopener');
+                }}>
+                <Eye size={13} /> View invoice
+              </button>
+            )}
+            {row.invoice_url && (
+              <a href={row.invoice_url} target="_blank" rel="noreferrer"
+                style={{ color: 'var(--text-muted)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <ExternalLink size={12} /> {row.invoice_label || 'Open in Drive'}
+              </a>
+            )}
+          </div>
+        ) : <div style={{ color: 'var(--text-muted)' }}>No invoice yet</div>}
+      </div>
+    </div>
+  );
+}
+
 function DecidePanel({ row, canDecide, busy, decide }) {
   const [amount, setAmount] = useState(row.amount);
   const [note, setNote] = useState('');
-  const [invoice, setInvoice] = useState('');
+  const [pay, setPay] = useState(() => paymentValues(row));
+  const [editingPayment, setEditingPayment] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const setPayField = (k, v) => setPay((s) => ({ ...s, [k]: v }));
+
+  /* Send the file to Drive and take the link it comes back with.
+     The request must already exist for the file to be attached to it, which is
+     true here — this panel only ever opens on a saved row. */
+  const upload = async (file) => {
+    setUploading(true);
+    setUploadError('');
+    try {
+      const saved = await uploadFinanceInvoice(row.id, file);
+      setPay((s) => ({
+        ...s,
+        invoice_url: saved.invoice_url || s.invoice_url,
+        invoice_drive_id: saved.invoice_drive_id || '',
+        invoice_label: s.invoice_label || saved.invoice_label || '',
+      }));
+    } catch (e) {
+      setUploadError(e?.message || 'The upload did not finish.');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   return (
     <>
@@ -594,14 +1162,46 @@ function DecidePanel({ row, canDecide, busy, decide }) {
 
       {canDecide && ['approved', 'purchased'].includes(row.status) && (
         <>
-          <div style={{ marginBottom: 13 }}>
-            <label style={label}>Invoice number</label>
-            <input style={input} value={invoice} onChange={(e) => setInvoice(e.target.value)} />
-          </div>
+          <PaymentFields f={pay} set={setPayField} busy={busy} onUpload={upload} uploading={uploading} />
+          {uploadError && <div style={uploadWarn}>{uploadError}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button style={btnPrimary} disabled={busy}
-              onClick={() => decide(() => payFinanceRequest(row.id, { invoice_no: invoice }), 'Marked paid.')}>
+            <button style={btnPrimary} disabled={busy || uploading}
+              onClick={() => decide(() => payFinanceRequest(row.id, pay), 'Marked paid.')}>
               <IndianRupee size={14} /> Mark paid
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Already paid: show what was recorded, and let Finance correct it.
+          Details arrive late, so a record that cannot be completed afterwards
+          simply stays wrong. Every change is written to the audit log. */}
+      {row.status === 'paid' && !editingPayment && (
+        <>
+          <PaymentSummary row={row} />
+          {canDecide && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button style={btn} disabled={busy}
+                onClick={() => { setPay(paymentValues(row)); setEditingPayment(true); }}>
+                <Pencil size={14} /> Edit payment details
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {row.status === 'paid' && canDecide && editingPayment && (
+        <>
+          <PaymentFields f={pay} set={setPayField} busy={busy} onUpload={upload} uploading={uploading} />
+          {uploadError && <div style={uploadWarn}>{uploadError}</div>}
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <button style={btn} disabled={busy || uploading} onClick={() => setEditingPayment(false)}>Cancel</button>
+            <button style={btnPrimary} disabled={busy || uploading}
+              onClick={() => {
+                setEditingPayment(false);
+                decide(() => updateFinancePayment(row.id, pay), 'Payment details saved.');
+              }}>
+              <Check size={14} /> Save details
             </button>
           </div>
         </>

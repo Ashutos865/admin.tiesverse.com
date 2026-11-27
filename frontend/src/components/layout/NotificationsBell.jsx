@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, AtSign, MessageSquare, CheckCheck } from 'lucide-react';
-import { getProjectNotifications, markProjectNotificationsRead } from '../../apiClient';
+import { getProjectNotificationsFresh, markProjectNotificationsRead } from '../../apiClient';
 
 const fmt = (d) => new Date(d).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -11,12 +11,26 @@ export default function NotificationsBell() {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
+  const etagRef = useRef('');
+
   const load = useCallback(async () => {
-    const rows = await getProjectNotifications();
+    // Ask "anything new since <tag>?" — the usual answer is an empty 304.
+    const res = await getProjectNotificationsFresh(etagRef.current);
+    if (!res.changed) return;
+    etagRef.current = res.etag;
+    const rows = res.rows;
     setItems(Array.isArray(rows) ? rows : (rows?.results || []));
   }, []);
 
-  useEffect(() => { load(); const t = setInterval(load, 25000); return () => clearInterval(t); }, [load]);
+  useEffect(() => {
+    load();
+    // One ask a minute, and none at all while the tab is hidden — a panel
+    // left open overnight used to poll thousands of times for nothing.
+    const t = setInterval(() => { if (!document.hidden) load(); }, 60000);
+    const onVis = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+  }, [load]);
   useEffect(() => {
     const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
     document.addEventListener('mousedown', onDoc);
@@ -30,10 +44,10 @@ export default function NotificationsBell() {
   };
   const clickItem = async (n) => {
     setOpen(false);
-    if (!n.is_read) { markProjectNotificationsRead([n.id]).catch(() => {}); setItems((it) => it.map((x) => (x.id === n.id ? { ...x, is_read: true } : x))); }
+    if (!n.is_read) { etagRef.current = ''; markProjectNotificationsRead([n.id]).catch(() => {}); setItems((it) => it.map((x) => (x.id === n.id ? { ...x, is_read: true } : x))); }
     if (n.link) nav(n.link);
   };
-  const markAll = async () => { await markProjectNotificationsRead(); setItems((it) => it.map((x) => ({ ...x, is_read: true }))); };
+  const markAll = async () => { await markProjectNotificationsRead(); etagRef.current = ''; setItems((it) => it.map((x) => ({ ...x, is_read: true }))); };
 
   const Icon = (k) => (k === 'mention' ? AtSign : k === 'dm' ? MessageSquare : Bell);
 

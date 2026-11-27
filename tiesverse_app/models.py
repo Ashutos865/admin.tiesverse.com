@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import models
 from django.utils.text import slugify as _slugify
 
@@ -193,8 +195,28 @@ class EventRegistration(models.Model):
     )
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True)
+    # What was typed, exactly as typed. Kept as the thing shown to visitors,
+    # because "26th and 27th September 2026" reads better than any format a
+    # machine would choose, and because nothing already written here is lost.
     date = models.CharField(max_length=50, blank=True)
     time_tz = models.CharField(max_length=50, blank=True)
+
+    # ── the real dates, for sorting and for sessions on more than one day ──
+    #
+    # The free text above cannot be sorted on: '26th and 27th September 2026'
+    # parses as nothing at all, so a workshop with two days sank out of
+    # "upcoming" entirely and looked like it had never been scheduled.
+    #
+    # start_date is the day it begins. end_date is the day it ends, and is set
+    # only when a session genuinely has a second day — a one-day session leaves
+    # it blank rather than repeating the start.
+    #
+    # These are two separate days, not a continuous run. A workshop on the 26th
+    # and the 27th meets on those two days; nothing here claims it runs
+    # straight through the night between them.
+    start_date = models.DateField(null=True, blank=True, db_index=True)
+    end_date = models.DateField(null=True, blank=True)
+
     host = models.CharField(max_length=255, blank=True)
     host_image_url = models.URLField(max_length=500, blank=True)
     price = models.PositiveIntegerField(default=0)
@@ -208,6 +230,21 @@ class EventRegistration(models.Model):
     # Certificate distribution — assigned from Certificate Portal
     certificate_template_id   = models.CharField(max_length=255, blank=True)
     certificate_template_name = models.CharField(max_length=255, blank=True)
+    # Automatic certificates: <delay> hours after the meeting ends, the
+    # send_webinar_certificates job mails everyone in <audience> their
+    # certificate (number, QR, verify record) — nobody opens the Emails tab.
+    auto_certificates = models.BooleanField(default=True)
+    auto_certificates_audience = models.CharField(
+        max_length=12, default='attended',
+        choices=[('attended', 'Marked attended'), ('confirmed', 'Everyone confirmed')])
+    auto_certificates_delay_hours = models.PositiveSmallIntegerField(default=4)
+    auto_certificates_sent_at = models.DateTimeField(null=True, blank=True)
+    auto_certificates_note = models.CharField(max_length=300, blank=True)
+    # Optional extra PDF(s) that ride on the automatic certificate mail —
+    # [{url, filename, bytes}], the same file(s) to everyone. Kept on record.
+    auto_certificates_attachments = models.JSONField(default=list, blank=True)
+    # Pause the day-before / last-hour reminders for this webinar only.
+    reminders_paused = models.BooleanField(default=False)
 
     # Meeting (Google Meet via Calendar) — one link per event; only paid registrants receive it
     meeting_link = models.CharField(max_length=500, blank=True)
@@ -570,6 +607,12 @@ class DataStore(models.Model):
     # [{key,label,type,required}]; file columns may add
     # {kinds:[image|pdf|doc|sheet], max_mb, max_px, multiple}
     columns = models.JSONField(default=list, blank=True)
+    # An optional receipt sent to whoever submitted a record: which column holds
+    # their address, and the words of the mail. Empty means no mail, which is
+    # what every store did before this existed. Rendered through the same
+    # branded layout as every other transactional mail, so a form built on the
+    # Data API confirms in the house format instead of going silent.
+    notify = models.JSONField(default=dict, blank=True)
     is_active = models.BooleanField(default=True)
     created_by_user = models.ForeignKey(
         'auth.User', on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False,
@@ -795,3 +838,107 @@ class ResearchReport(models.Model):
 
     def __str__(self):
         return self.title
+
+
+# ── Blogs ─────────────────────────────────────────────────────────────────────
+# Written by members in the admin, published on tiesverse.com (and, when tagged
+# "iwt", on the IWT Dialogue site). Same block format as ResearchReport so the
+# website's reader renders both. Lives in turso_db like the rest of this app.
+from django.conf import settings as _dj_settings
+
+
+class BlogPost(models.Model):
+    STATUS_CHOICES = [('draft', 'Draft'), ('published', 'Published')]
+
+    slug = models.SlugField(max_length=220, unique=True)
+    title = models.CharField(max_length=300)
+    dek = models.TextField(blank=True)                        # one-line standfirst
+    cover_url = models.URLField(max_length=500, blank=True)
+    blocks = models.JSONField(default=list, blank=True)
+    tags = models.JSONField(default=list, blank=True)         # ['iwt', 'geopolitics', ...]
+    # Addresses this post answered to before a rename; the public detail
+    # endpoint still resolves them so a link already shared keeps working.
+    former_slugs = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='draft', db_index=True)
+    published_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    # The author is a member; the name and role are copied at creation so the
+    # public page never has to join across to the HR record.
+    author_member = models.ForeignKey(
+        'career_app.OnboardingSubmission', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='blog_posts')
+    author_name = models.CharField(max_length=200, blank=True)
+    author_role = models.CharField(max_length=200, blank=True)
+    # Public URL of the author's headshot: a team member's panel avatar, or a
+    # photo uploaded for a writer who is not on the team.
+    author_photo_url = models.URLField(max_length=500, blank=True)
+    created_by_user = models.ForeignKey(
+        _dj_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+')
+
+    seo_title = models.CharField(max_length=200, blank=True)
+    seo_description = models.CharField(max_length=320, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'blog_posts'
+        ordering = ['-published_at', '-created_at']
+
+    def __str__(self):
+        return f'{self.title} [{self.status}]'
+
+
+class BlogAccess(models.Model):
+    """A member, outside Advisory, whom a superuser has allowed to write blogs."""
+    member = models.OneToOneField(
+        'career_app.OnboardingSubmission', on_delete=models.CASCADE, related_name='blog_access')
+    granted_by_user = models.ForeignKey(
+        _dj_settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'blog_access'
+
+    def __str__(self):
+        return f'blog access: member {self.member_id}'
+
+
+class EventGalleryPhoto(models.Model):
+    """A compressed event photograph and its public presentation metadata."""
+
+    STORAGE_CHOICES = [('local', 'Local'), ('cloudinary', 'Cloudinary')]
+
+    event_slug = models.SlugField(max_length=120, db_index=True)
+    asset_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    original_filename = models.CharField(max_length=255)
+    caption = models.CharField(max_length=400, blank=True)
+    alt_text = models.CharField(max_length=400, blank=True)
+    storage_backend = models.CharField(max_length=20, choices=STORAGE_CHOICES)
+    image_key = models.CharField(max_length=500)
+    thumbnail_key = models.CharField(max_length=500)
+    image_url = models.URLField(max_length=1000, blank=True)
+    thumbnail_url = models.URLField(max_length=1000, blank=True)
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    original_bytes = models.PositiveBigIntegerField(default=0)
+    image_bytes = models.PositiveBigIntegerField(default=0)
+    thumbnail_bytes = models.PositiveBigIntegerField(default=0)
+    sort_order = models.PositiveIntegerField(default=0, db_index=True)
+    is_visible = models.BooleanField(default=True, db_index=True)
+    is_featured = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'event_gallery_photos'
+        ordering = ['sort_order', 'id']
+        indexes = [
+            models.Index(fields=['event_slug', 'is_visible', 'sort_order'],
+                         name='gallery_public_order'),
+        ]
+
+    def __str__(self):
+        return f'{self.event_slug}: {self.original_filename}'

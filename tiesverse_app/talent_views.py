@@ -7,7 +7,7 @@ shows up as a rectangle.
 import re
 
 from django.core.cache import cache
-from rest_framework.decorators import api_view, permission_classes, parser_classes
+from rest_framework.decorators import api_view, authentication_classes, parser_classes, permission_classes
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -109,6 +109,8 @@ def talent_logo_upload(request, pk):
     if ext not in IMAGE_EXTS and not ctype.startswith('image/'):
         return Response({'error': 'Upload a PNG, WebP or SVG logo.'}, status=415)
 
+    # Not streamed, deliberately: _process re-encodes the image, so the
+    # bytes have to exist in memory to be worked on. Capped at 5 MB.
     raw = f.read()
     payload, out_type, out_ext, transparent = _process(raw, ext, ctype)
 
@@ -162,6 +164,10 @@ def _process(raw, ext, ctype):
 
 # ── public ───────────────────────────────────────────────────────────────
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_talent_pool(request):
     payload = cache.get(PUBLIC_CACHE_KEY)
@@ -173,6 +179,7 @@ def public_talent_pool(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_talent_logo(request, name):
     """Serve a logo. Public: these appear on a public page."""

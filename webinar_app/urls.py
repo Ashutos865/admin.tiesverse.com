@@ -1,23 +1,30 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import (
+    webinar_certificates,
+    webinar_auto_certificates,
+    webinar_custom_reminders,
+    join_info, join_check, join_click,
     webinar_registration_qr,
     WebinarEventViewSet, CalendarEventViewSet,
     register_for_event, list_registrations,
     create_payment_order, verify_payment, razorpay_webhook, payment_reminder,
+    check_crew_access,
     master_sheet, sync_payments, source_analytics,
     master_sheet_audience_count,
     refund_registration, sync_registration_payment,
     coupons, coupon_detail, validate_coupon,
     form_questions, form_question_detail, reorder_form_questions,
     form_sections, form_section_detail, reorder_form_sections,
-    mark_attended, list_registrations_extended,
+    mark_attended, list_registrations_extended, register_active_crew,
     event_certificate_link,
     list_public_events,
-    webinar_broadcast, webinar_send_history,
+    share_click, share_analytics,
+    webinar_broadcast, webinar_send_history, webinar_email_preview,
     generate_webinar_meeting, webinar_meeting_guests, webinar_meeting_guest_manage,
     webinar_revenue,
     webinar_my_access, webinar_access_admin,
+    answers_summary,
 )
 
 router = DefaultRouter()
@@ -27,9 +34,14 @@ router.register(r'calendar-events', CalendarEventViewSet)
 urlpatterns = [
     # Public endpoints (no auth required)
     path('public-events/', list_public_events, name='webinar-public-events'),
+    # Share nudge: one row per share button press, split crew vs public.
+    path('share-click/', share_click, name='webinar-share-click'),
+    path('share-analytics/', share_analytics, name='webinar-share-analytics'),
     path('register/', register_for_event, name='webinar-register'),
     path('registrations/', list_registrations, name='webinar-registrations'),
+    path('answers-summary/', answers_summary, name='answers-summary'),
     path('registrations-full/', list_registrations_extended, name='webinar-registrations-full'),
+    path('register-active-crew/', register_active_crew, name='webinar-register-active-crew'),
 
     # Coupons
     path('coupons/', coupons, name='webinar-coupons'),
@@ -37,6 +49,9 @@ urlpatterns = [
     path('validate-coupon/', validate_coupon, name='webinar-validate-coupon'),
 
     # Paid flow
+    # Display-only lookup: is this email current crew? The price decision
+    # itself is made server-side in create-order/.
+    path('check-crew/', check_crew_access, name='webinar-check-crew'),
     path('create-order/', create_payment_order, name='webinar-create-order'),
     path('verify-payment/', verify_payment, name='webinar-verify-payment'),
     path('payment-reminder/', payment_reminder, name='webinar-payment-reminder'),
@@ -69,7 +84,15 @@ urlpatterns = [
 
     # Per-webinar mail automation + send analytics
     path('broadcast/', webinar_broadcast, name='webinar-broadcast'),
+    path('email-preview/', webinar_email_preview, name='webinar-email-preview'),
     path('send-history/', webinar_send_history, name='webinar-send-history'),
+    path('certificates/', webinar_certificates, name='webinar-certificates'),
+    path('auto-certificates/', webinar_auto_certificates, name='webinar-auto-certificates'),
+    path('custom-reminders/', webinar_custom_reminders, name='webinar-custom-reminders'),
+    # The public Join Page: info, seat check, Join Now (records attendance).
+    path('join/<slug:slug>/', join_info, name='webinar-join-info'),
+    path('join/<slug:slug>/check/', join_check, name='webinar-join-check'),
+    path('join/<slug:slug>/join/', join_click, name='webinar-join-click'),
 
     # Meeting (one Google Meet per event)
     path('generate-meeting/', generate_webinar_meeting, name='webinar-generate-meeting'),

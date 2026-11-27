@@ -20,8 +20,11 @@ content_json shape:
 from __future__ import annotations
 
 import re
+import logging
 
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 BRAND_PRIMARY = '#4338ca'
 BRAND_PRIMARY_DARK = '#3730a3'
@@ -208,10 +211,18 @@ EMAIL_TEMPLATES = {
         'variables': ['name', 'reset_url'],
         'content': {
             'heading': 'Reset your password',
-            'body': 'Hi {{name}},\n\nWe received a request to reset the password on your Tiesverse account. Click the button below to choose a new one.',
+            'body': 'Hi {{name}},\n\nSomebody asked to reset the password on your Tiesverse account. '
+                    'Use the button to choose a new one.',
             'table': [],
-            'closing': "This link expires soon and can be used once. If you didn't request it, you can safely ignore this email.",
-            'button': {'label': 'Reset Password', 'url': '{{reset_url}}'},
+            # "Expires soon" tells the reader nothing they can act on, and the
+            # old copy never said where to look when the mail lands in spam,
+            # which is the most common reason someone says it never arrived.
+            # 72 hours is Django's PASSWORD_RESET_TIMEOUT default, which this
+            # project does not override. Change both together if it ever moves.
+            'closing': 'The link works once and stops working after three days. '
+                       'If you did not ask for this, ignore this email and nothing changes. '
+                       'Looking for it later? It comes from mail@tiesverse.com.',
+            'button': {'label': 'Choose a new password', 'url': '{{reset_url}}'},
             'signature': '',
         },
     },
@@ -645,6 +656,11 @@ def send_template_email(key, to, context=None, attachments=None, force=False):
     # Declared-variable defaults fill in for anything the caller didn't supply,
     # so a {{token}} never leaks; the caller's real values always win.
     merged = {**variable_defaults(tpl.variables), **context}
+    # A token with no value renders blank (never a raw {{token}}), but a blank
+    # in a real mail must not be silent: name it in the log with the template.
+    missing = [t for t in find_tokens(tpl.subject, tpl.body_html) if t not in merged]
+    if missing:
+        logger.warning('template %s to %s rendered with blank tokens: %s', key, to, ', '.join(missing))
     subject = render_tokens(tpl.subject, merged)
     body = render_tokens(tpl.body_html, merged)
     atts = attachments if tpl.allow_attachment else None

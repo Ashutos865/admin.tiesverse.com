@@ -47,18 +47,24 @@ def get_member_for_user(user):
 
 
 def led_department_names(member):
-    """Set of department names this member leads."""
+    """Set of department names this member leads.
+
+    The LINK decides first (survives renames — audit gap R1); the historical
+    name-string match stays as a fallback for departments whose links were
+    never resolved, so nothing that worked before stops working.
+    """
     if not member:
         return set()
     name = (member.candidate_name or '').strip().lower()
     led = set()
-    if name:
-        for dep in HRDepartment.objects.all():
-            if name in {
-                (dep.lead_name or '').strip().lower(),
-                (dep.co_lead_name or '').strip().lower(),
-            }:
-                led.add(dep.name)
+    for dep in HRDepartment.objects.all():
+        if member.id in (dep.lead_id, dep.co_lead_id):
+            led.add(dep.name)
+        elif name and name in {
+            (dep.lead_name or '').strip().lower(),
+            (dep.co_lead_name or '').strip().lower(),
+        }:
+            led.add(dep.name)
     # Fallback: a team_lead leads the departments they're assigned to, even if
     # HR hasn't set lead_name to their exact name yet.
     if not led and (member.portal_role or '') == 'team_lead':
@@ -74,10 +80,13 @@ def team_member_ids(member):
     """Member ids on this lead's team, including the lead. SQLite-safe (the
     department overlap is computed in Python, not with a JSON __overlap query)."""
     ids = {member.id} if member else set()
-    led = led_department_names(member)
+    # Compared case-insensitively: "Content" the department and "content" in a
+    # member's assigned list are the same thing (audit gap R2 — the exact-string
+    # compare silently shrank leads' teams).
+    led = {str(d).strip().lower() for d in led_department_names(member)}
     if led:
         for m in OnboardingSubmission.objects.filter(status='verified'):
-            if any(d in (m.assigned_departments or []) for d in led):
+            if any(str(d).strip().lower() in led for d in (m.assigned_departments or [])):
                 ids.add(m.id)
     return ids
 
@@ -162,6 +171,24 @@ def get_content_calendar_access(user):
         or (user and user.groups.filter(name__in=ORG_WIDE_GROUPS).exists())
     ):
         return ('full', member)
+    # Assignment IS access - but only to the assigned work. A Social Media or
+    # Graphic member put on an item could not open the calendar at all (403)
+    # and worked blind from a bare task title; per the user's ruling (29 Aug),
+    # they see and update ONLY their own items - never the rest of the board,
+    # never other teams' work. The item views scope the queryset accordingly.
+    if member is not None:
+        try:
+            from django.db.models import Q as _Q
+
+            from content_app.models import ContentItem
+            on_something = ContentItem.objects.filter(
+                _Q(content_assignees=member) | _Q(editor_assignees=member)
+                | _Q(graphics_assignees=member),
+                archived_at__isnull=True).exists()
+            if on_something:
+                return ('assignee', member)
+        except Exception:  # noqa: BLE001 - content app trouble must not break /me
+            pass
     return ('none', member)
 
 
@@ -273,6 +300,15 @@ def get_mail_access(user):
     """
     if not (user and getattr(user, 'is_authenticated', False)):
         return ('none', [])
+    # Every mail-portal request re-classified the user from scratch. The
+    # answer changes only when a mailbox is granted or revoked, so two
+    # minutes of memory is safe: a fresh grant appears within that window,
+    # which is already faster than the person can open the portal.
+    from django.core.cache import cache as _cache
+    _ck = f'gate:mail:v1:{user.id}'
+    _hit = _cache.get(_ck)
+    if _hit is not None:
+        return _hit
     try:
         from mail_app.services import mailboxes_for_user
         boxes = list(mailboxes_for_user(user))
@@ -283,14 +319,17 @@ def get_mail_access(user):
     # here or the Mail entry point would be hidden from someone who can in fact
     # administer it.
     if getattr(user, 'is_superuser', False):
-        return ('admin', boxes)
-    try:
-        from mail_app.models import MailAdmin
-        if MailAdmin.objects.filter(user_id=user.id).exists():
-            return ('admin', boxes)
-    except Exception:  # noqa: BLE001 — never break /me over this lookup
-        pass
-    return ('user', boxes) if boxes else ('none', [])
+        result = ('admin', boxes)
+    else:
+        result = ('user', boxes) if boxes else ('none', [])
+        try:
+            from mail_app.models import MailAdmin
+            if MailAdmin.objects.filter(user_id=user.id).exists():
+                result = ('admin', boxes)
+        except Exception:  # noqa: BLE001 — never break /me over this lookup
+            pass
+    _cache.set(_ck, result, 120)
+    return result
 
 
 def get_access_scope(user):
@@ -345,3 +384,25 @@ def scope_member_queryset(qs, user, field='member'):
     if scope == 'self' and member:
         return qs.filter(**{f'{field}_id': member.id})
     return qs.none()
+
+
+def get_blog_access(user):
+    """Who may write and publish blogs on tiesverse.com.
+
+      'admin'     superuser — everything, and the only role that grants access
+      'advisory'  Advisory member — writes and publishes, sees every post
+      'granted'   a member a superuser has added (tiesverse_app.BlogAccess) —
+                  writes and publishes their own posts
+      'none'      everyone else; the section is hidden
+    """
+    if getattr(user, 'is_superuser', False):
+        return ('admin', None)
+    member = get_member_for_user(user)
+    if member is None:
+        return ('none', None)
+    if (member.portal_role or '') == 'advisory':
+        return ('advisory', member)
+    from tiesverse_app.models import BlogAccess
+    if BlogAccess.objects.using('turso_db').filter(member=member).exists():
+        return ('granted', member)
+    return ('none', member)

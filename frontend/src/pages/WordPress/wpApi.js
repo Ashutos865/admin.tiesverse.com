@@ -29,7 +29,7 @@ async function req(path, { method = 'GET', body, file, base = WP } = {}) {
   const total = parseInt(res.headers.get('X-WP-Total') || '0', 10);
   const totalPages = parseInt(res.headers.get('X-WP-TotalPages') || '0', 10);
   const text = await res.text();
-  let data = null;
+  let data;
   try { data = text ? JSON.parse(text) : null; } catch { data = null; }
   if (!res.ok) throw new Error((data && (data.message || data.detail)) || `Request failed (${res.status})`);
   return { data, total, totalPages };
@@ -46,10 +46,21 @@ export const wpCreate = (path, body) => req(path, { method: 'POST', body });
 export const wpUpdate = (path, body) => req(path, { method: 'POST', body });   // WP accepts POST on item route
 export const wpDelete = (path) => req(path, { method: 'DELETE' });
 export const wpUploadMedia = (file) => req('/media', { method: 'POST', file });
+export const getWordPressAuthors = () => req('/', { base: `${API_URL}/api/wordpress-authors` });
+export const manageWordPressAuthor = (body) => req('/', { method: 'POST', body, base: `${API_URL}/api/wordpress-authors` });
 
 // Custom Tiesverse Menu API namespace (mu-plugin: /wp-json/tiesverse/v1/...).
 export const wpMenuGet  = (path) => req(path, { base: WP_ROOT });
 export const wpMenuPost = (path, body) => req(path, { method: 'POST', body, base: WP_ROOT });
 
 // Strip HTML tags for compact previews.
-export const stripHtml = (html = '') => html.replace(/<[^>]*>/g, '').replace(/&[a-z]+;/gi, ' ').trim();
+/* Tags out, entities decoded. WordPress renders titles with entities such as
+   &#8217; for an apostrophe; only named entities were handled before, so
+   numeric ones showed up literally in the list. */
+export const stripHtml = (html = '') => {
+  const text = String(html || '').replace(/<[^>]*>/g, '');
+  if (typeof document === 'undefined') return text.trim();
+  const box = document.createElement('textarea');
+  box.innerHTML = text;
+  return box.value.replace(/\s+/g, ' ').trim();
+};

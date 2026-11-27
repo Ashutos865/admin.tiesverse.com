@@ -7,7 +7,7 @@ empty or unreachable document never blanks the page.
 """
 from django.core.cache import cache
 from django.http import JsonResponse
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
@@ -75,6 +75,10 @@ def research_page_admin(request):
 
 # ── public ───────────────────────────────────────────────────────────────
 @api_view(['GET'])
+# Public: read no credential at all. DRF authenticates before it checks
+# permissions, so with the default JWTAuthentication an expired token in
+# somebody's browser made this answer 401 even though AllowAny was set.
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_research_page(request):
     """Content for tiesverse.com/research. Cached ~2 min."""
@@ -112,6 +116,7 @@ def _bust_reports(slug=None):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_research_reports(request):
     """Active reports, newest first. Cached ~2 min."""
@@ -130,6 +135,7 @@ def public_research_reports(request):
 
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def public_research_report_detail(request, slug):
     key = f'public_research_report:{slug}'
@@ -191,7 +197,9 @@ def research_reports_admin(request):
     return Response(dict(_report_summary(r), id=r.id, is_active=True, blocks_count=len(blocks)), status=201)
 
 
-BLOCK_TYPES = {'lead', 'p', 'h2', 'h3', 'img', 'table', 'ref', 'pull', 'quote'}
+# ul / ol carry `items` (a list of strings) rather than `text`; they exist for
+# the blog writer, which is a flowing document rather than a report.
+BLOCK_TYPES = {'lead', 'p', 'h2', 'h3', 'img', 'table', 'ref', 'pull', 'quote', 'ul', 'ol'}
 MAX_BLOCKS_EDIT = 1200
 
 
@@ -221,6 +229,11 @@ def _clean_blocks(raw):
             if not src:
                 continue
             out.append({'type': 'img', 'src': src[:600], 'caption': str(b.get('caption') or '')[:300]})
+        elif btype in ('ul', 'ol'):
+            items = [str(i).strip()[:2000] for i in (b.get('items') or [])[:200] if str(i).strip()]
+            if not items:
+                continue
+            out.append({'type': btype, 'items': items})
         else:
             text = str(b.get('text') or '').strip()
             if not text:

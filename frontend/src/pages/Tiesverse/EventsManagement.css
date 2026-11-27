@@ -579,3 +579,10 @@
     padding: 22px;
   }
 }
+
+/* The registration-form builder needs more room than the event form: it holds
+   a list of questions with their type, placement and controls, and at 600px
+   every row wrapped onto three lines. */
+.event-modal.event-form-modal {
+  max-width: 860px;
+}

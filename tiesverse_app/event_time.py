@@ -4,6 +4,15 @@ The listing stores `date` and `time_tz` as free text ("20 Jul 2026",
 "6:00 PM IST"), so anything that needs a real datetime — flipping a webinar to
 past, prefilling the Meet scheduler — has to parse it. `meeting_start` is a
 real DateTimeField and always wins when set.
+
+Since sessions gained real start_date/end_date columns, those are preferred
+over the free text: somebody writing "26th and 27th September 2026" matches
+none of the patterns here, which used to mean the session had no knowable
+start at all — no reminders, and never flipped to past.
+
+A session running on more than one day starts on the FIRST day and is over
+only after the LAST. Two separate days, not a continuous run: the end is the
+close of the final day, not a claim that it ran through the night.
 """
 import re
 from datetime import datetime, timedelta
@@ -70,12 +79,15 @@ def event_start(ev):
     """Aware start datetime for an EventRegistration, or None if unknowable.
 
     meeting_start (a real field, set when the Meet is generated) always wins;
-    otherwise the free-text date/time is parsed. Date without a time assumes
-    end of day so a webinar is never flipped to past on its own morning.
+    then the stored start_date; then the free-text date. Date without a time
+    assumes end of day so a webinar is never flipped to past on its own
+    morning.
     """
     if getattr(ev, 'meeting_start', None):
         return ev.meeting_start
-    d = parse_date_text(getattr(ev, 'date', ''))
+    # The stored first day beats the typed text, which may say something no
+    # parser can read.
+    d = getattr(ev, 'start_date', None) or parse_date_text(getattr(ev, 'date', ''))
     if not d:
         return None
     hm = parse_time_text(getattr(ev, 'time_tz', ''))
@@ -86,10 +98,25 @@ def event_start(ev):
 
 
 def event_end(ev):
-    """Start + duration (default 60 min). None when the start is unknowable."""
+    """When the session is genuinely over.
+
+    For one day that is the start plus its duration (60 min by default). For a
+    session running across several days it is the end of the LAST day —
+    otherwise a two-day workshop would flip to "past" an hour into day one,
+    disappearing from the site while its second day was still to come.
+    """
     start = event_start(ev)
     if not start:
         return None
+
+    last = getattr(ev, 'end_date', None)
+    if last and last > start.date():
+        tz = timezone.get_current_timezone()
+        # End of the final day. The exact finishing hour of a multi-day session
+        # is not recorded, and guessing one early would hide a session that is
+        # still running.
+        return timezone.make_aware(datetime(last.year, last.month, last.day, 23, 59), tz)
+
     return start + timedelta(minutes=getattr(ev, 'meeting_duration_min', 60) or 60)
 
 

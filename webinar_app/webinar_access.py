@@ -51,17 +51,18 @@ def _is_org_admin(user):
 
 
 def _leads_webinar(member):
-    """Leads or co-leads either portal department."""
+    """Leads or co-leads either portal department.
+
+    Resolved through access.led_department_names — the ONE place leadership
+    is decided (links first, so renames don't strip it) — and compared
+    case-insensitively, so a department row named "webinars" counts the same
+    as "Webinars" (audit gaps R1 + R2; the old exact name__in query here
+    missed both cases).
+    """
     if not member:
         return False
-    name = (member.candidate_name or '').strip().lower()
-    if not name:
-        return False
-    for dept in HRDepartment.objects.filter(name__in=PORTAL_DEPTS):
-        if name in {(dept.lead_name or '').strip().lower(),
-                    (dept.co_lead_name or '').strip().lower()}:
-            return True
-    return False
+    led = {str(d).strip().lower() for d in access.led_department_names(member)}
+    return bool(led & {d.lower() for d in PORTAL_DEPTS})
 
 
 def _in_portal_dept(member):
@@ -182,3 +183,60 @@ def require_webinar_cap(cap, public_read=False):
             return view(request, *args, **kwargs)
         return wrapped
     return deco
+
+
+class EventRegistrationPermission(BasePermission):
+    """Webinar listings: the webinar capability OR the Django model permission.
+
+    The Webinars & Workshops screen reads /api/landing/event_registrations,
+    which lives in tiesverse_app and was gated purely on Django model
+    permissions. A member granted portal capabilities therefore saw the menu
+    appear and every listing 403 behind it — an empty "No webinars yet" screen
+    that looked like there was no data rather than no access.
+
+    Both authorities are accepted rather than one replacing the other, so the
+    landing-page editors who manage these rows by model permission keep
+    working exactly as before.
+
+    Reads need 'view' (which every portal-department member has); writes need
+    'edit_event', matching WebinarEventPermission so the two screens cannot
+    disagree about who may change a listing.
+    """
+    message = 'You do not have permission to manage webinar listings.'
+
+    # Overridden by subclasses for other models; the shape is identical.
+    _MODEL = 'eventregistration'
+
+    @property
+    def _PERMS(self):
+        m = self._MODEL
+        return {
+            'GET': f'tiesverse_app.view_{m}',
+            'POST': f'tiesverse_app.add_{m}',
+            'PUT': f'tiesverse_app.change_{m}',
+            'PATCH': f'tiesverse_app.change_{m}',
+            'DELETE': f'tiesverse_app.delete_{m}',
+        }
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not getattr(user, 'is_authenticated', False):
+            return False
+        if request.method in ('OPTIONS', 'HEAD'):
+            return True
+        if request.method == 'GET':
+            if webinar_can(user, 'view'):
+                return True
+        elif webinar_can(user, 'edit_event'):
+            return True
+        perm = self._PERMS.get(request.method)
+        return bool(perm and user.has_perm(perm))
+
+
+class EventPermission(EventRegistrationPermission):
+    """Same dual authority for tiesverse_app.Event.
+
+    The Coupons screen and the Webinar dashboard both read /api/landing/events,
+    so a portal member without model permissions saw those screens fail too.
+    """
+    _MODEL = 'event'

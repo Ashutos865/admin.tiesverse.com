@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import RichText from '../../components/RichText';
 import { NavLink } from 'react-router-dom';
 import { MessageCircle } from 'lucide-react';
 import {
@@ -6,6 +7,7 @@ import {
     getLeaveList, createLeaveRequest,
     getOffboardingList, createOffboardingRequest, getOffboardingDetail,
     getTasks, updateTask,
+    getTaskSteps, createTaskStep, updateTaskStep,
     getAssets,
     getMyNotificationPrefs, updateMyNotificationPrefs,
 } from '../../apiClient';
@@ -24,6 +26,18 @@ const TABS = [
 
 const LEAVE_TYPES = ['sick', 'casual', 'personal', 'unpaid', 'other'];
 const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done'];
+
+/* The content board's production stages, in board order.
+ *
+ * A task has five blunt states, and a piece of content moves through six —
+ * 'in progress' cannot tell Writing from Editing from Designing. So somebody
+ * doing content work had to leave the tracker and open the calendar to say
+ * where the piece actually was. These appear only on a task that came from the
+ * calendar; every other task is untouched. */
+const CONTENT_STAGES = [
+    ['writing', 'Writing'], ['editing', 'Editing'], ['designing', 'Designing'],
+    ['published', 'Published'], ['rejected', 'Rejected'], ['reassigned', 'Reassigned'],
+];
 
 const todayISO = () => {
     const t = new Date();
@@ -425,15 +439,31 @@ const checklistHead = { fontSize: 12, fontWeight: 700, textTransform: 'uppercase
 
 // ── Tasks ──
 function TasksPanel({ showToast }) {
+    const { memberId } = useMe();
+    // 'mine'   — work given to me
+    // 'given'  — work I gave to somebody else, and how far they have got
+    //
+    // The second view is the point of this screen for a lead or an editor: the
+    // API has always been able to answer "what did I hand out", but nothing
+    // ever asked it, so there was no way to see somebody's progress without
+    // going and asking them.
+    const [view, setView] = useState('mine');
     const [tasks, setTasks] = useState([]);
+    const [given, setGiven] = useState([]);
     const [loading, setLoading] = useState(true);
 
     const load = useCallback(async () => {
         setLoading(true);
-        const t = await getTasks();
-        setTasks(Array.isArray(t) ? t : []);
+        const mine = await getTasks();
+        setTasks(Array.isArray(mine) ? mine : []);
+        if (memberId) {
+            const out = await getTasks({ assigned_by: memberId });
+            setGiven(Array.isArray(out) ? out : []);
+        } else {
+            setGiven([]);
+        }
         setLoading(false);
-    }, []);
+    }, [memberId]);
     useEffect(() => { load(); }, [load]);
 
     const setStatus = async (id, status) => {
@@ -442,34 +472,326 @@ function TasksPanel({ showToast }) {
         else showToast(res?.error || 'Failed', true);
     };
 
+    // Moving the piece itself, from the task. The task's own state follows on
+    // the server, so the card is reloaded rather than patched in place.
+    const setContentStage = async (id, content_status) => {
+        const res = await updateTask(id, { content_status });
+        if (res?.id) {
+            const label = (CONTENT_STAGES.find(([v]) => v === content_status) || [])[1];
+            showToast(`Content moved to ${label || content_status}`);
+            load();
+        } else showToast(res?.error || 'Failed', true);
+    };
+
+    const rows = view === 'mine' ? tasks : given;
+    const tab = (key, text, n) => (
+        <button
+            onClick={() => setView(key)}
+            style={{
+                padding: '6px 12px', borderRadius: 7, cursor: 'pointer', fontSize: 12.5, fontWeight: 700,
+                border: 'none',
+                background: view === key ? 'var(--surface-container-lowest)' : 'transparent',
+                color: view === key ? 'var(--text-main)' : 'var(--text-muted)',
+            }}>
+            {text}{n > 0 ? ` · ${n}` : ''}
+        </button>
+    );
+
     return (
         <div>
-            <SectionTitle>My tasks</SectionTitle>
-            {loading ? <Muted>Loading…</Muted> : tasks.length === 0 ? <Muted>No tasks assigned to you.</Muted> : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <SectionTitle>Tasks</SectionTitle>
+                <div style={{ flex: 1 }} />
+                <div style={{ display: 'flex', gap: 3, background: 'var(--surface-container-low)', padding: 3, borderRadius: 9 }}>
+                    {tab('mine', 'Assigned to me', tasks.length)}
+                    {tab('given', 'I assigned', given.length)}
+                </div>
+            </div>
+
+            {loading ? <Muted>Loading…</Muted> : rows.length === 0 ? (
+                <Muted>
+                    {view === 'mine'
+                        ? 'No tasks assigned to you.'
+                        : 'You have not assigned any tasks yet. Anything you give somebody will appear here with their progress.'}
+                </Muted>
+            ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
-                    {tasks.map(t => (
-                        <div key={t.id} style={card}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
-                                <div style={{ minWidth: 0 }}>
-                                    <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: 14 }}>{t.title}</div>
-                                    {t.description && <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 3 }}>{t.description}</div>}
-                                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>
-                                        Priority: <span style={{ textTransform: 'capitalize' }}>{t.priority}</span>
-                                        {t.due_date ? ` · Due ${fmtDate(t.due_date)}` : ''}
-                                        {t.assigned_by_name ? ` · From ${t.assigned_by_name}` : ''}
-                                    </div>
-                                </div>
-                                <select value={t.status} onChange={e => setStatus(t.id, e.target.value)} style={{ ...input, flexShrink: 0 }}>
-                                    {TASK_STATUSES.map(s => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}
-                                </select>
-                            </div>
-                        </div>
+                    {rows.map(t => (
+                        <TaskCard
+                            key={t.id} t={t}
+                            onStatus={setStatus} onStage={setContentStage} onSaved={load} showToast={showToast}
+                            // On work I handed out I am a reader: their update and
+                            // progress are shown, but editing them is theirs to do.
+                            readOnly={view === 'given'}
+                        />
                     ))}
                 </div>
             )}
         </div>
     );
 }
+
+/* One task, with somewhere to say what was done.
+ *
+ * The card used to carry a status dropdown and nothing else, so a person who
+ * had done the work had no way to hand over the draft they produced or say how
+ * far along they were — a lead asking "where is this?" got one word back.
+ *
+ * Nothing new had to be stored for this: the task already carried a note, a
+ * progress percent and a checklist, and the API already let the assignee write
+ * them. Only the screen was missing.
+ */
+function TaskCard({ t, onStatus, onStage, onSaved, showToast, readOnly = false }) {
+    const [open, setOpen] = useState(false);
+    const [note, setNote] = useState(t.completion_note || '');
+    const [pct, setPct] = useState(Number(t.progress) || 0);
+    const [saving, setSaving] = useState(false);
+    const [steps, setSteps] = useState([]);
+    const [stepText, setStepText] = useState('');
+
+    // The note and percent belong to the task, so a reload or a change made
+    // elsewhere is picked up rather than silently overwritten by stale state.
+    useEffect(() => {
+        setNote(t.completion_note || '');
+        setPct(Number(t.progress) || 0);
+    }, [t.completion_note, t.progress]);
+
+    // Steps are only fetched when the panel is opened: most cards are never
+    // expanded, and a list of tasks should not make one request per card.
+    useEffect(() => {
+        if (!open) return;
+        let alive = true;
+        getTaskSteps(t.id)
+            .then(rows => { if (alive) setSteps(Array.isArray(rows) ? rows : []); })
+            .catch(() => { if (alive) setSteps([]); });
+        return () => { alive = false; };
+    }, [open, t.id]);
+
+    const dirty = note !== (t.completion_note || '') || pct !== (Number(t.progress) || 0);
+
+    const save = async () => {
+        setSaving(true);
+        const res = await updateTask(t.id, { completion_note: note, progress: pct });
+        setSaving(false);
+        if (res?.id) { showToast('Update saved'); onSaved(); }
+        else showToast(res?.error || 'Could not save', true);
+    };
+
+    const addStep = async () => {
+        const text = stepText.trim();
+        if (!text) return;
+        const res = await createTaskStep({ task: t.id, text });
+        if (res?.id) {
+            setSteps(s => [...s, res]);
+            setStepText('');
+        } else showToast(res?.error || 'Could not add that step', true);
+    };
+
+    const toggleStep = async (step) => {
+        // Moved at once, then put back if the server disagrees: ticking a box
+        // should feel immediate.
+        setSteps(s => s.map(x => (x.id === step.id ? { ...x, is_done: !x.is_done } : x)));
+        const res = await updateTaskStep(step.id, { is_done: !step.is_done });
+        if (!res?.id) {
+            setSteps(s => s.map(x => (x.id === step.id ? { ...x, is_done: step.is_done } : x)));
+            showToast(res?.error || 'Could not update that step', true);
+        }
+    };
+
+    const done = steps.filter(s => s.is_done).length;
+
+    return (
+        <div style={card}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+                <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: 14 }}>{t.title}</div>
+                    {t.description && (
+                        <RichText text={t.description}
+                            style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.55 }} />
+                    )}
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>
+                        Priority: <span style={{ textTransform: 'capitalize' }}>{t.priority}</span>
+                        {t.due_date ? ` · Due ${fmtDate(t.due_date)}` : ''}
+                        {readOnly
+                            ? (t.assigned_to_name ? ` · With ${t.assigned_to_name}` : ' · Unassigned')
+                            : (t.assigned_by_name ? ` · From ${t.assigned_by_name}` : '')}
+                    </div>
+                </div>
+                {readOnly ? (
+                    <span style={{
+                        flexShrink: 0, fontSize: 11.5, fontWeight: 700, padding: '4px 10px',
+                        borderRadius: 20, textTransform: 'capitalize',
+                        background: 'var(--surface-container-high)', color: 'var(--text-muted)',
+                    }}>
+                        {String(t.status || '').replace('_', ' ')}
+                    </span>
+                ) : (
+                    <select value={t.status} onChange={e => onStatus(t.id, e.target.value)} style={{ ...input, flexShrink: 0 }}>
+                        {TASK_STATUSES.map(s => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}
+                    </select>
+                )}
+            </div>
+
+            {/* Content work moves the piece, not just the task.
+                Only on a task that came from the calendar — `content_item` is
+                null on every other task, so this row never appears there. */}
+            {t.content_item && (
+                <div style={{
+                    display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+                    marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--outline-variant)',
+                }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em',
+                                   textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                        Content stage
+                    </span>
+                    {readOnly ? (
+                        <span style={{
+                            fontSize: 11.5, fontWeight: 700, padding: '4px 10px', borderRadius: 20,
+                            textTransform: 'capitalize',
+                            background: 'var(--surface-container-high)', color: 'var(--text-muted)',
+                        }}>{t.content_item.status}</span>
+                    ) : (
+                        <select
+                            value={t.content_item.status}
+                            onChange={e => onStage(t.id, e.target.value)}
+                            style={{ ...input, flexShrink: 0, minWidth: 130 }}
+                        >
+                            {CONTENT_STAGES.map(([v, label]) => (
+                                <option key={v} value={v}>{label}</option>
+                            ))}
+                        </select>
+                    )}
+                    {/* The draft, one click away rather than hunted for on the board. */}
+                    {t.content_item.doc_url && (
+                        <a href={t.content_item.doc_url} target="_blank" rel="noreferrer"
+                           style={{ fontSize: 12, fontWeight: 600, color: 'var(--primary)', textDecoration: 'none' }}>
+                            Open draft ↗
+                        </a>
+                    )}
+                    <NavLink to={`/content/calendar?item=${t.content_item.id}`}
+                             style={{ fontSize: 12, fontWeight: 600, color: 'var(--primary)', textDecoration: 'none' }}>
+                        On the calendar →
+                    </NavLink>
+                </div>
+            )}
+
+            {/* How far along, always visible: a lead reading the list should not
+                have to open anything to see it. */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10 }}>
+                <div style={{ flex: 1, height: 6, borderRadius: 99, background: 'var(--surface-container-high)', overflow: 'hidden' }}>
+                    <div style={{
+                        width: `${Math.max(0, Math.min(100, Number(t.progress) || 0))}%`,
+                        height: '100%', borderRadius: 99,
+                        background: (Number(t.progress) || 0) >= 100 ? '#0f7b4f' : 'var(--primary)',
+                        transition: 'width .25s ease',
+                    }} />
+                </div>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-muted)', minWidth: 34, textAlign: 'right' }}>
+                    {Number(t.progress) || 0}%
+                </span>
+                {!readOnly && (
+                    <button
+                        onClick={() => setOpen(o => !o)}
+                        style={{
+                            background: 'none', border: 'none', cursor: 'pointer', padding: '2px 4px',
+                            fontSize: 12, fontWeight: 700, color: 'var(--primary)',
+                        }}>
+                        {open ? 'Close' : (t.completion_note ? 'Update' : 'Add an update')}
+                    </button>
+                )}
+            </div>
+
+            {/* What was done, once somebody has written it — visible to whoever
+                reads the card, not hidden behind the editor. */}
+            {readOnly && !t.completion_note && (
+                <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                    No update from {t.assigned_to_name || 'them'} yet.
+                </div>
+            )}
+
+            {!open && t.completion_note && (
+                <div style={{
+                    marginTop: 8, padding: '8px 10px', borderRadius: 8,
+                    background: 'var(--surface-container-low)',
+                    border: '1px solid var(--outline-variant)',
+                }}>
+                    <RichText text={t.completion_note}
+                        style={{ fontSize: 12.5, color: 'var(--text-main)', lineHeight: 1.55 }} />
+                </div>
+            )}
+
+            {open && !readOnly && (
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--outline-variant)' }}>
+                    <label style={{ ...label, marginBottom: 5 }}>What you did</label>
+                    <textarea
+                        rows={4}
+                        value={note}
+                        onChange={e => setNote(e.target.value)}
+                        placeholder={'What you finished, what is left, anything the lead should know.\nPaste a link to the draft and it becomes clickable.'}
+                        style={{ ...input, width: '100%', boxSizing: 'border-box', resize: 'vertical', lineHeight: 1.5 }}
+                    />
+
+                    <label style={{ ...label, margin: '12px 0 5px' }}>Progress · {pct}%</label>
+                    <input
+                        type="range" min={0} max={100} step={5}
+                        value={pct}
+                        onChange={e => setPct(Number(e.target.value))}
+                        style={{ width: '100%', accentColor: 'var(--primary)' }}
+                    />
+
+                    {/* The checklist, if this task has one. */}
+                    <div style={{ marginTop: 12 }}>
+                        <label style={{ ...label, marginBottom: 5 }}>
+                            Steps{steps.length ? ` · ${done} of ${steps.length} done` : ''}
+                        </label>
+                        {steps.map(s => (
+                            <label key={s.id} style={{
+                                display: 'flex', alignItems: 'flex-start', gap: 8, marginBottom: 5,
+                                fontSize: 12.5, cursor: 'pointer', color: 'var(--text-main)',
+                            }}>
+                                <input type="checkbox" checked={!!s.is_done}
+                                    onChange={() => toggleStep(s)}
+                                    style={{ marginTop: 2, accentColor: 'var(--primary)' }} />
+                                <span style={{ textDecoration: s.is_done ? 'line-through' : 'none', opacity: s.is_done ? 0.65 : 1 }}>
+                                    {s.text}
+                                </span>
+                            </label>
+                        ))}
+                        <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                            <input
+                                value={stepText}
+                                onChange={e => setStepText(e.target.value)}
+                                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addStep(); } }}
+                                placeholder="Add a step…"
+                                style={{ ...input, flex: 1 }}
+                            />
+                            <button onClick={addStep} disabled={!stepText.trim()}
+                                style={{ ...input, cursor: 'pointer', fontWeight: 700, flexShrink: 0, width: 'auto', padding: '0 14px' }}>
+                                Add
+                            </button>
+                        </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
+                        <button onClick={() => { setNote(t.completion_note || ''); setPct(Number(t.progress) || 0); setOpen(false); }}
+                            style={{ ...input, cursor: 'pointer', width: 'auto', padding: '0 14px' }}>
+                            Cancel
+                        </button>
+                        <button onClick={save} disabled={saving || !dirty}
+                            style={{
+                                ...input, width: 'auto', padding: '0 16px', cursor: (saving || !dirty) ? 'default' : 'pointer',
+                                background: 'var(--primary)', color: '#fff', border: 'none', fontWeight: 700,
+                                opacity: (saving || !dirty) ? 0.55 : 1,
+                            }}>
+                            {saving ? 'Saving…' : 'Save update'}
+                        </button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
 
 // ── Assets ──
 function AssetsPanel() {

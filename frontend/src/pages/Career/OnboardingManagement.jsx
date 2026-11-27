@@ -23,6 +23,30 @@ const DocBadge = ({ label, uploaded }) => (
 
 const WEBSITE_URL = (import.meta.env.VITE_WEBSITE_URL || 'https://tiesverse.com');
 
+/* The joining decision, made on this screen. Intern first: everyone starts as
+   one unless HR says otherwise. */
+const ROLE_OPTIONS = [
+    ['intern', 'Intern'],
+    ['member', 'Member'],
+    ['team_lead', 'Team Lead'],
+    ['advisory', 'Advisory'],
+    ['hr', 'HR'],
+    ['contractual', 'Contractual'],
+];
+const ROLE_LABELS = Object.fromEntries(ROLE_OPTIONS);
+const EMPLOYMENT_OPTIONS = ['Intern', 'Full-Time', 'Part-Time', 'Freelance', 'Volunteer'];
+const TERM_OPTIONS = [['1m', '1 month'], ['3m', '3 months'], ['6m', '6 months']];
+
+/* Does the role HR is assigning match what the person applied for? Compared
+   loosely on words, because "Content Writer" is not a portal role — the point
+   is only to notice when HR is assigning something clearly different. */
+const roleLooksDifferent = (appliedFor, employment) => {
+    const a = String(appliedFor || '').toLowerCase();
+    if (!a.trim()) return false;
+    if (employment === 'Intern') return false;      // interning at whatever they applied for
+    return !a.includes(String(employment || '').toLowerCase());
+};
+
 export default function OnboardingManagement() {
     const [submissions, setSubmissions] = useState([]);
     const [departments, setDepartments] = useState([]);
@@ -34,6 +58,13 @@ export default function OnboardingManagement() {
     const [draftDepts, setDraftDepts] = useState([]);
     const [draftNotes, setDraftNotes] = useState('');
     const [copied, setCopied] = useState(false);
+    // The joining decision, made here rather than on a second screen. Everyone
+    // starts as an intern unless HR says otherwise; leaving the access level
+    // blank is what used to drop people into the wrong group silently.
+    const [draftRole, setDraftRole] = useState('intern');
+    const [draftEmployment, setDraftEmployment] = useState('Intern');
+    const [draftTerm, setDraftTerm] = useState('3m');
+    const [roleTouched, setRoleTouched] = useState(false);
 
     const showNotice = (msg, type = 'success') => {
         setNotification({ msg, type });
@@ -86,6 +117,10 @@ export default function OnboardingManagement() {
         setDraftDepts(sub.assigned_departments || []);
         setDraftNotes(sub.hr_notes || '');
         setCopied(false);
+        setDraftRole(sub.portal_role || 'intern');
+        setDraftEmployment(sub.employment_type || (sub.portal_role && sub.portal_role !== 'intern' ? 'Full-Time' : 'Intern'));
+        setDraftTerm(sub.internship_term_days ? String(sub.internship_term_days) : '3m');
+        setRoleTouched(false);
     };
 
     const closeProfile = () => setProfileModal(null);
@@ -109,12 +144,25 @@ export default function OnboardingManagement() {
     const handleVerify = async () => {
         if (!profileModal) return;
         setSaving(true);
-        const res = await verifyOnboarding(profileModal.id, { status: 'verified', assigned_departments: draftDepts, hr_notes: draftNotes });
+        // The access level goes with the verification, so nobody is ever
+        // created without one. Interns also get their term here, which is what
+        // starts the countdown.
+        const payload = {
+            status: 'verified',
+            assigned_departments: draftDepts,
+            hr_notes: draftNotes,
+            portal_role: draftRole,
+            employment_type: draftEmployment,
+        };
+        if (draftRole === 'intern') payload.internship_days = draftTerm;
+        const res = await verifyOnboarding(profileModal.id, payload);
         if (res?.id) {
             setSubmissions(prev => prev.map(s => s.id === res.id ? res : s));
             setProfileModal(res);
-            showNotice('Documents verified and departments assigned!');
-        } else showNotice('Verification failed.', 'error');
+            showNotice(draftRole === 'intern'
+                ? 'Verified. Joining as an intern — the term countdown has started.'
+                : `Verified and joined as ${ROLE_LABELS[draftRole] || draftRole}.`);
+        } else showNotice(res?.error || 'Verification failed.', 'error');
         setSaving(false);
     };
 
@@ -333,6 +381,61 @@ export default function OnboardingManagement() {
                                     <div style={{ padding: '14px', background: 'var(--surface-container-low)', borderRadius: 9, border: '1px solid var(--outline-variant)', color: 'var(--text-muted)', fontSize: '0.875rem' }}>Not yet provided by candidate.</div>
                                 )}
                             </div>
+
+                            {/* Joining as — the decision that used to be made on a
+                                different screen, or not at all. */}
+                            {profileModal.status !== 'verified' && (
+                                <div style={{ border: '1px solid var(--outline-variant)', borderRadius: 10, padding: 14, background: 'var(--surface-container-lowest)' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+                                        <UserCheck size={12} style={{ color: 'var(--text-muted)' }} />
+                                        <div style={{ fontSize: '0.6875rem', color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em' }}>Joining as</div>
+                                    </div>
+
+                                    {profileModal.role_offered && (
+                                        <div style={{ fontSize: '0.8125rem', color: 'var(--text-main)', marginBottom: 10 }}>
+                                            Applied for <strong>{profileModal.role_offered}</strong>
+                                        </div>
+                                    )}
+
+                                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                                        <label style={{ flex: '1 1 150px', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                            Access level
+                                            <select value={draftRole} onChange={(e) => { setDraftRole(e.target.value); setRoleTouched(true); if (e.target.value === 'intern') setDraftEmployment('Intern'); else if (draftEmployment === 'Intern') setDraftEmployment('Full-Time'); }}
+                                                style={{ width: '100%', marginTop: 4, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--outline-variant)', background: 'var(--surface)', color: 'var(--text-main)', font: 'inherit', fontSize: '0.8125rem' }}>
+                                                {ROLE_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                                            </select>
+                                        </label>
+                                        <label style={{ flex: '1 1 150px', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                            Employment type
+                                            <select value={draftEmployment} onChange={(e) => setDraftEmployment(e.target.value)}
+                                                style={{ width: '100%', marginTop: 4, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--outline-variant)', background: 'var(--surface)', color: 'var(--text-main)', font: 'inherit', fontSize: '0.8125rem' }}>
+                                                {EMPLOYMENT_OPTIONS.map((v) => <option key={v} value={v}>{v}</option>)}
+                                            </select>
+                                        </label>
+                                        {draftRole === 'intern' && (
+                                            <label style={{ flex: '1 1 130px', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                                Internship length
+                                                <select value={draftTerm} onChange={(e) => setDraftTerm(e.target.value)}
+                                                    style={{ width: '100%', marginTop: 4, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--outline-variant)', background: 'var(--surface)', color: 'var(--text-main)', font: 'inherit', fontSize: '0.8125rem' }}>
+                                                    {TERM_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                                                </select>
+                                            </label>
+                                        )}
+                                    </div>
+
+                                    {draftRole === 'intern' ? (
+                                        <div style={{ marginTop: 10, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                            Joins as an intern for {TERM_OPTIONS.find(([v]) => v === draftTerm)?.[1] || draftTerm}. The countdown starts today and appears in the Team Directory.
+                                        </div>
+                                    ) : (
+                                        <div style={{ marginTop: 10, fontSize: '0.75rem', fontWeight: 600, color: '#b45309', background: 'rgba(217,119,6,.10)', border: '1px solid rgba(217,119,6,.25)', borderRadius: 8, padding: '8px 10px' }}>
+                                            Not joining as an intern. They will be created as {ROLE_LABELS[draftRole]} ({draftEmployment}) with no internship countdown.
+                                            {roleLooksDifferent(profileModal.role_offered, draftEmployment) && profileModal.role_offered
+                                                ? ` They applied for “${profileModal.role_offered}”.` : ''}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
 
                             {/* Assign Departments */}
                             <div>

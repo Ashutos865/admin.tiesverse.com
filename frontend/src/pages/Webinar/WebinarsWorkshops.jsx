@@ -1,9 +1,11 @@
 import './WebinarsWorkshops.css';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import SeoCoach from '../../components/SeoCoach';
+import FormQuestionsTab from '../../components/FormQuestionsTab';
+import { fuzzyMatch } from '../../utils/fuzzySearch';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Award, BarChart3, ChevronDown, ChevronUp, ClipboardList, Download, Edit2, FileQuestion,
+  ArrowLeft, Award, BarChart3, CalendarClock, ChevronDown, ChevronUp, ClipboardList, Download, Edit2, FileQuestion,
   Mail, Mic2, Plus, Save, Send, Trash2, Upload, Users, Video, X,
 } from 'lucide-react';
 import {
@@ -16,9 +18,11 @@ import {
   deleteFormSection, reorderFormSections,
   getEventGuests, createEventSpeaker, deleteEventSpeaker, webinarRegistrationQrUrl,
   getWebinarRegistrationsFull, markAttended, getMasterSheetAudience,
-  webinarBroadcast, getWebinarSendHistory, getWebinarMyAccess,
+  getActiveCrewRegistrationPreview, registerActiveCrewBatch,
+  webinarBroadcast, webinarEmailPreview, getWebinarSendHistory, getWebinarMyAccess,
+  getAutoCertificates, saveAutoCertificates, saveCustomReminder,
   generateWebinarMeeting, getWebinarMeetingGuests,
-  getEmailTemplates, getSESSenders,
+  getEmailTemplates, getEmailTemplatesSlim, getSESSenders,
   uploadImage, uploadFile,
 } from '../../apiClient';
 import { listCertificateTemplates, getCertificateTemplate, generateCertificate } from '../Certificates/certificateApi';
@@ -45,19 +49,28 @@ const REG_FIELDS = [
   ['country', 'Country'],
   ['event_title', 'Event title'],
   ['event_date', 'Event date'],
+  ['event_speakers', 'Guest speakers (from the Guest Speaker tab)'],
+  ['event_type', 'Event type (Policy Dialogue / Workshop)'],
 ];
 const REG_SAMPLE = {
   name: 'Aarav Sharma', email: 'aarav@example.com', phone: '+91 98765 43210',
   organization: 'IIT Bombay', role: 'Student', city: 'Mumbai', country: 'India',
 };
+// Certificate fields auto-filled from the EVENT itself (title, date, speakers,
+// type) — the server puts these on every recipient row, so nothing is typed.
+const EVENT_SOURCES = new Set(['event_title', 'event_date', 'event_speakers', 'event_type']);
 // Guess the best registrant field for a certificate variable name.
+// Mirrored by _auto_cert_source in webinar_app/views.py — keep the two in step.
 const autoCertSource = (varName) => {
   const n = (varName || '').toLowerCase();
-  if (n.includes('event') || n.includes('webinar') || n.includes('workshop') || n.includes('topic') || n.includes('course')) return 'event_title';
+  if (n.includes('speaker') || n.includes('guest')) return 'event_speakers';
+  if (n === 'event_type' || n === 'type' || n === 'kind' || n.includes('event_type')) return 'event_type';
+  // 'title' is the EVENT title; a job title is position / designation / role.
+  if (n.includes('event') || n.includes('webinar') || n.includes('workshop') || n.includes('topic') || n.includes('course') || n.includes('title')) return 'event_title';
   if (n.includes('email')) return 'email';
   if (/(^|[^a-z])id([^a-z]|$)|cert/.test(n)) return 'id';
   if (n.includes('name')) return 'name';
-  if (n.includes('position') || n.includes('designation') || n.includes('role') || n.includes('title')) return 'role';
+  if (n.includes('position') || n.includes('designation') || n.includes('role')) return 'role';
   if (n.includes('org') || n.includes('company') || n.includes('institut') || n.includes('college') || n.includes('university')) return 'organization';
   if (n.includes('city')) return 'city';
   if (n.includes('country')) return 'country';
@@ -79,8 +92,14 @@ const makeDefaultQuestions = (eKey, eType) => [
   { label: 'Question for the Speaker',     field_type: 'textarea', required: false, order: 9, section: 3, maps_to: 'speaker_question', placeholder: 'Ask a targeted question (optional)', event_key: eKey, event_type: eType },
 ];
 
+/* The public address of a listing.
+ *
+ * A workshop lives under /workshops and a webinar under /webinars. This used
+ * to take `kind` and ignore it, always saying /webinars — so the link shown
+ * here for a workshop pointed at a page that did not exist, and the person who
+ * copied it reasonably concluded the listing was broken and made a second one. */
 const previewUrl = (kind, title) =>
-  `https://tiesverse.com/webinars/${toSlug(title)}`;
+  `https://tiesverse.com/${kind === 'workshop' ? 'workshops' : 'webinars'}/${toSlug(title)}`;
 
 /* Parse the listing's free-text date/time ("20 Jul 2026", "6:00 PM IST") into
    a datetime-local value, so the Meet scheduler prefills itself from the
@@ -110,6 +129,21 @@ function parseListingTime(text) {
 }
 function listingStartLocal(item) {
   if (item.meeting_start) return String(item.meeting_start).slice(0, 16);
+
+  /* The stored start date wins over the typed text.
+   *
+   * A session written as "26th and 27th September 2026" matches none of the
+   * patterns below, so the scheduler used to prefill nothing and the meeting
+   * had to be dated by hand. It also has to be the FIRST day: a two-day
+   * workshop opens on the 26th, and a link dated the 27th would be a day late
+   * for everyone who turned up on time. start_date is that first day. */
+  if (item.start_date) {
+    const iso = String(item.start_date).slice(0, 10);
+    const tm0 = parseListingTime(item.time_tz) || { h: 18, min: 0 };
+    const p0 = (n) => String(n).padStart(2, '0');
+    return `${iso}T${p0(tm0.h)}:${p0(tm0.min)}`;
+  }
+
   const d = parseListingDate(item.date);
   if (!d) return '';
   const tm = parseListingTime(item.time_tz) || { h: 18, min: 0 };   // visible in the field either way
@@ -428,7 +462,7 @@ function AnalyticsTab({ item }) {
  * are shown as "direct or untagged" rather than hidden, so the numbers always
  * add up to the total and a channel is never credited by omission.
  */
-function SourceBreakdown({ rows }) {
+function SourceBreakdown({ rows, active = 'all', onPick }) {
   if (!rows.length) return null;
   const tally = new Map();
   rows.forEach((r) => {
@@ -443,15 +477,22 @@ function SourceBreakdown({ rows }) {
       <span style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '.04em', color: 'var(--text-muted)', textTransform: 'uppercase' }}>
         Came from
       </span>
-      {sorted.map(([src, n]) => (
-        <span key={src} style={{
-          display: 'inline-flex', alignItems: 'baseline', gap: 6, padding: '4px 11px', borderRadius: 20,
-          border: '1px solid var(--outline-variant)', background: 'var(--surface)', fontSize: 12,
-        }}>
-          <strong style={{ color: 'var(--text-main)' }}>{src}</strong>
-          <span style={{ color: 'var(--text-muted)' }}>{n}</span>
-        </span>
-      ))}
+      {sorted.map(([src, n]) => {
+        const on = active === src;
+        return (
+          <button key={src} type="button" onClick={() => onPick && onPick(on ? 'all' : src)}
+            title={on ? 'Show everyone' : `Show only people who came from ${src}`}
+            style={{
+              display: 'inline-flex', alignItems: 'baseline', gap: 6, padding: '4px 11px', borderRadius: 20,
+              border: `1px solid ${on ? 'var(--primary)' : 'var(--outline-variant)'}`,
+              background: on ? 'var(--primary)' : 'var(--surface)', fontSize: 12, cursor: onPick ? 'pointer' : 'default',
+              fontFamily: 'inherit',
+            }}>
+            <strong style={{ color: on ? '#fff' : 'var(--text-main)' }}>{src}</strong>
+            <span style={{ color: on ? 'rgba(255,255,255,.8)' : 'var(--text-muted)' }}>{n}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -599,7 +640,7 @@ function RefundPanel({ row, paidAmount, eventKey, onDone, setMsg }) {
   );
 }
 
-function RegistrationsTab({ item }) {
+function RegistrationsTab({ item, canRegisterCrew }) {
   const eKey  = toSlug(item.title || '');
 
   const [rows,     setRows]     = useState([]);
@@ -608,6 +649,19 @@ function RegistrationsTab({ item }) {
   const [expanded, setExpanded] = useState(new Set());
   const [marking,  setMarking]  = useState(false);
   const [msg,      setMsg]      = useState('');
+  const [crewOpen, setCrewOpen] = useState(false);
+  const [crewPreview, setCrewPreview] = useState(null);
+  const [crewBusy, setCrewBusy] = useState(false);
+  const [crewError, setCrewError] = useState('');
+  const [crewStats, setCrewStats] = useState(null);
+  // Filters. Everything is cut client-side: one event's list is small.
+  const [q,        setQ]        = useState('');
+  const [payF,     setPayF]     = useState('all');
+  const [attF,     setAttF]     = useState('all');
+  const [srcF,     setSrcF]     = useState('all');
+  const [ctryF,    setCtryF]    = useState('all');
+  const [fromD,    setFromD]    = useState('');
+  const [toD,      setToD]      = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -617,14 +671,51 @@ function RegistrationsTab({ item }) {
     setLoading(false);
   }, [eKey, item.id]);
 
+  // One label per row for the payment filter, matching how the row is drawn.
+  const payKind = (r) => {
+    const tookMoney = r.payment_required && r.payment_required !== '0' && r.payment_required !== 0;
+    const status = String(r.payment_status || '').toLowerCase();
+    if (tookMoney) return status.includes('refund') ? 'refunded' : (status || 'pending');
+    if (r.coupon_code === 'TIES-CREW') return 'crew';
+    if (r.coupon_code && Math.round(parseInt(r.discount_amount || 0) / 100) > 0) return 'free-coupon';
+    return 'free';
+  };
+  const PAY_LABELS = { paid: 'Paid', pending: 'Payment pending', failed: 'Payment failed', refunded: 'Refunded',
+                       free: 'Free', 'free-coupon': 'Free (coupon)', crew: 'Crew' };
+  const dayOf = (s) => { const d = new Date(s); return isNaN(d) ? '' : d.toISOString().slice(0, 10); };
+  const payOptions = useMemo(() => [...new Set(rows.map(payKind))].sort(), [rows]);
+  const countryOptions = useMemo(
+    () => [...new Set(rows.map((r) => String(r.country || '').trim()).filter(Boolean))].sort(), [rows]);
+  const filtering = q || payF !== 'all' || attF !== 'all' || srcF !== 'all' || ctryF !== 'all' || fromD || toD;
+  const clearFilters = () => { setQ(''); setPayF('all'); setAttF('all'); setSrcF('all'); setCtryF('all'); setFromD(''); setToD(''); };
+
+  const visible = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (payF !== 'all' && payKind(r) !== payF) return false;
+      const att = !!(r.attended && r.attended !== '0' && r.attended !== 0);
+      if (attF === 'yes' && !att) return false;
+      if (attF === 'no' && att) return false;
+      if (srcF !== 'all' && (String(r.utm_source || '').trim().toLowerCase() || 'direct or untagged') !== srcF) return false;
+      if (ctryF !== 'all' && String(r.country || '').trim() !== ctryF) return false;
+      if (fromD || toD) {
+        const day = dayOf(r.registered_at);
+        if (!day || (fromD && day < fromD) || (toD && day > toD)) return false;
+      }
+      if (!needle) return true;
+      return fuzzyMatch(needle, [r.name, r.email, r.phone, r.role, r.organization, r.city, r.country, r.coupon_code,
+                                 r.source, r.utm_source, r.utm_campaign, r.razorpay_payment_id]);
+    });
+  }, [rows, q, payF, attF, srcF, ctryF, fromD, toD]);
+
   useEffect(() => { load(); }, [load]);
 
   const toggleSel = (id) => setSel(prev => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
   });
-  const allSel  = rows.length > 0 && sel.size === rows.length;
-  const someSel = sel.size > 0 && sel.size < rows.length;
-  const toggleAll = () => setSel(allSel ? new Set() : new Set(rows.map(r => r.id)));
+  const allSel  = visible.length > 0 && visible.every((r) => sel.has(r.id));
+  const someSel = sel.size > 0 && !allSel;
+  const toggleAll = () => setSel(allSel ? new Set() : new Set(visible.map(r => r.id)));
   const toggleExp = (id) => setExpanded(prev => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
   });
@@ -638,6 +729,50 @@ function RegistrationsTab({ item }) {
     setMarking(false);
   };
 
+  const openCrewPreview = async () => {
+    setCrewBusy(true);
+    setCrewError('');
+    setCrewStats(null);
+    setCrewPreview(null);
+    setCrewOpen(true);
+    try {
+      const preview = await getActiveCrewRegistrationPreview(item.id);
+      if (preview?.error) throw new Error(preview.error);
+      setCrewPreview(preview);
+    } catch (error) {
+      setCrewError(error.message || 'Unable to check crew registrations.');
+    } finally {
+      setCrewBusy(false);
+    }
+  };
+
+  const registerCrew = async () => {
+    if (!crewPreview || crewBusy) return;
+    setCrewBusy(true);
+    setCrewError('');
+    const totals = { processed: 0, registered: 0, skipped: 0, emailed: 0, email_failed: 0 };
+    let afterId = 0;
+    try {
+      for (;;) {
+        const batch = await registerActiveCrewBatch(item.id, afterId, crewPreview.max_member_id);
+        if (batch?.error) throw new Error(batch.error);
+        for (const key of Object.keys(totals)) totals[key] += Number(batch[key] || 0);
+        setCrewStats({ ...totals });
+        if (batch.done) break;
+        if (Number(batch.next_after_id) <= afterId) throw new Error('Crew registration made no progress.');
+        afterId = Number(batch.next_after_id);
+      }
+      await load();
+      const preview = await getActiveCrewRegistrationPreview(item.id);
+      if (preview?.error) throw new Error(preview.error);
+      setCrewPreview(preview);
+    } catch (error) {
+      setCrewError(`${error.message || 'Crew registration stopped.'} Reopen the preview to resume safely.`);
+    } finally {
+      setCrewBusy(false);
+    }
+  };
+
   const fmtMoney = (n) => parseInt(n || 0) > 0 ? `₹${parseInt(n).toLocaleString('en-IN')}` : 'Free';
   const fmtDate  = (s) => {
     if (!s) return '—';
@@ -649,10 +784,17 @@ function RegistrationsTab({ item }) {
     <div className="ww-tab-body">
       <div className="ww-tab-header">
         <p className="ww-tab-hint">
-          {loading ? 'Loading…' : `${rows.length} registration${rows.length !== 1 ? 's' : ''}`}
+          {loading ? 'Loading…'
+            : filtering ? `${visible.length} of ${rows.length} registrations`
+            : `${rows.length} registration${rows.length !== 1 ? 's' : ''}`}
           {sel.size > 0 && <strong> · {sel.size} selected</strong>}
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {canRegisterCrew && item.status === 'upcoming' && (
+            <button type="button" className="ww-btn ww-btn-ghost" onClick={openCrewPreview}>
+              <Users size={15} /> Register crew
+            </button>
+          )}
           {sel.size > 0 && (<>
             <button className="ww-btn ww-btn-ghost" onClick={() => handleMark(true)} disabled={marking}>
               {marking ? 'Saving…' : '✓ Mark attended'}
@@ -667,7 +809,83 @@ function RegistrationsTab({ item }) {
 
       {msg && <p className="ww-err" style={{ margin: '0 0 12px' }}>{msg}</p>}
 
-      <SourceBreakdown rows={rows} />
+      {crewOpen && (
+        <div className="ww-inner-overlay" onClick={() => { if (!crewBusy) setCrewOpen(false); }}>
+          <div className="ww-inner-modal" role="dialog" aria-modal="true" aria-label="Register active crew"
+            onClick={event => event.stopPropagation()}>
+            <div className="ww-inner-modal-head">
+              <h4>Register active crew</h4>
+              <button type="button" onClick={() => setCrewOpen(false)} disabled={crewBusy} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="ww-inner-modal-body">
+              {crewError && <p className="ww-err" role="alert">{crewError}</p>}
+              {crewPreview && (
+                <>
+                  <p className="ww-tab-hint">
+                    {crewPreview.to_register} new seats, {crewPreview.email_retry} confirmation retries,
+                    {' '}{crewPreview.already_registered} already registered.
+                    {crewPreview.email_review > 0 && (
+                      <> {crewPreview.email_review} email outcomes need manual review.</>
+                    )}
+                  </p>
+                  {Number(item.price) > 0 && crewPreview.to_register > 0 && (
+                    <p className="ww-tab-hint">New crew seats are complimentary. No payment will be collected.</p>
+                  )}
+                </>
+              )}
+              {crewStats && (
+                <p className="ww-tab-hint" role="status">
+                  {crewStats.registered} registered, {crewStats.emailed} confirmations sent,
+                  {' '}{crewStats.skipped} skipped, {crewStats.email_failed} email failures.
+                </p>
+              )}
+              {crewBusy && <p className="ww-loading" role="status">Processing crew registrations...</p>}
+            </div>
+            <div className="ww-inner-modal-foot">
+              <button type="button" className="ww-btn ww-btn-ghost" onClick={() => setCrewOpen(false)} disabled={crewBusy}>
+                Close
+              </button>
+              <button type="button" className="ww-btn ww-btn-primary" onClick={registerCrew}
+                disabled={crewBusy || !crewPreview || (!crewPreview.to_register && !crewPreview.email_retry)}>
+                <Send size={14} /> Register and email
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SourceBreakdown rows={rows} active={srcF} onPick={setSrcF} />
+
+      {rows.length > 0 && (
+        <div className="ww-reg-filters" aria-label="Filter registrations">
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)}
+            placeholder="Search name, email, phone, organisation, coupon, payment ID…" className="ww-reg-filter-search" />
+          <select value={payF} onChange={(e) => setPayF(e.target.value)} aria-label="Payment">
+            <option value="all">Payment: any</option>
+            {payOptions.map((k) => <option key={k} value={k}>{PAY_LABELS[k] || k}</option>)}
+          </select>
+          <select value={attF} onChange={(e) => setAttF(e.target.value)} aria-label="Attendance">
+            <option value="all">Attended: any</option>
+            <option value="yes">Attended</option>
+            <option value="no">Not attended</option>
+          </select>
+          {countryOptions.length > 1 && (
+            <select value={ctryF} onChange={(e) => setCtryF(e.target.value)} aria-label="Country">
+              <option value="all">Country: any</option>
+              {countryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          )}
+          <label>From <input type="date" value={fromD} max={toD || undefined} onChange={(e) => setFromD(e.target.value)} /></label>
+          <label>to <input type="date" value={toD} min={fromD || undefined} onChange={(e) => setToD(e.target.value)} /></label>
+          {filtering && (
+            <button type="button" className="ww-btn ww-btn-ghost" onClick={clearFilters} style={{ padding: '6px 11px', fontSize: 12 }}>
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
 
       <p className="ww-tab-hint" style={{ margin: '0 0 12px' }}>
         Mark who attended here. To issue certificates, go to the <strong>Emails</strong> tab and turn on <strong>“Attach a certificate PDF.”</strong>
@@ -679,6 +897,12 @@ function RegistrationsTab({ item }) {
         <div className="ww-empty">
           <Users size={36} strokeWidth={1.3}/>
           <p>No registrations yet for this event.</p>
+        </div>
+      ) : visible.length === 0 ? (
+        <div className="ww-empty">
+          <Users size={36} strokeWidth={1.3}/>
+          <p>No registrations match these filters.</p>
+          <button type="button" className="ww-btn ww-btn-ghost" onClick={clearFilters}>Clear filters</button>
         </div>
       ) : (
         <div className="ww-reg-wrap">
@@ -697,7 +921,7 @@ function RegistrationsTab({ item }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map(r => {
+              {visible.map(r => {
                 const isExp = expanded.has(r.id);
                 const isSel = sel.has(r.id);
                 const paid   = r.payment_required && r.payment_required !== '0' && r.payment_required !== 0;
@@ -716,6 +940,7 @@ function RegistrationsTab({ item }) {
                         <span className="ww-reg-name">{r.name || '—'}</span>
                         <span className="ww-reg-sub">{r.email}</span>
                         {r.phone && <span className="ww-reg-sub">{r.phone}</span>}
+                        {r.attended_at && <span className="ww-reg-sub" title="Pressed Join Now on the join page">joined {new Date(r.attended_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
                         {/* On the row itself, not only in the expanded panel:
                             the whole point of a tagged link is being able to
                             see at a glance which one brought someone. */}
@@ -739,6 +964,13 @@ function RegistrationsTab({ item }) {
                               : status === 'partially_refunded' ? 'amber' : 'amber'}`}>
                             {fmtMoney(amt)} · {status.replace(/_/g, ' ')}
                           </span>
+                        ) : r.coupon_code === 'TIES-CREW' ? (
+                          /* A crew comp is not a coupon redemption, and reading
+                             "Free · coupon" against a staff seat made it look
+                             like someone had used a public discount code. The
+                             Crew ID is carried in `source`, so the title shows
+                             exactly who was comped. */
+                          <span className="ww-badge ww-badge-blue" title={r.source || 'Current TIES crew — free seat'}>Crew</span>
                         ) : r.coupon_code && discount > 0 ? (
                           <span className="ww-badge ww-badge-gray" title={`Coupon ${r.coupon_code} covered the full price`}>Free · coupon</span>
                         ) : (
@@ -786,6 +1018,17 @@ function RegistrationsTab({ item }) {
                               )}
                               {r.razorpay_payment_id && <div><label>Payment ID</label><span>{r.razorpay_payment_id}</span></div>}
                               {r.coupon_code && <div><label>Coupon</label><span>{r.coupon_code}{discount > 0 ? ` (−₹${discount.toLocaleString('en-IN')})` : ''}</span></div>}
+                              {r.webinar_certificate_id && (
+                                <div>
+                                  <label>Certificate</label>
+                                  <span style={{ fontFamily: 'monospace', fontSize: 12.5 }}>
+                                    <a href={`https://tiesverse.com/verify?id=${encodeURIComponent(r.webinar_certificate_id)}`}
+                                       target="_blank" rel="noreferrer" style={{ color: '#fe7a00', fontWeight: 700 }}>
+                                      {r.webinar_certificate_id}
+                                    </a>
+                                  </span>
+                                </div>
+                              )}
                               {paid && <div><label>Paid (after coupon)</label><span>₹{amt.toLocaleString('en-IN')}</span></div>}
                             </div>
                             {r.expectations && (
@@ -827,344 +1070,9 @@ function RegistrationsTab({ item }) {
   );
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   Sub-component: FormQuestionsTab
-═══════════════════════════════════════════════════════════════ */
-function FormQuestionsTab({ item }) {
-  const [questions, setQuestions] = useState([]);
-  const [loading, setLoading]     = useState(true);
-  const [modal, setModal]         = useState(null);   // null | { mode:'add'|'edit', q }
-  const [form, setForm]           = useState(EMPTY_Q);
-  const [saving, setSaving]       = useState(false);
-  const [msg, setMsg]             = useState('');
-  const eKey  = toSlug(item.title || '');
-  const eType = item.kind === 'webinar' ? 'webinar' : 'workshop';
+/* FormQuestionsTab now lives in components/FormQuestionsTab.jsx, shared with
+   the Events screen — a city event's registration form is the same thing. */
 
-  const [seeding, setSeeding] = useState(false);
-  const [sections, setSections] = useState([]);
-  const [secModal, setSecModal] = useState(null);   // null | {mode, sec}
-  const [secForm, setSecForm]   = useState({ title: '', subtitle: '' });
-
-  const load = useCallback(async (autoSeed = false) => {
-    setLoading(true);
-    const [data, secs] = await Promise.all([
-      getFormQuestions(eKey, eType),
-      getFormSections(eKey, eType),
-    ]);
-    setSections(Array.isArray(secs) ? secs : []);
-    const qs = Array.isArray(data) ? data : [];
-    if (qs.length === 0 && autoSeed) {
-      // First time this event has no questions — seed defaults silently
-      const defaults = makeDefaultQuestions(eKey, eType);
-      await Promise.all(defaults.map(q => createFormQuestion(q)));
-      const seeded = await getFormQuestions(eKey, eType);
-      setQuestions(Array.isArray(seeded) ? seeded : []);
-    } else {
-      setQuestions(qs);
-    }
-    setLoading(false);
-  }, [eKey, eType]);
-
-  /* Section handling. The server assigns section numbers and refuses to
-     delete the last one, so this only has to ask. */
-  const saveSection = async () => {
-    const title = secForm.title.trim();
-    if (!title) return setMsg('A section needs a title.');
-    const res = secModal.mode === 'add'
-      ? await createFormSection({ event_key: eKey, event_type: eType, title, subtitle: secForm.subtitle })
-      : await updateFormSection(secModal.sec.id, { title, subtitle: secForm.subtitle });
-    if (res?.error) return setMsg(res.error);
-    setSecModal(null); setMsg(''); load();
-  };
-
-  const removeSection = async (sec) => {
-    const inIt = questions.filter(q => Number(q.section) === Number(sec.number)).length;
-    const warn = inIt
-      ? `Delete “${sec.title}”?\n\n${inIt} question${inIt === 1 ? '' : 's'} will move to the first section — nothing is deleted.`
-      : `Delete “${sec.title}”?`;
-    if (!window.confirm(warn)) return;
-    const res = await deleteFormSection(sec.id);
-    if (res?.error) return setMsg(res.error);
-    setMsg(''); load();
-  };
-
-  const moveSection = async (idx, dir) => {
-    const next = [...sections];
-    const swap = idx + dir;
-    if (swap < 0 || swap >= next.length) return;
-    [next[idx], next[swap]] = [next[swap], next[idx]];
-    setSections(next);
-    await reorderFormSections(next.map((sec, i) => ({ id: sec.id, order: i })));
-    load();
-  };
-
-  /* Sections as the admin sees them, with their questions attached. An
-     event that has never been edited has no rows of its own, so the server
-     describes the three the form has always had; those have no id and can
-     only be added to, not renamed, until the first real edit creates them. */
-  const grouped = (sections.length ? sections : []).map(sec => ({
-    ...sec,
-    questions: questions
-      .filter(q => Number(q.section || 1) === Number(sec.number))
-      .sort((a, b) => (a.order || 0) - (b.order || 0)),
-  }));
-  // Anything pointing at a section that no longer exists still has to be
-  // reachable, so it is shown rather than quietly hidden.
-  const orphans = questions.filter(
-    q => !sections.some(sec => Number(sec.number) === Number(q.section || 1)));
-
-  useEffect(() => { load(true); }, [load]);
-
-  const openAdd  = () => { setForm(EMPTY_Q); setModal({ mode: 'add' }); };
-  const openEdit = (q) => { setForm({ ...q }); setModal({ mode: 'edit', q }); };
-
-  const seedDefaults = async () => {
-    setSeeding(true);
-    const defaults = makeDefaultQuestions(eKey, eType);
-    await Promise.all(defaults.map(q => createFormQuestion(q)));
-    await load();
-    setSeeding(false);
-  };
-
-  const save = async () => {
-    if (!form.label.trim()) return setMsg('Label is required.');
-    setSaving(true);
-    const payload = {
-      ...form, event_key: eKey, event_type: eType,
-      section: Number(form.section) || 1,
-      // A new question joins the end of the form; an edited one keeps its place.
-      ...(modal.mode === 'add' ? { order: questions.length } : {}),
-    };
-    let res;
-    if (modal.mode === 'add') {
-      res = await createFormQuestion(payload);
-    } else {
-      res = await updateFormQuestion(modal.q.id, payload);
-    }
-    if (res?.error) { setMsg(res.error); } else { setModal(null); load(); }
-    setSaving(false);
-  };
-
-  const remove = async (id) => {
-    if (!window.confirm('Delete this question?')) return;
-    const res = await deleteFormQuestion(id);
-    // The server refuses to remove the questions the mail automation depends
-    // on; say why rather than appearing to do nothing.
-    if (res?.error) return setMsg(res.error);
-    setMsg('');
-    load();
-  };
-
-  const move = async (idx, dir) => {
-    const next = [...questions];
-    const swap = idx + dir;
-    if (swap < 0 || swap >= next.length) return;
-    [next[idx], next[swap]] = [next[swap], next[idx]];
-    const items = next.map((q, i) => ({ id: q.id, order: i }));
-    setQuestions(next);
-    await reorderFormQuestions(items);
-  };
-
-  return (
-    <div className="ww-tab-body">
-      <div className="ww-tab-header">
-        <p className="ww-tab-hint">
-          These questions appear on the registration form for this {badge(item.kind).toLowerCase()}.
-        </p>
-        <div style={{display:'flex',gap:8}}>
-          {questions.length > 0 && (
-            <button className="ww-btn ww-btn-ghost" onClick={seedDefaults} disabled={seeding} title="Add the 10 standard questions">
-              {seeding ? 'Seeding…' : <><Plus size={14}/> Seed defaults</>}
-            </button>
-          )}
-          <button className="ww-btn ww-btn-ghost" onClick={() => { setSecForm({ title: '', subtitle: '' }); setSecModal({ mode: 'add' }); }}>
-            <Plus size={14} /> Add Step
-          </button>
-          <button className="ww-btn ww-btn-primary" onClick={openAdd}>
-            <Plus size={15} /> Add Question
-          </button>
-        </div>
-      </div>
-
-      {loading ? (
-        <p className="ww-loading">Loading questions…</p>
-      ) : questions.length === 0 ? (
-        <div className="ww-empty">
-          <FileQuestion size={36} strokeWidth={1.3} />
-          <p>No questions yet. Add one manually or seed the standard set.</p>
-          <button className="ww-btn ww-btn-primary" onClick={seedDefaults} disabled={seeding} style={{marginTop:12}}>
-            {seeding ? 'Seeding…' : <><Plus size={14}/> Seed 10 default questions</>}
-          </button>
-        </div>
-      ) : (
-        <div className="ww-sec-list">
-          {grouped.map((sec, si) => (
-            <div key={sec.id ?? `n${sec.number}`} className="ww-sec">
-              <div className="ww-sec-head">
-                <div>
-                  <span className="ww-sec-step">Step {si + 1}</span>
-                  <span className="ww-sec-title">{sec.title}</span>
-                  {sec.subtitle && <span className="ww-sec-sub">{sec.subtitle}</span>}
-                  <span className="ww-sec-count">
-                    {sec.questions.length} question{sec.questions.length === 1 ? '' : 's'}
-                  </span>
-                </div>
-                <div className="ww-q-actions">
-                  <button onClick={() => moveSection(si, -1)} disabled={si === 0 || !sec.id} title="Move section up"><ChevronUp size={14}/></button>
-                  <button onClick={() => moveSection(si, 1)} disabled={si === grouped.length - 1 || !sec.id} title="Move section down"><ChevronDown size={14}/></button>
-                  <button onClick={() => { setSecForm({ title: sec.title, subtitle: sec.subtitle || '' }); setSecModal({ mode: 'edit', sec }); }}
-                    disabled={!sec.id} title={sec.id ? 'Rename section' : 'Add a section first to edit these'}><Edit2 size={14}/></button>
-                  <button onClick={() => removeSection(sec)} disabled={!sec.id}
-                    title="Delete section (its questions move, they are not deleted)"
-                    className="ww-btn-danger-icon"><Trash2 size={14}/></button>
-                </div>
-              </div>
-
-              {sec.questions.length === 0 ? (
-                <p className="ww-sec-empty">No questions in this step yet.</p>
-              ) : sec.questions.map((q, idx) => (
-                <div key={q.id} className="ww-q-card">
-                  <div className="ww-q-info">
-                    <span className="ww-q-label">
-                      {q.label}
-                      {q.is_locked && (
-                        <span className="ww-badge ww-badge-lock" title="Every confirmation, reminder and certificate is addressed using this answer, so it cannot be removed. You can still reword it or move it to another step.">
-                          Permanent
-                        </span>
-                      )}
-                    </span>
-                    <span className="ww-q-meta">
-                      {FIELD_TYPES.find(f => f.value === q.field_type)?.label || q.field_type}
-                      {q.required && <span className="ww-badge ww-badge-red">Required</span>}
-                    </span>
-                  </div>
-                  <div className="ww-q-actions">
-                    <button onClick={() => move(questions.indexOf(q), -1)} disabled={idx === 0} title="Move up"><ChevronUp size={14}/></button>
-                    <button onClick={() => move(questions.indexOf(q), 1)} disabled={idx === sec.questions.length - 1} title="Move down"><ChevronDown size={14}/></button>
-                    <button onClick={() => openEdit(q)} title="Edit"><Edit2 size={14}/></button>
-                    <button onClick={() => remove(q.id)} title={q.is_locked ? 'This question cannot be removed' : 'Delete'}
-                      disabled={q.is_locked} className="ww-btn-danger-icon"><Trash2 size={14}/></button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ))}
-
-          {orphans.length > 0 && (
-            <div className="ww-sec">
-              <div className="ww-sec-head">
-                <div>
-                  <span className="ww-sec-title">Not in any step</span>
-                  <span className="ww-sec-sub">Edit each one to choose where it is asked.</span>
-                </div>
-              </div>
-              {orphans.map(q => (
-                <div key={q.id} className="ww-q-card">
-                  <div className="ww-q-info">
-                    <span className="ww-q-label">{q.label}</span>
-                    <span className="ww-q-meta">{FIELD_TYPES.find(f => f.value === q.field_type)?.label || q.field_type}</span>
-                  </div>
-                  <div className="ww-q-actions">
-                    <button onClick={() => openEdit(q)} title="Edit"><Edit2 size={14}/></button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Section modal */}
-      {secModal && (
-        <div className="ww-inner-overlay" onClick={() => setSecModal(null)}>
-          <div className="ww-inner-modal" onClick={e => e.stopPropagation()}>
-            <div className="ww-inner-modal-head">
-              <h4>{secModal.mode === 'add' ? 'Add Step' : 'Rename Step'}</h4>
-              <button onClick={() => setSecModal(null)}><X size={16}/></button>
-            </div>
-            <div className="ww-inner-modal-body">
-              {msg && <p className="ww-err">{msg}</p>}
-              <label>Step name <span>*</span>
-                <input value={secForm.title} autoFocus
-                  onChange={e => setSecForm(f => ({ ...f, title: e.target.value }))}
-                  placeholder="e.g. Your Interests" />
-              </label>
-              <label>Subtitle <small>(optional)</small>
-                <input value={secForm.subtitle}
-                  onChange={e => setSecForm(f => ({ ...f, subtitle: e.target.value }))}
-                  placeholder="A line of guidance shown under the step name" />
-              </label>
-            </div>
-            <div className="ww-inner-modal-foot">
-              <button className="ww-btn ww-btn-ghost" onClick={() => setSecModal(null)}>Cancel</button>
-              <button className="ww-btn ww-btn-primary" onClick={saveSection}>Save Step</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Question modal */}
-      {modal && (
-        <div className="ww-inner-overlay" onClick={() => setModal(null)}>
-          <div className="ww-inner-modal" onClick={e => e.stopPropagation()}>
-            <div className="ww-inner-modal-head">
-              <h4>{modal.mode === 'add' ? 'Add Question' : 'Edit Question'}</h4>
-              <button onClick={() => setModal(null)}><X size={16}/></button>
-            </div>
-            <div className="ww-inner-modal-body">
-              {msg && <p className="ww-err">{msg}</p>}
-              <label>Question Label <span>*</span>
-                <input value={form.label} onChange={e => setForm(f => ({...f, label: e.target.value}))} placeholder="e.g. Your LinkedIn URL" />
-              </label>
-              <label>Field Type
-                <select value={form.field_type} onChange={e => setForm(f => ({...f, field_type: e.target.value}))}>
-                  {FIELD_TYPES.map(ft => <option key={ft.value} value={ft.value}>{ft.label}</option>)}
-                </select>
-              </label>
-              <label>Placeholder Text
-                <input value={form.placeholder} onChange={e => setForm(f => ({...f, placeholder: e.target.value}))} placeholder="Optional hint shown inside the field" />
-              </label>
-              {['select','radio','checkbox'].includes(form.field_type) && (
-                <label>Options <small>(comma-separated)</small>
-                  <input value={form.options} onChange={e => setForm(f => ({...f, options: e.target.value}))} placeholder="Option A, Option B, Option C" />
-                </label>
-              )}
-              <label>Ask this in
-                <select value={form.section || 1} onChange={e => setForm(f => ({...f, section: Number(e.target.value)}))}>
-                  {(sections.length ? sections : [{ number: 1, title: 'Personal Info' }]).map((sec, i) => (
-                    <option key={sec.id ?? sec.number} value={sec.number}>Step {i + 1} · {sec.title}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="ww-checkbox-label">
-                <input type="checkbox" checked={form.required}
-                  disabled={modal.mode === 'edit' && modal.q?.is_locked}
-                  onChange={e => setForm(f => ({...f, required: e.target.checked}))} />
-                Required field
-              </label>
-              {modal.mode === 'edit' && modal.q?.is_locked && (
-                <p className="ww-tab-hint" style={{ margin: '2px 0 0' }}>
-                  This answer addresses every confirmation, reminder and certificate, so it
-                  stays required and cannot be removed. Its wording and step are yours to change.
-                </p>
-              )}
-            </div>
-            <div className="ww-inner-modal-foot">
-              <button className="ww-btn ww-btn-ghost" onClick={() => setModal(null)}>Cancel</button>
-              <button className="ww-btn ww-btn-primary" onClick={save} disabled={saving}>
-                {saving ? 'Saving…' : 'Save Question'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   Sub-component: GuestSpeakerTab
-═══════════════════════════════════════════════════════════════ */
 function GuestSpeakerTab({ item }) {
   const [speakers, setSpeakers] = useState([]);   // guests of THIS webinar
   const [form, setForm]         = useState(EMPTY_SPEAKER);
@@ -1367,8 +1275,8 @@ function MeetingTab({ item, showToast }) {
     }
     if (res?.status === 'ok') {
       showToast?.(res.added
-        ? `${res.added} paid registrant${res.added === 1 ? '' : 's'} added to the guest list.`
-        : 'Every paid registrant is already on the guest list.', 'success');
+        ? `${res.added} confirmed registrant${res.added === 1 ? '' : 's'} added to the guest list.`
+        : 'Every confirmed registrant (paid and free seats) is already on the guest list.', 'success');
       loadGuests();
     } else showToast?.(res?.error || 'Could not sync the guest list.', 'error');
   };
@@ -1417,8 +1325,9 @@ function MeetingTab({ item, showToast }) {
   return (
     <div className="ww-tab-body">
       <p className="ww-tab-hint">
-        One Google Meet for this {badge(item.kind).toLowerCase()}. <strong>Only paid registrants get the link</strong> —
-        they're added as guests automatically on payment. Set the host controls, then generate.
+        One Google Meet for this {badge(item.kind).toLowerCase()}. <strong>Only confirmed registrants get the link</strong> —
+        paid seats are added as guests on payment, free seats (crew, 100% coupons, free webinars) on registration.
+        Set the host controls, then generate.
       </p>
 
       {link && (
@@ -1445,7 +1354,7 @@ function MeetingTab({ item, showToast }) {
         </label>
         <label style={F.field}>Who can join
           <select style={F.input} value={joinAccess} onChange={(e) => setJoinAccess(e.target.value)}>
-            <option value="invited">Invited only (paid guests + hosts)</option>
+            <option value="invited">Invited only (confirmed registrants + hosts)</option>
             <option value="org">Anyone in the organisation</option>
             <option value="open">Anyone with the link</option>
           </select>
@@ -1477,16 +1386,17 @@ function MeetingTab({ item, showToast }) {
               {guestInfo.guests_can_see_other_guests ? '👁 Guests CAN see each other' : '🙈 Guests can’t see each other'}
             </span>
             <button className="ww-btn ww-btn-ghost" onClick={syncPaidGuests} disabled={busy}
-              title="Invite any paid registrant who is not on the list yet"
+              title="Invite every confirmed registrant (paid or free seat, including crew) who is not on the list yet"
               style={{ padding: '4px 10px', fontSize: 12 }}>
-              Sync paid registrants
+              Sync confirmed registrants
             </button>
             <button className="ww-btn ww-btn-ghost" onClick={loadGuests} title="Refresh" style={{ padding: '4px 10px' }}>↺</button>
           </div>
           {(guestInfo.attendees || []).length === 0 ? (
             <p className="ww-tab-hint" style={{ margin: 0 }}>
-              No guests yet. Hosts appear here after generating, and paid registrants are added when they pay.
-              Anyone who paid before this meeting was generated can be swept in with “Sync paid registrants”.
+              No guests yet. Hosts appear here after generating; paid registrants are added when they pay and
+              free seats when they register. Anyone who registered before this meeting was generated can be
+              swept in with “Sync confirmed registrants”.
             </p>
           ) : (
             <div style={{ display: 'grid', gap: 4 }}>
@@ -1553,6 +1463,90 @@ function EmailsTab({ item, showToast }) {
   const [certPreviewUrl, setCertPreviewUrl] = useState('');
   const [certPreviewBusy, setCertPreviewBusy] = useState(false);
   const [showCertMap, setShowCertMap] = useState(true);   // matching visible by default (parity with Mail Automation)
+  // Automatic certificates after the webinar ends — the setting lives on the
+  // webinar; the 15-minute job does the sending.
+  const [auto, setAuto] = useState(null);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [customReminderAt, setCustomReminderAt] = useState('');
+  useEffect(() => {
+    let alive = true;
+    getAutoCertificates(item.title || eKey, item.id).then((d) => { if (alive && d && !d.error) setAuto(d); });
+    return () => { alive = false; };
+  }, [item.id, item.title, eKey]);
+  // While a certificate send is queued, keep the counts moving: the worker
+  // checkpoints every recipient, so a refresh every few seconds shows real
+  // progress instead of "Sent" with nothing behind it.
+  const deliveryActive = !!auto?.delivery?.campaign?.active;
+  useEffect(() => {
+    if (!deliveryActive) return undefined;
+    const t = setInterval(() => {
+      getAutoCertificates(item.title || eKey, item.id).then((d) => { if (d && !d.error) setAuto(d); });
+    }, 6000);
+    return () => clearInterval(t);
+  }, [deliveryActive, item.id, item.title, eKey]);
+  const patchAuto = async (patch) => {
+    setAutoBusy(true);
+    const d = await saveAutoCertificates({ event_key: item.title || eKey, event_pk: item.id, ...patch });
+    setAutoBusy(false);
+    if (d?.error) return showToast?.(d.error, 'error');
+    setAuto(d);
+    if ('enabled' in patch) showToast?.(patch.enabled ? 'Automatic certificates on.' : 'Automatic certificates off.', 'success');
+  };
+  const changeCustomReminder = async (payload) => {
+    setAutoBusy(true);
+    const d = await saveCustomReminder({
+      event_key: item.title || eKey,
+      event_pk: item.id,
+      ...payload,
+    });
+    setAutoBusy(false);
+    if (d?.error) return showToast?.(d.error, 'error');
+    setAuto((current) => ({ ...(current || {}), custom_reminders: d.custom_reminders || [] }));
+    if (payload.action === 'cancel') {
+      showToast?.('Custom reminder cancelled.', 'success');
+    } else {
+      setCustomReminderAt('');
+      showToast?.('Custom reminder scheduled.', 'success');
+    }
+  };
+  const scheduleCustomReminder = () => {
+    const selected = new Date(customReminderAt);
+    if (!customReminderAt || Number.isNaN(selected.getTime())) {
+      return showToast?.('Choose a valid send date and time.', 'error');
+    }
+    return changeCustomReminder({ action: 'schedule', scheduled_for: selected.toISOString() });
+  };
+  // Extra PDF(s) for the automatic certificate mail — stored on the webinar.
+  const [autoUploading, setAutoUploading] = useState(false);
+  const [extraOpen, setExtraOpen] = useState(false);
+  const autoFileRef = useRef(null);
+  const pickAutoPdf = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (e.target) e.target.value = '';
+    if (!files.length || !auto) return;
+    setAutoUploading(true);
+    const next = [...(auto.attachments || [])];
+    for (const f of files) {
+      const res = await uploadFile(f).catch(() => ({ error: 'Upload failed' }));
+      if (res && res.url) next.push({ url: res.url, filename: res.filename || f.name, bytes: res.bytes || f.size });
+      else showToast?.(res?.error || `Could not upload ${f.name}`, 'error');
+    }
+    setAutoUploading(false);
+    await patchAuto({ attachments: next });
+  };
+  const removeAutoPdf = (idx) => patchAuto({ attachments: (auto?.attachments || []).filter((_, i) => i !== idx) });
+  // A test of the automatic certificate mail: any name, any address.
+  const [autoTestName, setAutoTestName] = useState('');
+  const [autoTestEmail, setAutoTestEmail] = useState('');
+  const sendAutoTest = async () => {
+    if (!autoTestEmail.trim()) return showToast?.('Enter a test email address.', 'error');
+    setAutoBusy(true);
+    const d = await saveAutoCertificates({ event_key: item.title || eKey, event_pk: item.id, test_email: autoTestEmail.trim(), test_name: autoTestName.trim() || 'Test Name' });
+    setAutoBusy(false);
+    if (d?.error) return showToast?.(d.error, 'error');
+    setAuto(d);
+    showToast?.(d.test_sent ? `Test sent to ${d.test_to} with the name “${autoTestName.trim() || 'Test Name'}”.` : 'Test not sent — check SES.', d.test_sent ? 'success' : 'error');
+  };
 
   // Extra file attachments (PDFs / docs) — the same set is sent to every recipient.
   const [attachFiles, setAttachFiles] = useState([]);     // [{ url, filename, bytes }]
@@ -1612,6 +1606,8 @@ function EmailsTab({ item, showToast }) {
       else if (s === 'blank' || !s) { /* omit */ }
       else if (s === 'event_title') sample[v.name] = item.title;
       else if (s === 'event_date') sample[v.name] = item.date || '20 Jul 2026';
+      else if (s === 'event_speakers') sample[v.name] = (item.guests || item.speakers || []).map((g) => g.name).filter(Boolean).join('; ') || item.host || 'Dr. A. Speaker';
+      else if (s === 'event_type') sample[v.name] = item.kind === 'workshop' ? 'Workshop' : 'Policy Dialogue';
       else sample[v.name] = REG_SAMPLE[s] != null ? REG_SAMPLE[s] : `[${s}]`;
     });
     try {
@@ -1624,10 +1620,18 @@ function EmailsTab({ item, showToast }) {
     }
   };
 
+  const [histAll, setHistAll] = useState(false);
+  const loadAllHistory = async () => {
+    setHistAll(true);
+    const hist = await getWebinarSendHistory(eKey, 0);
+    setHistory(hist || { summary: {}, recipients: [], log: [] });
+  };
   const load = useCallback(async () => {
     setLoading(true);
     const [tpls, regs, hist, certs] = await Promise.all([
-      getEmailTemplates().catch(() => []),
+      // slim: this screen only fills a dropdown with the names; the designer
+      // owns the bodies. Cuts ~109 KB off every open of the tab.
+      getEmailTemplatesSlim().catch(() => []),
       getWebinarRegistrationsFull(eKey, item.id).catch(() => []),
       getWebinarSendHistory(eKey),
       listCertificateTemplates().catch(() => []),
@@ -1658,16 +1662,10 @@ function EmailsTab({ item, showToast }) {
   useEffect(() => { setSubject(currentTpl?.subject || ''); }, [tplKey]); // eslint-disable-line
 
   const [showPreview, setShowPreview] = useState(false);
-  const previewHtml = (currentTpl?.body_html || '<p style="padding:24px;font-family:sans-serif;color:#888">Pick a template to preview.</p>')
-    .replace(/{{\s*(\w+)\s*}}/g, (m, k) => {
-      const vals = {
-        name: 'Aarav Sharma', topic: item.title, event_title: item.title,
-        date: item.date || 'Jul 20, 2026', time: timeStr || '6:00 PM IST',
-        join_link: joinLink || 'https://meet.google.com/abc-defg-hij',
-        recording_link: recLink || 'https://youtu.be/xxxxxxxx',
-      };
-      return vals[k] != null ? vals[k] : m;
-    });
+  const [previewHtml, setPreviewHtml] = useState('');
+  const [previewSubj, setPreviewSubj] = useState('');
+  const [previewBusy, setPreviewBusy] = useState(false);
+
 
   const total    = rows.length;
   const attended = rows.filter(r => Number(r.attended) === 1).length;
@@ -1680,10 +1678,69 @@ function EmailsTab({ item, showToast }) {
   const unpaid   = total - paid;
   const audienceCount = { attended, not_attended: noShow, paid, unpaid }[audience] ?? total;
 
-  const extraCtx = () => ({ join_link: joinLink, recording_link: recLink, time: timeStr, date: item.date || '' });
+  // Whatever else the CHOSEN template declares. The three fixed inputs below
+  // cover join link / recording / time; everything else a template asks for
+  // is rendered from its own `variables` list, so a template that adds a
+  // token stops being invisible on this screen.
+  const [tplVars, setTplVars] = useState({});          // { name: typed override }
+  const chosenTpl = templates.find((t) => t.key === tplKey) || null;
+  const FIXED_VARS = ['join_link', 'recording_link', 'time', 'date', 'name', 'email'];
+  const declaredVars = (chosenTpl?.variables || [])
+    .filter((v) => v && v.name && !FIXED_VARS.includes(v.name));
+
+  const extraCtx = () => {
+    const out = { join_link: joinLink, recording_link: recLink, time: timeStr, date: item.date || '' };
+    // Only send what was actually typed: an empty value must fall through to
+    // the server's own auto-fill rather than blanking it.
+    Object.entries(tplVars).forEach(([k, v]) => {
+      if (String(v || '').trim()) out[k] = v;
+    });
+    return out;
+  };
+
+  /* The preview is rendered by the server, using the same context builder as
+     the real send. Substituting tokens here in JS meant any token this screen
+     did not know about survived into the preview and showed as a blank line. */
+  useEffect(() => {
+    if (!showPreview || !tplKey) return undefined;
+    let alive = true;
+    setPreviewBusy(true);
+    const t = setTimeout(async () => {
+      const res = await webinarEmailPreview({
+        event_key: eKey, event_title: item.title || '',
+        template_key: tplKey, subject, extra_context: extraCtx(),
+      }).catch(() => null);
+      if (!alive) return;
+      setPreviewBusy(false);
+      if (res && !res.error) { setPreviewHtml(res.html || ''); setPreviewSubj(res.subject || ''); }
+      else setPreviewHtml('<p style="padding:24px;font-family:sans-serif;color:#c33">Could not build the preview.</p>');
+    }, 250);   // typing in a variable should not fire a request per keystroke
+    return () => { alive = false; clearTimeout(t); setPreviewBusy(false); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPreview, tplKey, subject, eKey, joinLink, recLink, timeStr, JSON.stringify(tplVars)]);
   const fmt = (iso) => { if (!iso) return '—'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 
   // ── custom recipient list (CSV upload + manual entry) ──
+  const dateTimeInputValue = (date) => {
+    if (!date || Number.isNaN(date.getTime())) return '';
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  };
+  const leadLabel = (minutes) => {
+    const n = Number(minutes);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n >= 90) return `About ${Math.max(2, Math.round(n / 60))} hours before the event`;
+    if (n >= 45) return 'About 1 hour before the event';
+    const rounded = Math.round(n);
+    return `About ${rounded} minute${rounded === 1 ? '' : 's'} before the event`;
+  };
+  const selectedLeadMinutes = customReminderAt && auto?.event_start
+    ? (new Date(auto.event_start).getTime() - new Date(customReminderAt).getTime()) / 60000
+    : null;
+  const eventStartDate = auto?.event_start ? new Date(auto.event_start) : null;
+  const maxCustomReminder = eventStartDate
+    ? dateTimeInputValue(new Date(eventStartDate.getTime() - 5 * 60000))
+    : '';
+
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const validCustom = customList.filter(r => EMAIL_RE.test((r.email || '').trim()));
   // Fetched when the tab is opened rather than on every render: it is a
@@ -1692,11 +1749,11 @@ function EmailsTab({ item, showToast }) {
   useEffect(() => {
     if (recipMode !== 'master') return;
     let cancelled = false;
-    getMasterSheetAudience(item?.slug || item?.title || '').then((r) => {
+    getMasterSheetAudience(item?.slug || item?.title || '', tplKey).then((r) => {
       if (!cancelled && r && !r.error) setMasterCounts(r);
     });
     return () => { cancelled = true; };
-  }, [recipMode, item]);
+  }, [recipMode, item, tplKey]);
 
   const masterCount = audience === 'master_sheet_all'
     ? masterCounts.all_active
@@ -1842,6 +1899,160 @@ function EmailsTab({ item, showToast }) {
         <div style={S.stat}><div style={{ ...S.statN, color: '#6366f1' }}>{history.summary?.total_sends || 0}</div><div style={S.statL}>Emails sent</div></div>
       </div>
 
+      {/* automation: everything that goes out by itself for this webinar */}
+      <div style={S.card}>
+        <p style={S.section}>⚙️ Automation · what goes out by itself</p>
+        {!auto ? (
+          <p className="ww-tab-hint" style={{ margin: 0 }}>Loading…</p>
+        ) : (
+          <div style={{ display: 'grid', gap: 10 }}>
+            <AutoRow icon="✉️" title="Confirmation" when="The moment a seat is confirmed (registration, or payment) · carries the join-page link"
+              status={<Pill tone="ok">Always on</Pill>} />
+            {(auto.reminders || []).map((r) => (
+              <AutoRow key={r.key} icon="⏰" title={r.label} when={r.at ? `${fmt(r.at)} · join-page link to everyone confirmed` : 'Needs a start time on the Details tab'}
+                status={r.sent_count ? <Pill tone="ok">Sent to {r.sent_count}</Pill> : auto.reminders_paused ? <Pill tone="warn">Paused</Pill> : <Pill tone="info">Scheduled</Pill>}
+                controls={(
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                    <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!auto.reminders_paused} disabled={autoBusy} onChange={(e) => patchAuto({ reminders_paused: !e.target.checked })} />
+                    {auto.reminders_paused ? 'Paused' : 'On'}
+                  </label>
+                )} />
+            ))}
+            <AutoRow
+              icon={<CalendarClock size={16} />}
+              title="Custom reminder"
+              when={leadLabel(selectedLeadMinutes) || 'No custom send time selected'}
+              status={(
+                <Pill tone={(auto.custom_reminders || []).some((r) => ['scheduled', 'sending', 'partial'].includes(r.status)) ? 'info' : 'warn'}>
+                  {(auto.custom_reminders || []).filter((r) => ['scheduled', 'sending', 'partial'].includes(r.status)).length || 'None'} active
+                </Pill>
+              )}
+            >
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <label style={{ ...S.label, flex: '1 1 230px', maxWidth: 330 }}>Send at
+                  <input
+                    type="datetime-local"
+                    style={S.input}
+                    value={customReminderAt}
+                    max={maxCustomReminder}
+                    disabled={autoBusy || !auto.event_start}
+                    onChange={(e) => setCustomReminderAt(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="ww-btn ww-btn-primary"
+                  style={{ padding: '8px 12px', fontSize: 12.5 }}
+                  disabled={autoBusy || !customReminderAt || !auto.event_start || selectedLeadMinutes <= 5}
+                  onClick={scheduleCustomReminder}
+                >
+                  <CalendarClock size={14} /> Schedule
+                </button>
+              </div>
+              {(auto.custom_reminders || []).length > 0 && (
+                <div style={{ display: 'grid', gap: 7, marginTop: 10 }}>
+                  {(auto.custom_reminders || []).map((r) => {
+                    const active = ['scheduled', 'partial'].includes(r.status);
+                    const statusText = r.status === 'sent' ? `Sent to ${r.sent_count}`
+                      : r.status === 'partial' ? 'Retry pending'
+                        : r.status === 'sending' ? 'Sending'
+                          : r.status.charAt(0).toUpperCase() + r.status.slice(1);
+                    return (
+                      <div key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: '1px solid #ececf3', paddingTop: 7 }}>
+                        <span style={{ flex: '1 1 220px', fontSize: 12.5, color: '#4b5563' }}>
+                          {fmt(r.scheduled_for)} · {leadLabel(r.lead_minutes)}
+                          {r.note && <span style={{ display: 'block', marginTop: 2, color: '#8a8aa0', fontSize: 11.5 }}>{r.note}</span>}
+                        </span>
+                        <Pill tone={r.status === 'sent' ? 'ok' : ['missed', 'partial'].includes(r.status) ? 'warn' : 'info'}>{statusText}</Pill>
+                        {active && (
+                          <button
+                            type="button"
+                            className="ww-btn ww-btn-ghost"
+                            style={{ width: 30, height: 30, padding: 0, color: '#dc2626' }}
+                            title="Cancel reminder"
+                            aria-label="Cancel reminder"
+                            disabled={autoBusy}
+                            onClick={() => changeCustomReminder({ action: 'cancel', reminder_id: r.id })}
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </AutoRow>
+            <AutoRow icon="🎓" title="Certificates" when={auto.due_at ? `${fmt(auto.due_at)} · ${auto.delay_hours} h after the start` : 'Needs a start time on the Details tab'}
+              status={deliveryPill(auto, fmt)}
+              controls={(
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                  <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!!auto.enabled} disabled={autoBusy} onChange={(e) => patchAuto({ enabled: e.target.checked })} />
+                  {auto.enabled ? 'On' : 'Off'}
+                </label>
+              )}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <label style={S.label}>Send to
+                  <select style={S.input} value={auto.audience} disabled={autoBusy} onChange={(e) => patchAuto({ audience: e.target.value })}>
+                    <option value="attended">People who pressed Join Now / marked attended ({auto.attended})</option>
+                    <option value="confirmed">Everyone confirmed ({auto.confirmed})</option>
+                  </select>
+                </label>
+                <label style={S.label}>Hours after the start
+                  <input type="number" min="0" max="168" style={{ ...S.input, width: 90 }} value={auto.delay_hours} disabled={autoBusy} onChange={(e) => setAuto({ ...auto, delay_hours: e.target.value })} onBlur={(e) => patchAuto({ delay_hours: Number(e.target.value) || 0 })} />
+                </label>
+                <label style={S.label}>Certificate
+                  <div style={{ fontSize: 13, padding: '8px 0' }}>{auto.template_name ? auto.template_name : <span style={{ color: '#b45309' }}>None — assign one on the Details tab</span>}</div>
+                </label>
+              </div>
+              <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                  <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={extraOpen || (auto.attachments || []).length > 0} disabled={autoBusy}
+                    onChange={(e) => { setExtraOpen(e.target.checked); if (!e.target.checked && (auto.attachments || []).length) patchAuto({ attachments: [] }); }} />
+                  Attach an extra PDF with the certificate (the same file to everyone)
+                </label>
+                {(extraOpen || (auto.attachments || []).length > 0) && (
+                  <div style={{ display: 'grid', gap: 6, paddingLeft: 22 }}>
+                    {(auto.attachments || []).map((f, i) => (
+                      <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                        📎 <span style={{ flex: 1 }}>{f.filename} <span style={{ color: '#8a8aa0' }}>({fmtSize(f.bytes)})</span></span>
+                        <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '2px 8px', fontSize: 12, color: '#dc2626' }} disabled={autoBusy} onClick={() => removeAutoPdf(i)}>Remove</button>
+                      </div>
+                    ))}
+                    <div>
+                      <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px', fontSize: 12.5 }} disabled={autoUploading || autoBusy} onClick={() => autoFileRef.current?.click()}>
+                        {autoUploading ? 'Uploading…' : (auto.attachments || []).length ? '+ Add another PDF' : 'Upload PDF'}
+                      </button>
+                      <input ref={autoFileRef} type="file" accept=".pdf" multiple hidden onChange={pickAutoPdf} />
+                    </div>
+                    <span className="ww-tab-hint" style={{ margin: 0 }}>Uploaded files stay on record for this webinar. Keep the total under about 10 MB.</span>
+                  </div>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <label style={S.label}>Test name
+                  <input style={{ ...S.input, width: 170 }} value={autoTestName} onChange={(e) => setAutoTestName(e.target.value)} placeholder="Name on the certificate" />
+                </label>
+                <label style={S.label}>Test email
+                  <input style={{ ...S.input, width: 220 }} value={autoTestEmail} onChange={(e) => setAutoTestEmail(e.target.value)} placeholder="you@tiesverse.com" />
+                </label>
+                <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy || !auto.template_id} onClick={sendAutoTest}>Send a test</button>
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                <button type="button" className="ww-btn ww-btn-primary" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy || !auto.template_id}
+                  onClick={() => { if (window.confirm(`Send the certificates now to ${auto.audience === 'confirmed' ? `everyone confirmed (${auto.confirmed})` : `everyone marked attended (${auto.attended})`}? Anyone who already has one is skipped.`)) patchAuto({ send_now: true }); }}>
+                  Send now
+                </button>
+                {auto.sent_at && (
+                  <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '6px 12px', fontSize: 12.5 }} disabled={autoBusy} onClick={() => patchAuto({ reset: true })}>Send again to anyone new</button>
+                )}
+              </div>
+              <DeliveryReport delivery={auto.delivery} fmt={fmt} title={item.title || eKey} />
+            </AutoRow>
+          </div>
+        )}
+      </div>
+
       {/* composer */}
       <div style={S.card}>
         <p style={S.section}><Send size={13} style={{ verticalAlign: -2, marginRight: 6 }} />Broadcast to registrants</p>
@@ -1928,6 +2139,27 @@ function EmailsTab({ item, showToast }) {
                 </div>
               ))}
             </div>
+
+            {/* An interrupted send leaves the audience split in two. Say which
+                is which, so re-running is an informed click rather than a
+                gamble on whether people get it twice. */}
+            {masterCounts.already_sent > 0 && (
+              <div style={{ marginTop: 10, padding: '10px 14px', borderRadius: 10,
+                            background: '#fff8ee', border: '1px solid #f2d9b0', fontSize: 12.5 }}>
+                <strong style={{ color: '#8a5a00' }}>
+                  {masterCounts.already_sent} already received this email for this webinar
+                </strong>
+                {typeof masterCounts.remaining === 'number' && (
+                  <> &middot; <strong style={{ color: '#0f766e' }}>
+                    {masterCounts.remaining} still to go
+                  </strong></>
+                )}
+                <div style={{ marginTop: 3, color: '#7a6a55' }}>
+                  Sending again skips the ones already done and mails only the rest.
+                  A different webinar always starts fresh.
+                </div>
+              </div>
+            )}
             <p className="ww-tab-hint" style={{ margin: '10px 0 0' }}>
               One mail per person, however many times they registered.
               {masterCounts.suppressed
@@ -1998,6 +2230,34 @@ function EmailsTab({ item, showToast }) {
           </div>
         </div>
 
+        {/* Everything else this template uses. Left blank, each one is filled
+            from the event itself at send time; typing here overrides that for
+            this send only, without editing the template. */}
+        {declaredVars.length > 0 && (
+          <div style={{ marginTop: 2 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase',
+                          color: '#a0a0b4', margin: '2px 0 8px' }}>
+              From this webinar &mdash; leave blank to fill automatically
+            </div>
+            <div style={S.row}>
+              {declaredVars.map((v) => (
+                <div key={v.name} style={{ flex: '1 1 30%' }}>
+                  <label style={S.label}>
+                    {(v.label || v.name).replace(/\s*\(auto\)\s*$/i, '')}{' '}
+                    <span style={{ fontWeight: 400, color: '#a0a0b4' }}>{`{{${v.name}}}`}</span>
+                  </label>
+                  <input
+                    style={S.input}
+                    value={tplVars[v.name] || ''}
+                    onChange={(e) => setTplVars((s) => ({ ...s, [v.name]: e.target.value }))}
+                    placeholder="Auto from this webinar"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* live email preview */}
         <div style={{ borderTop: '1px solid #f0f0f5', paddingTop: 14, marginTop: 4 }}>
           <button type="button" className="ww-btn ww-btn-ghost" onClick={() => setShowPreview((v) => !v)} style={{ padding: '6px 12px' }}>
@@ -2005,7 +2265,15 @@ function EmailsTab({ item, showToast }) {
           </button>
           {showPreview && (
             <div style={{ marginTop: 10, border: '1px solid #e6e6ef', borderRadius: 10, overflow: 'hidden', background: '#f4f4f8' }}>
-              <iframe title="Email preview" srcDoc={previewHtml} style={{ width: '100%', height: 460, border: 'none', background: '#fff' }} />
+              {previewSubj && (
+                <div style={{ padding: '8px 12px', borderBottom: '1px solid #eee', fontSize: 12.5,
+                              background: '#fafafa', color: '#3f3f46' }}>
+                  <strong style={{ color: '#71717a', fontWeight: 600 }}>Subject:</strong> {previewSubj}
+                </div>
+              )}
+              <iframe title="Email preview" srcDoc={previewBusy && !previewHtml
+                ? '<p style="padding:24px;font-family:sans-serif;color:#888">Building preview…</p>'
+                : previewHtml} style={{ width: '100%', height: 460, border: 'none', background: '#fff' }} />
             </div>
           )}
         </div>
@@ -2063,6 +2331,9 @@ function EmailsTab({ item, showToast }) {
                     <div style={{ fontSize: 12.5, color: 'var(--soft, #6b6b80)', flex: '1 1 260px' }}>
                       <span style={{ color: '#16a34a', fontWeight: 700 }}>✓ Auto-matched</span>{' '}
                       <span style={{ color: 'var(--ink)' }}>{certVars.map((v) => `${v.name} → ${sourceLabel(certMap[v.name])}`).join('  ·  ')}</span>
+                      {certVars.some((v) => EVENT_SOURCES.has(certMap[v.name]?.source)) && (
+                        <span style={{ display: 'block', marginTop: 4 }}>Event fields (title, date, speakers, type) are filled from this {eType}'s own record — edit them under Details / Guest Speaker, not here. Each certificate gets its own number and verification QR automatically.</span>
+                      )}
                     </div>
                     <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px' }} onClick={() => setShowCertMap((s) => !s)}>
                       {showCertMap ? 'Hide fields' : 'Review / edit'}
@@ -2150,21 +2421,15 @@ function EmailsTab({ item, showToast }) {
         {(!history.recipients || history.recipients.length === 0) ? (
           <p className="ww-tab-hint" style={{ margin: 0 }}>No emails sent for this {eType} yet. Your broadcasts will show here with per-person counts.</p>
         ) : (
-          <div className="ww-reg-wrap">
-            <table className="ww-reg-table">
-              <thead><tr><th>Recipient</th><th>Emails</th><th>Last sent</th><th>Templates</th></tr></thead>
-              <tbody>
-                {history.recipients.map(r => (
-                  <tr key={r.email}>
-                    <td><strong>{r.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{r.email}</span></td>
-                    <td><span style={{ fontWeight: 800, color: '#6366f1' }}>{r.count}×</span></td>
-                    <td style={{ fontSize: 12.5 }}>{fmt(r.last_sent)}</td>
-                    <td style={{ fontSize: 12, color: '#6a6a80' }}>{(r.templates || []).join(', ')}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <HistoryRecipients recipients={history.recipients} fmt={fmt} />
+            {!histAll && (history.summary?.unique_recipients || 0) > history.recipients.length && (
+              <button type="button" style={{ marginTop: 8, padding: '7px 12px', borderRadius: 8, border: '1px solid var(--outline-variant,#d7dbe2)', background: 'transparent', cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}
+                onClick={loadAllHistory}>
+                Showing {history.recipients.length} of {history.summary.unique_recipients} — load all
+              </button>
+            )}
+          </>
         )}
       </div>
 
@@ -2178,13 +2443,7 @@ function EmailsTab({ item, showToast }) {
             <table className="ww-reg-table">
               <thead><tr><th>Recipient</th><th>Certificate ID</th><th>Sent</th></tr></thead>
               <tbody>
-                {history.certificates.map((c, i) => (
-                  <tr key={`${c.email}-${i}`}>
-                    <td><strong>{c.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{c.email}</span></td>
-                    <td style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 600 }}>{c.certificate_id || '—'}</td>
-                    <td style={{ fontSize: 12.5 }}>{fmt(c.sent_at)}</td>
-                  </tr>
-                ))}
+                <CertRows certificates={history.certificates} fmt={fmt} />
               </tbody>
             </table>
           </div>
@@ -2193,6 +2452,148 @@ function EmailsTab({ item, showToast }) {
     </div>
   );
 }
+
+/* History tables, memoised: EmailsTab re-renders on every keystroke of the
+   compose fields, and repainting thousands of <tr>s per keypress was most of
+   the "Emails tab is laggy" report. These only re-render when the history
+   itself changes. */
+/* One row of the Automation panel: what goes out, when, its state, its switch. */
+const Pill = ({ tone, children }) => {
+  const tones = { ok: ['rgba(22,163,74,.12)', '#15803d'], warn: ['rgba(217,119,6,.14)', '#b45309'], info: ['rgba(99,102,241,.12)', '#4f46e5'] };
+  const [bg, fg] = tones[tone] || tones.info;
+  return <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11.5, fontWeight: 700, background: bg, color: fg, maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>{children}</span>;
+};
+const AutoRow = ({ icon, title, when, status, controls, children }) => (
+  <div style={{ border: '1px solid #ececf3', borderRadius: 10, padding: '10px 12px', background: 'var(--surface, #fff)' }}>
+    <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+      <span style={{ fontSize: 16 }}>{icon}</span>
+      <strong style={{ fontSize: 13.5 }}>{title}</strong>
+      <span style={{ fontSize: 12.5, color: '#6b6b80', flex: '1 1 260px' }}>{when}</span>
+      {status}
+      {controls}
+    </div>
+    {children && <div style={{ marginTop: 10, paddingLeft: 26 }}>{children}</div>}
+  </div>
+);
+
+/* The Certificates row's status pill, from the live delivery numbers rather
+   than the note written when the send was queued: "Sent 28 of 29 · 1 skipped",
+   "Sending 12 / 29…" while the worker runs, or the scheduling state. */
+function deliveryPill(auto, fmt) {
+  const d = auto.delivery || {};
+  const c = d.campaign;
+  if (c && c.active) return <Pill tone="info">Sending {c.processed_count || 0} / {c.recipient_count || 0}…</Pill>;
+  if (d.total > 0) {
+    const bad = (d.bounced || 0) + (d.failed || 0);
+    const bits = [`Sent ${d.sent} of ${d.total}`];
+    if (d.skipped) bits.push(`${d.skipped} skipped`);
+    if (bad) bits.push(`${bad} failed`);
+    return <Pill tone={bad ? 'warn' : 'ok'}>{bits.join(' · ')}</Pill>;
+  }
+  if (auto.sent_at) return <Pill tone="warn">{auto.note || `Marked sent ${fmt(auto.sent_at)} — nothing in the mail log`}</Pill>;
+  if (!auto.enabled) return <Pill tone="warn">Off</Pill>;
+  if (auto.note) return <Pill tone="warn">{auto.note}</Pill>;
+  return <Pill tone="info">Scheduled</Pill>;
+}
+
+/* Who got the certificate mail, who did not, and why — one row per person
+   (their latest attempt), with a CSV for anyone who wants to analyse it. */
+const DeliveryReport = React.memo(function DeliveryReport({ delivery, fmt, title }) {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState('all');
+  if (!delivery || !delivery.total) return null;
+  const c = delivery.campaign;
+  const tones = { sent: '#15803d', skipped: '#b45309', bounced: '#b91c1c', failed: '#b91c1c' };
+  const labels = { sent: 'Sent', skipped: 'Skipped', bounced: 'Bounced', failed: 'Failed' };
+  const rows = (delivery.rows || []).filter((r) => filter === 'all' || r.status === filter);
+  const stat = (key, n, color) => (
+    <button type="button" onClick={() => { setFilter(filter === key ? 'all' : key); setOpen(true); }}
+      style={{ flex: '1 1 90px', textAlign: 'left', cursor: 'pointer', background: filter === key ? 'rgba(99,102,241,.08)' : '#f8f8fb', border: `1px solid ${filter === key ? '#6366f1' : '#ececf3'}`, borderRadius: 9, padding: '8px 10px' }}>
+      <div style={{ fontSize: 18, fontWeight: 800, lineHeight: 1, color }}>{n}</div>
+      <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: '#8a8aa0', marginTop: 4 }}>{labels[key]}</div>
+    </button>
+  );
+  const downloadCsv = () => {
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [['Name', 'Email', 'Status', 'Certificate number', 'Sent at', 'Reason'].map(esc).join(',')];
+    (delivery.rows || []).forEach((r) => lines.push([r.name, r.email, labels[r.status] || r.status, r.certificate_id, r.sent_at ? fmt(r.sent_at) : '', r.reason].map(esc).join(',')));
+    const blob = new Blob([`﻿${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `certificates-${String(title || 'webinar').replace(/[^a-z0-9]+/gi, '-').slice(0, 60)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  return (
+    <div style={{ marginTop: 12, borderTop: '1px dashed #e4e4ee', paddingTop: 10 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+        <strong style={{ fontSize: 12.5 }}>Delivery</strong>
+        <span style={{ fontSize: 12, color: '#6b6b80', flex: '1 1 200px' }}>
+          {delivery.total} {delivery.total === 1 ? 'person' : 'people'}
+          {delivery.last_sent_at ? ` · last mail ${fmt(delivery.last_sent_at)}` : ''}
+          {c && c.active ? ` · sending now, ${c.processed_count || 0} of ${c.recipient_count || 0} done` : ''}
+        </span>
+        <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setOpen((o) => !o)}>{open ? 'Hide list' : 'Show list'}</button>
+        <button type="button" className="ww-btn ww-btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={downloadCsv}>Download CSV</button>
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {stat('sent', delivery.sent || 0, tones.sent)}
+        {stat('skipped', delivery.skipped || 0, tones.skipped)}
+        {stat('bounced', delivery.bounced || 0, tones.bounced)}
+        {stat('failed', delivery.failed || 0, tones.failed)}
+      </div>
+      {open && (
+        <div className="ww-reg-wrap" style={{ marginTop: 10 }}>
+          <table className="ww-reg-table">
+            <thead><tr><th>Recipient</th><th>Status</th><th>Certificate number</th><th>Sent</th><th>Reason</th></tr></thead>
+            <tbody>
+              {rows.length === 0 && <tr><td colSpan={5} style={{ color: '#8a8aa0', fontSize: 12.5 }}>Nobody in this group.</td></tr>}
+              {rows.map((r) => (
+                <tr key={r.email}>
+                  <td><strong>{r.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{r.email}</span></td>
+                  <td><span style={{ fontWeight: 700, fontSize: 12.5, color: tones[r.status] || '#3a3a4d' }}>{labels[r.status] || r.status}</span></td>
+                  <td style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 600 }}>{r.certificate_id || '—'}</td>
+                  <td style={{ fontSize: 12.5 }}>{r.sent_at ? fmt(r.sent_at) : '—'}</td>
+                  <td style={{ fontSize: 12, color: '#6a6a80', maxWidth: 320 }}>{r.reason || ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const HistoryRecipients = React.memo(function HistoryRecipients({ recipients, fmt }) {
+  return (
+    <div className="ww-reg-wrap">
+      <table className="ww-reg-table">
+        <thead><tr><th>Recipient</th><th>Emails</th><th>Last sent</th><th>Templates</th></tr></thead>
+        <tbody>
+          {recipients.map(r => (
+            <tr key={r.email}>
+              <td><strong>{r.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{r.email}</span></td>
+              <td><span style={{ fontWeight: 800, color: '#6366f1' }}>{r.count}×</span></td>
+              <td style={{ fontSize: 12.5 }}>{fmt(r.last_sent)}</td>
+              <td style={{ fontSize: 12, color: '#6a6a80' }}>{(r.templates || []).join(', ')}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+});
+
+const CertRows = React.memo(function CertRows({ certificates, fmt }) {
+  return certificates.map((c, i) => (
+    <tr key={`${c.email}-${i}`}>
+      <td><strong>{c.name || '—'}</strong><br /><span style={{ color: '#8a8aa0', fontSize: 12 }}>{c.email}</span></td>
+      <td style={{ fontFamily: 'monospace', fontSize: 12.5, fontWeight: 600 }}>{c.certificate_id || '—'}</td>
+      <td style={{ fontSize: 12.5 }}>{fmt(c.sent_at)}</td>
+    </tr>
+  ));
+});
 
 /* ═══════════════════════════════════════════════════════════════
    Main component: WebinarsWorkshops
@@ -2489,7 +2890,8 @@ const WebinarsWorkshops = () => {
             <div className="ww-tab-content">
               {activeTab === 'details'       && <DetailsTab key={selected.item.id} item={selected.item} onSaved={load} showToast={showToast} canEdit={can('edit_event')} onManageGuests={() => setActiveTab('speaker')} />}
               {activeTab === 'questions'     && <FormQuestionsTab key={selected.item.id} item={selected.item} />}
-              {activeTab === 'registrations' && <RegistrationsTab key={selected.item.id} item={selected.item} />}
+              {activeTab === 'registrations' && <RegistrationsTab key={selected.item.id} item={selected.item}
+                canRegisterCrew={can('manage_registrations') && can('send_emails')} />}
               {activeTab === 'meeting'       && <MeetingTab key={selected.item.id} item={selected.item} showToast={showToast} />}
               {activeTab === 'emails'        && <EmailsTab key={selected.item.id} item={selected.item} showToast={showToast} />}
               {activeTab === 'speaker'       && <GuestSpeakerTab key={selected.item.id} item={selected.item} />}
@@ -2599,6 +3001,21 @@ const WebinarsWorkshops = () => {
                   <input value={form.time_tz} onChange={e => setForm(f => ({...f, time_tz: e.target.value}))} placeholder="e.g. 6:00 PM IST" />
                 </label>
               </div>
+              <div className="ww-two-col">
+                <label>Starts on
+                  <input type="date" value={form.start_date || ''}
+                    onChange={e => setForm(f => ({...f, start_date: e.target.value}))} />
+                </label>
+                <label>Ends on <span style={{fontWeight:400,opacity:.7}}>(only if it runs a second day)</span>
+                  <input type="date" value={form.end_date || ''} min={form.start_date || undefined}
+                    onChange={e => setForm(f => ({...f, end_date: e.target.value}))} />
+                </label>
+              </div>
+              <small style={{color:'var(--text-muted)', fontSize:11, display:'block', marginTop:-6, marginBottom:10}}>
+                These two decide sorting and whether the session still counts as
+                upcoming. Leave "Ends on" empty for a single-day session. The Date
+                box above is what visitors read, so write it however reads best.
+              </small>
               <div className="ww-two-col">
                 <div>
                   <div className="ww-field-label">Speakers</div>
@@ -2894,6 +3311,21 @@ function DetailsTab({ item, onSaved, showToast, onManageGuests, canEdit = true }
           <input value={form.time_tz} onChange={e => setForm(f => ({...f, time_tz: e.target.value}))} placeholder="e.g. 11:00 AM IST" />
         </label>
       </div>
+              <div className="ww-two-col">
+        <label>Starts on
+          <input type="date" value={form.start_date || ''}
+    onChange={e => setForm(f => ({...f, start_date: e.target.value}))} />
+        </label>
+        <label>Ends on <span style={{fontWeight:400,opacity:.7}}>(only if it runs a second day)</span>
+          <input type="date" value={form.end_date || ''} min={form.start_date || undefined}
+    onChange={e => setForm(f => ({...f, end_date: e.target.value}))} />
+        </label>
+      </div>
+      <small style={{color:'var(--text-muted)', fontSize:11, display:'block', marginTop:-6, marginBottom:10}}>
+        These two decide sorting and whether the session still counts as
+        upcoming. Leave "Ends on" empty for a single-day session. The Date
+        box above is what visitors read, so write it however reads best.
+      </small>
       {/* These two fields drive the Meet link, the website listing and every
           reminder mail, so show what the server will actually read from them
           rather than letting a typo surface as a missing meeting later. */}

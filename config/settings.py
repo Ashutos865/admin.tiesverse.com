@@ -41,6 +41,47 @@ DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() == 'true'
 # Cloudflare Turnstile — when set, the login endpoint requires a valid token.
 # Empty = disabled (login unchanged), so it's safe to deploy before configuring.
 TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '')
+# Origins whose logins skip the Turnstile widget, comma-separated. Read by
+# config/turnstile.py, which has always documented this setting but never had
+# it defined here — so the list was stuck at its two built-in domains. Adding
+# it changes nothing by default (empty), and lets a client with no widget of
+# its own (the phone app) be allowed in deliberately.
+TURNSTILE_EXEMPT_ORIGINS = os.environ.get('TURNSTILE_EXEMPT_ORIGINS', '')
+# The Android app cannot show a Turnstile widget and sends no Origin header
+# (a native HTTP call is not a web page), so it identifies itself with this
+# shared secret. Empty means no app exemption at all — fail closed.
+APP_CLIENT_SECRET = os.environ.get('APP_CLIENT_SECRET', '')
+
+# ── Phone notifications (content_app/push.py) ────────────────────────────
+# Sending is free: Firebase Cloud Messaging charges nothing at any volume.
+# OFF unless switched on AND a key is present, so it cannot send anything by
+# accident. Nothing about the website changes either way.
+PUSH_ENABLED = os.environ.get('PUSH_ENABLED', '').lower() in ('1', 'true', 'yes', 'on')
+# The Firebase service-account file, which signs each send. Kept outside the
+# repo and readable only by root — it is a credential, not configuration.
+FCM_KEY_FILE = os.environ.get('FCM_KEY_FILE', '')
+
+# The phone app, offered to signed-in crew from the panel. Empty means "not
+# published yet", which the page says plainly rather than erroring.
+APP_APK_PATH = os.environ.get('APP_APK_PATH', '')
+APP_APK_MANIFEST_PATH = os.environ.get(
+    'APP_APK_MANIFEST_PATH',
+    f'{APP_APK_PATH}.json' if APP_APK_PATH else '',
+)
+APP_APK_VERSION = os.environ.get('APP_APK_VERSION', '1.0.0')
+# Android compares the integer version code, not the display version. Keep this
+# in the release manifest beside the APK so upgrades never depend on parsing a
+# human-facing version such as "1.2.0-beta".
+APP_APK_VERSION_CODE = int(os.environ.get('APP_APK_VERSION_CODE', '0') or 0)
+APP_APK_MIN_SUPPORTED_VERSION_CODE = int(
+    os.environ.get('APP_APK_MIN_SUPPORTED_VERSION_CODE', '0') or 0
+)
+APP_APK_MANDATORY = os.environ.get('APP_APK_MANDATORY', '').lower() in (
+    '1', 'true', 'yes', 'on',
+)
+APP_APK_RELEASE_NOTES = os.environ.get('APP_APK_RELEASE_NOTES', '')
+# Google sign-in on forms.tiesverse.com (its own OAuth client, 29 Aug 2026)
+FORM_PORTAL_GOOGLE_CLIENT_ID = os.environ.get('FORM_PORTAL_GOOGLE_CLIENT_ID', '')
 
 # Never sign JWTs, sessions, password-reset links, SSO tickets or OTP HMACs
 # with the fallback key. This used to be skipped whenever DEBUG was on, so the
@@ -92,14 +133,18 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:5174",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:4400",
+    "http://127.0.0.1:4400",
     "https://tiesverse.com",
     "https://www.tiesverse.com",
+    "https://ties.tiesverse.com",  # WordPress newsroom newsletter form
     "https://docs.tiesverse.com",
     "https://mail.tiesverse.com",     # TIES Mail webmail (standalone frontend)
     "http://localhost:5176",          # …its dev server
     "http://127.0.0.1:5176",
     "https://iwt.tiesverse.com",      # IWT Summit registration (email OTP)
     "https://iwtdialogue.tiesverse.com",
+    "https://brics2026.tiesverse.com",
 ] + _cors_extra
 
 # Allow the landing site to POST to the public registration endpoint
@@ -144,6 +189,7 @@ REST_FRAMEWORK = {
         'password_reset': '5/min',
         'public_form': '20/min',
         'verify': '30/min',
+        'join': '30/min',
     },
 }
 
@@ -157,7 +203,10 @@ SIMPLE_JWT = {
 # login field). The default ModelBackend stays as a fallback.
 AUTHENTICATION_BACKENDS = [
     'accounts_app.auth_backends.EmailOrUsernameBackend',
-    'django.contrib.auth.backends.ModelBackend',
+    # Same behaviour as the stock ModelBackend, but permission sets are served
+    # from Redis (accounts_app/cached_perms.py) instead of being re-queried on
+    # every request. Signal-invalidated, so admin changes apply instantly.
+    'accounts_app.cached_perms.CachedModelBackend',
 ]
 
 MIDDLEWARE = [
@@ -197,14 +246,23 @@ DATABASES = {
         'NAME': BASE_DIR / 'supabase_db.sqlite3',
         # Wait up to 30s for a write lock instead of erroring instantly — the
         # campaign worker process and the web workers both write here.
-        'OPTIONS': {'timeout': 30},
+        #
+        # transaction_mode IMMEDIATE is what makes that timeout real. Without
+        # it SQLite opens a DEFERRED transaction, taking no lock until the
+        # first write, and the upgrade-to-write step is NOT covered by the
+        # timeout: it fails instantly with "database is locked". Measured on
+        # this box — deferred failed after 0.0 ms, IMMEDIATE waited 3,634 ms
+        # and succeeded.
+        'OPTIONS': {'timeout': 30, 'transaction_mode': 'IMMEDIATE'},
     },
     'turso_db': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'turso_db.sqlite3',
         # Wait for a write lock rather than erroring instantly — the Crew ID
-        # counter reservation and concurrent member provisioning both write here.
-        'OPTIONS': {'timeout': 30},
+        # counter reservation and concurrent member provisioning both write
+        # here. IMMEDIATE for the same reason as above: it is what makes the
+        # timeout apply to the write itself.
+        'OPTIONS': {'timeout': 30, 'transaction_mode': 'IMMEDIATE'},
     }
 }
 
@@ -266,6 +324,13 @@ cloudinary.config(
 )
 CLOUDINARY_UPLOAD_FOLDER = os.environ.get('CLOUDINARY_UPLOAD_FOLDER', 'tiesverse_admin')
 
+# Event galleries keep two WebP variants per image. Local development writes
+# beside the Django project; production uses the existing Cloudinary account.
+EVENT_GALLERY_STORAGE = os.environ.get(
+    'EVENT_GALLERY_STORAGE', 'local' if DEBUG else 'cloudinary').lower()
+EVENT_GALLERY_LOCAL_ROOT = Path(os.environ.get(
+    'EVENT_GALLERY_LOCAL_ROOT', str(BASE_DIR / '.local-gallery')))
+
 # ---------------------------------------------------------
 # Turso (event / webinar registrations)
 # TURSO_DATABASE_URL  — e.g. https://dbname-org.turso.io
@@ -290,6 +355,16 @@ CAMPAIGN_CONCURRENCY = int(os.environ.get('CAMPAIGN_CONCURRENCY', '8'))
 # manually-uploaded PDFs are downsampled (via Ghostscript) toward this cap
 # before attaching, so a heavy source never goes out as a multi-MB email.
 CERT_MAX_KB = int(os.environ.get('CERT_MAX_KB', '500'))
+
+# ── Internship terms ─────────────────────────────────────────────────────
+# When an internship term passes with no decision, end the engagement and
+# issue the completion certificate automatically. OFF by default: it closes
+# somebody's access without a human pressing anything, so it is switched on
+# deliberately. Nobody is ever ended unless the evening-before warning was
+# actually delivered (career_app/internship_end.py).
+INTERNSHIP_AUTO_END = os.environ.get('INTERNSHIP_AUTO_END', '').lower() in ('1', 'true', 'yes', 'on')
+# The certificate design used for that automatic issue.
+INTERNSHIP_CERT_TEMPLATE_ID = os.environ.get('INTERNSHIP_CERT_TEMPLATE_ID', '')
 
 # ---------------------------------------------------------
 # AWS SES (registration confirmation emails)
@@ -369,6 +444,10 @@ WEBSITE_URL = os.environ.get('WEBSITE_URL', 'https://tiesverse.com')
 FORMS_BASE_URL = os.environ.get('FORMS_BASE_URL', 'https://forms.tiesverse.com')
 # Base URL of THIS admin portal frontend — used to build password-reset links.
 ADMIN_PORTAL_URL = os.environ.get('ADMIN_PORTAL_URL', 'http://localhost:5173')
+# Who is asked when a lead does not decide on a probation / internship.
+FOUNDER_EMAILS = [e.strip() for e in os.environ.get('FOUNDER_EMAILS', 'ashutosp865@gmail.com,hello@tiesverse.com').split(',') if e.strip()]
+# Departments whose members the Content Calendar's assignee pickers offer.
+CONTENT_PICKER_DEPARTMENTS = [d.strip() for d in os.environ.get('CONTENT_PICKER_DEPARTMENTS', 'Content,Graphic,Graphics,Social Media').split(',') if d.strip()]
 ONBOARDING_EMAIL_ENABLED = os.environ.get('ONBOARDING_EMAIL_ENABLED', 'False').lower() == 'true'
 
 # Additional per-purpose email switches. All default OFF (emails are stubbed to
@@ -403,6 +482,14 @@ GOOGLE_OAUTH_CLIENT_ID = os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')
 GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')
 GOOGLE_OAUTH_REFRESH_TOKEN = os.environ.get('GOOGLE_OAUTH_REFRESH_TOKEN', '')
 GOOGLE_CAL_TIMEZONE = os.environ.get('GOOGLE_CAL_TIMEZONE', 'Asia/Kolkata')
+
+# Where uploaded invoices land in that account's Drive. The folder is created on
+# first use and its id cached here for the life of the process; setting the id
+# in the environment pins it to a particular folder instead. The token carries
+# only `drive.file`, so this code can reach the files it created and nothing
+# else in that Drive.
+FINANCE_DRIVE_FOLDER_NAME = os.environ.get('FINANCE_DRIVE_FOLDER_NAME', 'Tiesverse Finance Invoices')
+FINANCE_DRIVE_FOLDER_ID = os.environ.get('FINANCE_DRIVE_FOLDER_ID', '')
 
 # ── Self-service signup: the one shared hashed link's secret ──────────────────
 # The public signup URL is /signup/<SIGNUP_LINK_HASH>. Share it with interns/members.

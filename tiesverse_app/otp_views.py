@@ -14,6 +14,7 @@ import secrets
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db.models import F
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, parser_classes
 from rest_framework.parsers import JSONParser, FormParser
@@ -26,8 +27,13 @@ CODE_LENGTH = 6
 TTL_SECONDS = 10 * 60          # long enough to find the mail, short enough to matter
 MAX_ATTEMPTS = 5
 RESEND_COOLDOWN = 60           # seconds between sends to one destination
-MAX_SENDS_PER_HOUR = 5         # per destination
-MAX_SENDS_PER_IP_HOUR = 15     # one person verifying a few things, not a farm
+# Rolling-hour ceilings, counted in the database (see otp_send). Raised on
+# 26 Aug 2026: at 5 an applicant whose code landed in spam ran out of resends
+# before finding it, and the per-IP ceiling has to cover a college or office
+# where many people share one address.
+MAX_SENDS_PER_HOUR = 8         # per destination
+MAX_SENDS_PER_IP_HOUR = 40     # per client IP
+RATE_WINDOW = 3600             # seconds
 
 PURPOSES = ('verify', 'registration', 'login')
 _EMAIL = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
@@ -104,21 +110,29 @@ def otp_send(request):
         wait = RESEND_COOLDOWN - int((now - last.sent_at).total_seconds())
         return _err(f'A code was just sent. Try again in {wait} seconds.', 429, retry_after=wait)
 
-    ip = _client_ip(request) or 'noip'
-    window = int(now.timestamp() // 3600)
-    limits = (
-        (f'otp:d:{destination}:{purpose}:{window}', MAX_SENDS_PER_HOUR,
-         'Too many codes requested for this address. Try again later.'),
-        (f'otp:i:{ip}:{window}', MAX_SENDS_PER_IP_HOUR,
-         'Too many verification attempts. Try again later.'),
+    # Hourly ceilings, counted from the challenges themselves over a rolling
+    # hour. This used to be cache counters keyed to the clock hour, which had
+    # two faults in production: without Redis the cache is per-process, so
+    # three gunicorn workers kept three separate tallies and the limit was
+    # whatever worker you happened to hit; and a clock-hour bucket meant the
+    # "try again later" could be anything from one second to a full hour with
+    # no way to say which. Counting rows is exact, shared, survives restarts,
+    # and the oldest row in the window says precisely when a slot frees up.
+    ip = _client_ip(request)
+    since = now - timezone.timedelta(seconds=RATE_WINDOW)
+    checks = (
+        (OtpChallenge.objects.filter(destination=destination, purpose=purpose, sent_at__gte=since),
+         MAX_SENDS_PER_HOUR,
+         'Too many codes have been requested for this address. Please wait and try again.'),
+        (OtpChallenge.objects.filter(ip=ip, sent_at__gte=since) if ip else OtpChallenge.objects.none(),
+         MAX_SENDS_PER_IP_HOUR,
+         'Too many verification codes have been requested from your connection. Please wait and try again.'),
     )
-    for bucket, ceiling, message in limits:
-        cache.add(bucket, 0, 3700)
-        try:
-            if cache.incr(bucket) > ceiling:
-                return _err(message, 429)
-        except ValueError:
-            pass   # expired between add and incr; treat as under the limit
+    for recent, ceiling, message in checks:
+        if recent.count() >= ceiling:
+            oldest = recent.order_by('sent_at').values_list('sent_at', flat=True).first()
+            wait = max(1, int((oldest + timezone.timedelta(seconds=RATE_WINDOW) - now).total_seconds())) if oldest else RATE_WINDOW
+            return _err(message, 429, retry_after=wait)
 
     code = ''.join(secrets.choice('0123456789') for _ in range(CODE_LENGTH))
     challenge = OtpChallenge.objects.create(
@@ -357,32 +371,45 @@ def otp_verify(request):
     if len(code) != CODE_LENGTH:
         return _err('Enter the 6-digit code.', 422, field='code')
 
-    challenge = (OtpChallenge.objects
-                 .filter(destination=destination, purpose=purpose, consumed_at__isnull=True)
-                 .order_by('-sent_at').first())
-    if challenge is None:
+    # Every code still live for this address, newest first — not only the
+    # newest. Accepting any of them is what makes Resend safe: the first email
+    # routinely lands AFTER a second code has been requested, and rejecting the
+    # code it carries as "not right" was the most common way people gave up.
+    # The window is small (a few codes, each dead in ten minutes) and every
+    # wrong guess is charged to all of them, so the guess budget does not grow.
+    live = list(OtpChallenge.objects
+                .filter(destination=destination, purpose=purpose, consumed_at__isnull=True)
+                .order_by('-sent_at')[:5])
+    if not live:
         return _err('No code was requested for this address, or it has been used.', 404)
 
     now = timezone.now()
-    if challenge.expires_at <= now:
-        return _err('That code has expired. Ask for a new one.', 410)
-
-    if challenge.attempts >= challenge.max_attempts:
+    usable = [c for c in live if c.expires_at > now and c.attempts < c.max_attempts]
+    if not usable:
+        if live[0].expires_at <= now:
+            return _err('That code has expired. Ask for a new one.', 410)
         return _err('Too many incorrect attempts. Ask for a new code.', 429)
+    newest = usable[0]
 
     # Count the attempt before comparing, so a crash mid-check cannot be used
-    # to get a free guess.
-    OtpChallenge.objects.filter(pk=challenge.pk).update(attempts=challenge.attempts + 1)
+    # to get a free guess — against every live code, so trying an old one is
+    # not a way around the cap.
+    OtpChallenge.objects.filter(pk__in=[c.pk for c in usable]).update(attempts=F('attempts') + 1)
 
     # Constant-time: a timing difference would leak the code digit by digit.
-    if not hmac.compare_digest(challenge.code_hash, _hash(code, destination)):
+    digest = _hash(code, destination)
+    match = next((c for c in usable if hmac.compare_digest(c.code_hash, digest)), None)
+    if match is None:
         # Every allowed attempt is answered as a wrong code; the lockout is what
         # the NEXT request meets. Reporting 429 on the last permitted guess
         # would quietly cost the user one of the tries they were promised.
-        left = max(0, challenge.max_attempts - (challenge.attempts + 1))
+        left = max(0, newest.max_attempts - (newest.attempts + 1))
         return _err('That code is not right.', 422, field='code', attempts_left=left)
 
-    OtpChallenge.objects.filter(pk=challenge.pk).update(verified_at=now, consumed_at=now)
+    # Consume the code that matched and retire the rest, so no earlier code for
+    # this address can be replayed after a successful verification.
+    OtpChallenge.objects.filter(pk=match.pk).update(verified_at=now, consumed_at=now)
+    OtpChallenge.objects.filter(pk__in=[c.pk for c in live if c.pk != match.pk]).update(consumed_at=now)
 
     # A short-lived token proves the check happened, so the next request does
     # not have to trust a "verified: true" flag the browser could invent.

@@ -36,7 +36,11 @@ const NEW_BLOCK = {
     img: { type: 'img', src: '', caption: '' },
 };
 
-export default function ReportEditor({ reportId, onBack }) {
+/*
+ * loadPost / savePost let another content type (blogs) reuse this editor with
+ * its own endpoints; left unset, it edits a research report as before.
+ */
+export default function ReportEditor({ reportId, onBack, loadPost, savePost }) {
     const [report, setReport] = useState(null);
     const [blocks, setBlocks] = useState([]);
     const [dirty, setDirty] = useState(false);
@@ -50,7 +54,7 @@ export default function ReportEditor({ reportId, onBack }) {
     const flash = (m) => { setToast(m); window.setTimeout(() => setToast(''), 3000); };
 
     const load = useCallback(async () => {
-        const res = await getResearchReport(reportId);
+        const res = await (loadPost || getResearchReport)(reportId);
         if (res?.error) return flash(res.error);
         setReport(res);
         setBlocks(Array.isArray(res.blocks) ? res.blocks : []);
@@ -122,7 +126,7 @@ export default function ReportEditor({ reportId, onBack }) {
 
     const save = async () => {
         setSaving(true);
-        const res = await updateResearchReport(reportId, { blocks });
+        const res = await (savePost || updateResearchReport)(reportId, { blocks });
         setSaving(false);
         if (res?.error) return flash(res.error);
         setDirty(false);

@@ -10,7 +10,9 @@ from .serializers import (
     WebinarListingSerializer, TechProductSerializer, BrandSerializer, MediaPostSerializer,
 )
 from . import supabase_sync
-from webinar_app.webinar_access import EventSpeakerPermission
+from webinar_app.webinar_access import (
+    EventSpeakerPermission, EventRegistrationPermission, EventPermission,
+)
 
 
 class StaffModelPermissions(DjangoModelPermissions):
@@ -48,7 +50,10 @@ class DepartmentViewSet(SupabaseSyncMixin, viewsets.ModelViewSet):
 class EventViewSet(SupabaseSyncMixin, viewsets.ModelViewSet):
     queryset = Event.objects.all().order_by('date')
     serializer_class = EventSerializer
-    permission_classes = [IsAuthenticated, StaffModelPermissions]
+    # Webinar capability OR model permission: the Coupons screen and the
+    # webinar dashboard both read this, and gated on model permissions alone
+    # they 403'd for every member granted portal access.
+    permission_classes = [IsAuthenticated, EventPermission]
 
 
 def _sync_listing_speakers(ev):
@@ -105,7 +110,11 @@ class EventSpeakerViewSet(SupabaseSyncMixin, viewsets.ModelViewSet):
 class EventRegistrationViewSet(SupabaseSyncMixin, viewsets.ModelViewSet):
     queryset = EventRegistration.objects.all().order_by('date')
     serializer_class = EventRegistrationSerializer
-    permission_classes = [IsAuthenticated, StaffModelPermissions]
+    # Webinar capability OR model permission — see EventRegistrationPermission.
+    # Gated purely on model permissions, this endpoint 403'd every member who
+    # had been granted portal access, so the Webinars & Workshops screen showed
+    # "No webinars yet" instead of the listings.
+    permission_classes = [IsAuthenticated, EventRegistrationPermission]
 
     def perform_update(self, serializer):
         was_upcoming = serializer.instance.status == 'upcoming'
@@ -233,7 +242,10 @@ def site_image_upload(request):
         return Response({'error': f'R2 upload failed: {e}'}, status=502)
     # Cache-busting version so the browser picks up the new image immediately.
     ts = int(timezone.now().timestamp())
-    url = request.build_absolute_uri(f'/api/public/site-image/{key}/') + f'?v={ts}'
+    # `.webp` rather than a trailing slash: Cloudflare caches by file
+    # extension, and the extensionless form was never edge-cached
+    # (cf-cache-status: DYNAMIC), so every visitor reached this server.
+    url = request.build_absolute_uri(f'/api/public/site-image/{key}.webp') + f'?v={ts}'
     SiteImage.objects.update_or_create(key=key, defaults={'image_url': url, 'mode': 'manual'})
     cache.delete('public_site_images')
     return Response({'image_url': url})

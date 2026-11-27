@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import ContentActivity, ContentItem
+from .models import ContentActivity, ContentItem, SocialPublication
 
 
 class ContentActivityInline(admin.TabularInline):
@@ -27,3 +27,12 @@ class ContentActivityAdmin(admin.ModelAdmin):
     list_display = ('item', 'verb', 'actor_name', 'created_at')
     list_filter = ('verb',)
     readonly_fields = ('item', 'verb', 'detail', 'actor_admin', 'actor_name', 'created_at')
+
+
+@admin.register(SocialPublication)
+class SocialPublicationAdmin(admin.ModelAdmin):
+    list_display = ('instagram_media_id', 'media_type', 'status', 'youtube_video_id', 'created_at')
+    list_filter = ('status', 'media_type')
+    search_fields = ('instagram_media_id', 'youtube_video_id', 'youtube_title')
+    readonly_fields = ('instagram_account_id', 'instagram_media_id', 'youtube_channel_id',
+                       'youtube_video_id', 'upload_started_at', 'attempts', 'claimed_at')
