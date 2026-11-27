@@ -2,7 +2,7 @@ from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
 from .models import (
-    Mailbox, MailboxGrant, MailMessage, MailAuditLog,
+    Mailbox, MailboxAlias, MailboxGrant, MailMessage, MailAuditLog,
     MailAttachment, MailBulkJob, MailDraft, MailNote,
 )
 
@@ -25,6 +25,7 @@ class MailboxSerializer(serializers.ModelSerializer):
     grant_count = serializers.SerializerMethodField()
     unread_count = serializers.SerializerMethodField()
     can_send = serializers.SerializerMethodField()
+    sender_identities = serializers.SerializerMethodField()
 
     class Meta:
         model = Mailbox
@@ -32,14 +33,17 @@ class MailboxSerializer(serializers.ModelSerializer):
             'id', 'kind', 'address', 'display_name', 'avatar_url',
             'member', 'user', 'owner_name',
             'is_active', 'is_archived', 'daily_send_limit',
-            'has_access_password', 'grant_count', 'unread_count', 'can_send',
+            'has_access_password', 'grant_count', 'unread_count', 'can_send', 'sender_identities',
             'created_at', 'updated_at',
         ]
         # `user` IS writable: a superadmin picks which portal account owns the box.
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def validate_address(self, value):
-        return (value or '').strip().lower()
+        address = (value or '').strip().lower()
+        if MailboxAlias.objects.filter(address=address).exists():
+            raise serializers.ValidationError('This address is reserved by an alias.')
+        return address
 
     def get_can_send(self, obj):
         """Whether THIS caller may send from the box, as opposed to merely read
@@ -60,6 +64,17 @@ class MailboxSerializer(serializers.ModelSerializer):
             return getattr(obj.member, 'candidate_name', '') or ''
         return _user_label(obj.user_id)
 
+    def get_sender_identities(self, obj):
+        if not self.get_can_send(obj):
+            return []
+        identities = [{'address': obj.address, 'display_name': obj.display_name,
+                       'identity_type': 'mailbox'}]
+        identities.extend({
+            'address': alias.address, 'display_name': alias.display_name or obj.display_name,
+            'identity_type': 'alias',
+        } for alias in obj.aliases.filter(is_active=True).order_by('address'))
+        return identities
+
     def get_grant_count(self, obj):
         return obj.grants.count()
 
@@ -77,6 +92,39 @@ class MailAttachmentSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class MailboxAliasSerializer(serializers.ModelSerializer):
+    mailbox_address = serializers.CharField(source='mailbox.address', read_only=True)
+
+    class Meta:
+        model = MailboxAlias
+        fields = ['id', 'address', 'mailbox', 'mailbox_address', 'display_name',
+                  'is_active', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'mailbox_address', 'created_at', 'updated_at']
+
+    def validate_address(self, value):
+        address = (value or '').strip().lower()
+        if Mailbox.objects.filter(address=address).exists():
+            raise serializers.ValidationError('A mailbox already uses this address.')
+        return address
+
+    def validate_mailbox(self, value):
+        if not value.usable:
+            raise serializers.ValidationError('Choose an active mailbox.')
+        return value
+
+    def validate_display_name(self, value):
+        if '\r' in value or '\n' in value:
+            raise serializers.ValidationError('Invalid sender name.')
+        return value
+
+    def validate(self, attrs):
+        mailbox = attrs.get('mailbox') or getattr(self.instance, 'mailbox', None)
+        active = attrs.get('is_active', getattr(self.instance, 'is_active', True))
+        if active and mailbox and not mailbox.usable:
+            raise serializers.ValidationError('An active alias needs an active mailbox.')
+        return attrs
+
+
 class MailMessageSerializer(serializers.ModelSerializer):
     is_read = serializers.BooleanField(read_only=True)
     sent_by_name = serializers.SerializerMethodField()
@@ -86,7 +134,7 @@ class MailMessageSerializer(serializers.ModelSerializer):
     class Meta:
         model = MailMessage
         fields = [
-            'id', 'mailbox', 'mailbox_address', 'direction', 'peer', 'to', 'cc', 'bcc',
+            'id', 'mailbox', 'mailbox_address', 'from_address', 'direction', 'peer', 'to', 'cc', 'bcc',
             'subject', 'body_text', 'body_html', 'snippet',
             'message_id', 'in_reply_to', 'thread_key',
             'status', 'error', 'sent_by_name', 'is_read', 'read_at',
@@ -142,7 +190,7 @@ class MailDraftSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = MailDraft
-        fields = ['id', 'mailbox', 'to', 'cc', 'bcc', 'subject', 'body_text', 'body_html',
+        fields = ['id', 'mailbox', 'from_address', 'to', 'cc', 'bcc', 'subject', 'body_text', 'body_html',
                   'in_reply_to', 'thread_key', 'attachments',
                   'created_at', 'updated_at']
         read_only_fields = ['id', 'attachments', 'created_at', 'updated_at']
@@ -163,7 +211,7 @@ class MailBulkJobSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = MailBulkJob
-        fields = ['id', 'mailbox', 'name', 'subject', 'body_text',
+        fields = ['id', 'mailbox', 'from_address', 'name', 'subject', 'body_text',
                   'status', 'cursor', 'total', 'sent_count', 'failed_count',
                   'last_error', 'attachments', 'recipient_preview',
                   'created_at', 'updated_at', 'finished_at']

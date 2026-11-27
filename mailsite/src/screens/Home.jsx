@@ -47,9 +47,9 @@ export default function Home({ me, counts, onCompose }) {
   const firstName = String(me?.user?.name || primary?.display_name || '').split(' ')[0] || 'there';
 
   return (
-    <div style={{ overflowY: 'auto', padding: '22px 24px 40px' }}>
+    <div className="mail-home">
       <header style={{ display: 'flex', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 20 }}>
-        <div style={{ flex: 1, minWidth: 260 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <h1 style={{ margin: 0, fontSize: 24, fontWeight: 700, letterSpacing: '-.02em' }}>
             {greeting}, {firstName}
           </h1>
@@ -64,14 +64,14 @@ export default function Home({ me, counts, onCompose }) {
         </button>
       </header>
 
-      <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', marginBottom: 20 }}>
+      <div className="mail-home-stats">
         <StatTile label="Unread" value={totals.unread} caption={`across ${boxes.length} mailbox${boxes.length === 1 ? '' : 'es'}`} />
         <StatTile label="Sent today" value={totals.sentToday} caption="in the last 24 hours" />
         <StatTile label="Scheduled" value={totals.scheduled} caption="waiting to go out" />
         <StatTile label="Drafts" value={totals.drafts} caption="unfinished" />
       </div>
 
-      <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)' }}>
+      <div className="mail-home-content">
         <section className="card">
           <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--line-soft)',
                         display: 'flex', alignItems: 'center', gap: 10 }}>

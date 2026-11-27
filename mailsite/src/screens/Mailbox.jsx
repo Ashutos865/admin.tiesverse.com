@@ -72,10 +72,15 @@ export default function Mailbox({ me, counts, refreshCounts, onCompose, onEditDr
 
   const onFlag = async (row, flags) => {
     // Optimistic: a star that waits for the network feels broken.
-    setRows((prev) => prev?.map((r) => (r.id === row.id ? { ...r, ...flags } : r)));
+    setRows((prev) => prev?.map((r) => (r.id === row.id
+      ? { ...r, ...flags, ...(flags.read === undefined ? {} : { is_read: flags.read }) }
+      : r)));
     const res = await setFlags(row.id, flags);
     if (res.error) { load(); }
-    else refreshCounts?.();
+    else {
+      refreshCounts?.();
+      if (flags.read !== undefined && tab === 'unread') load();
+    }
   };
 
   const onTrash = async (row) => {
@@ -299,6 +304,7 @@ function Thread({ id, box, folder, onBack, onChanged, onCompose, onMakeTask,
     if (res.error) setError(res.error);
     else {
       setData(res);
+      if (res.message?.direction === 'IN' && res.message.is_read) onChanged?.();
       const key = res.message?.thread_key;
       if (key) {
         const n = await listNotes(box.id, key);

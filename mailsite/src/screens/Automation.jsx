@@ -94,7 +94,7 @@ export default function Automation({ me, mailboxId }) {
         )}
 
       {composing && (
-        <BulkComposer mailbox={mailbox} onClose={() => setComposing(false)}
+        <BulkComposer mailbox={mailbox} identities={boxes.find((b) => String(b.id) === String(mailbox))?.sender_identities || []} onClose={() => setComposing(false)}
           onCreated={() => { setComposing(false); load(); }} />
       )}
       {openJob && (
@@ -185,7 +185,8 @@ function JobCard({ job, onOpen, onChanged }) {
   );
 }
 
-function BulkComposer({ mailbox, onClose, onCreated }) {
+function BulkComposer({ mailbox, identities, onClose, onCreated }) {
+  const [fromAddress, setFromAddress] = useState(identities[0]?.address || '');
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -241,7 +242,7 @@ function BulkComposer({ mailbox, onClose, onCreated }) {
     if (!valid.length) { setError('Add at least one valid email address.'); return; }
     setBusy(true);
     const res = await createBulkJob({
-      mailbox, name: name.trim(), subject, body_text: body,
+      mailbox, from_address: fromAddress, name: name.trim(), subject, body_text: body,
       recipients: valid, attachments: attachments.map((a) => a.id),
     });
     setBusy(false);
@@ -261,6 +262,18 @@ function BulkComposer({ mailbox, onClose, onCreated }) {
         </div>
 
         <div className="modal-body">
+          {identities.length > 1 && (
+            <label style={{ display: 'grid', gap: 6 }}>
+              <span className="eyebrow">From</span>
+              <select className="field" value={fromAddress} onChange={(e) => setFromAddress(e.target.value)}>
+                {identities.map((identity) => (
+                  <option key={identity.address} value={identity.address}>
+                    {identity.display_name ? `${identity.display_name} <${identity.address}>` : identity.address}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label style={{ display: 'grid', gap: 6 }}>
             <span className="eyebrow">Name it (for your own reference)</span>
             <input className="field" value={name} onChange={(e) => setName(e.target.value)}

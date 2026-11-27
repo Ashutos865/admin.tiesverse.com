@@ -9,6 +9,8 @@ That costs a little bandwidth and buys two things: shared-token sessions (which
 have no AWS identity) work exactly like portal ones, and every download passes
 the same mailbox permission check as reading the message it belongs to.
 """
+import gzip
+import io
 import mimetypes
 import re
 import uuid
@@ -23,6 +25,7 @@ IN_PREFIX = 'mail/attachments/in'
 # 25 MB, so a send that passes here should actually arrive.
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 25 * 1024 * 1024
+COMPRESSED_SUFFIX = '.ties-gzip'
 
 _UNSAFE = re.compile(r'[^A-Za-z0-9._-]+')
 
@@ -56,12 +59,33 @@ def build_key(filename, *, inbound=False):
 
 
 def put(key, data, content_type='application/octet-stream'):
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError('Attachment exceeds the storage limit.')
+    if key.endswith(COMPRESSED_SUFFIX):
+        key += '.raw'
+    # Archive only compressible text; PDFs, images and office files are usually
+    # compressed already. Keep the original filename/type in the database.
+    if len(data) >= 4096 and content_type.split(';', 1)[0].lower() in {
+            'text/plain', 'text/csv', 'text/html', 'application/json',
+            'application/xml', 'text/xml'}:
+        packed = gzip.compress(data, compresslevel=6, mtime=0)
+        if len(packed) <= len(data) * 0.9:
+            key += COMPRESSED_SUFFIX
+            data = packed
+            content_type = 'application/gzip'
     R2Storage().put_object(key, data, content_type=content_type)
     return key
 
 
 def get(key):
-    return R2Storage().get_object(key)
+    data = R2Storage().get_object(key, max_bytes=MAX_FILE_BYTES)
+    if not key.endswith(COMPRESSED_SUFFIX):
+        return data
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as archive:
+        restored = archive.read(MAX_FILE_BYTES + 1)
+    if len(restored) > MAX_FILE_BYTES:
+        raise ValueError('Decompressed attachment exceeds the storage limit.')
+    return restored
 
 
 def delete(key):

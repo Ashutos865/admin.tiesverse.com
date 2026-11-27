@@ -57,6 +57,21 @@ export const adminListMailboxes = () => get('/api/mail/admin/mailboxes');
 export const adminCreateMailbox = (payload) => post('/api/mail/admin/mailboxes', payload);
 export const adminUpdateMailbox = (id, payload) => patch(`/api/mail/admin/mailboxes/${id}`, payload);
 export const adminArchiveMailbox = (id) => del(`/api/mail/admin/mailboxes/${id}`);
+export const adminListAliases = () => get('/api/mail/admin/aliases');
+export const adminListMcpGrants = () => get('/api/mail/admin/mcp-grants/');
+export const adminMcpSetupInvite = (user) =>
+  get(`/api/mail/admin/mcp-setup-invite/?user=${encodeURIComponent(user)}`);
+export const adminMcpSearchAccounts = (query) =>
+  get(`/api/mail/admin/mcp-grants/?account_search=${encodeURIComponent(query)}`);
+export const adminMcpEligible = (mailbox) =>
+  get(`/api/mail/admin/mcp-grants/?eligible_mailbox=${mailbox}`);
+export const adminMcpEligibleUser = (user) =>
+  get(`/api/mail/admin/mcp-grants/?eligible_user=${encodeURIComponent(user)}`);
+export const adminSetMcpGrant = (payload) => post('/api/mail/admin/mcp-grants/', payload);
+export const adminRemoveMcpGrant = (mailbox, user) =>
+  del(`/api/mail/admin/mcp-grants/?mailbox=${mailbox}&user=${user}`);
+export const adminCreateAlias = (payload) => post('/api/mail/admin/aliases', payload);
+export const adminUpdateAlias = (id, payload) => patch(`/api/mail/admin/aliases/${id}`, payload);
 export const adminSetPassword = (id, password) =>
   post(`/api/mail/admin/mailboxes/${id}/password`, { password });
 export const adminListGrants = (id) => get(`/api/mail/admin/mailboxes/${id}/grants/`);

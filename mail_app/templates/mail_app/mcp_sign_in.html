@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="same-origin">
+  <title>Connect TIES Mail</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px; background: #f4f6f7; color: #172026; font: 16px system-ui, sans-serif; }
+    main { width: min(100%, 420px); padding: 28px; background: #fff; border: 1px solid #dce1e4; border-radius: 8px; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    p { margin: 0 0 22px; color: #58646c; line-height: 1.5; }
+    label { display: block; margin: 16px 0 6px; font-weight: 600; font-size: 14px; }
+    input { width: 100%; min-height: 44px; padding: 9px 12px; font: inherit; border: 1px solid #b9c3ca; border-radius: 5px; }
+    button { width: 100%; min-height: 46px; margin-top: 20px; border: 0; border-radius: 5px; background: #e86f00; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+    .error { padding: 12px; margin-bottom: 16px; border-radius: 5px; background: #fff0ed; color: #a12a18; }
+    .verification { margin-top: 20px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Connect TIES Mail</h1>
+    <p>Sign in with your portal account. The AI app will request only the mail permissions shown on the next screen.</p>
+    {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" id="mail-mcp-sign-in">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ next }}">
+      <label for="username">Email or username</label>
+      <input id="username" name="username" autocomplete="username" maxlength="254" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      {% if site_key %}<div class="verification cf-turnstile" data-sitekey="{{ site_key }}"></div>{% endif %}
+      <button type="submit">Continue</button>
+    </form>
+  </main>
+  <script>
+    const signInForm = document.getElementById('mail-mcp-sign-in');
+    let submitting = false;
+    signInForm.addEventListener('submit', (event) => {
+      if (submitting) {
+        event.preventDefault();
+        return;
+      }
+      submitting = true;
+      const button = signInForm.querySelector('button[type="submit"]');
+      button.disabled = true;
+      button.textContent = 'Signing in...';
+    });
+  </script>
+  {% if site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
+</body>
+</html>

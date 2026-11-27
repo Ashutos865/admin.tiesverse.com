@@ -13,6 +13,7 @@ import Mailbox from './screens/Mailbox.jsx';
 import Compose from './screens/Compose.jsx';
 import Admin from './screens/Admin.jsx';
 import Automation from './screens/Automation.jsx';
+import McpSetup from './screens/McpSetup.jsx';
 import './styles/tokens.css';
 import './styles/app.css';
 
@@ -21,7 +22,10 @@ const UNDO_SECONDS = 6;
 export default function App() {
   return (
     <BrowserRouter>
-      <Root />
+      <Routes>
+        <Route path="/mcp/setup" element={<McpSetup />} />
+        <Route path="/*" element={<Root />} />
+      </Routes>
     </BrowserRouter>
   );
 }

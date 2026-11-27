@@ -126,7 +126,10 @@ def _store_attachments(row, msg):
         try:
             safe = storage.safe_filename(filename)
             key = storage.build_key(safe, inbound=True)
-            storage.put(key, payload, content_type=storage.guess_content_type(safe, ctype))
+            stored_key = storage.put(key, payload,
+                                     content_type=storage.guess_content_type(safe, ctype))
+            if isinstance(stored_key, str):
+                key = stored_key
             MailAttachment.objects.create(
                 message=row, filename=safe, size=len(payload),
                 content_type=storage.guess_content_type(safe, ctype), storage_key=key,

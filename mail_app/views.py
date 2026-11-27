@@ -10,6 +10,7 @@ import uuid
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.conf import settings
 from django.core import signing
 from django.db.models import Count, Q
 from django.http import HttpResponse
@@ -19,15 +20,18 @@ from rest_framework import permissions, status, viewsets
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from oauth2_provider.models import Application
+
+from accounts_app.account_status import account_access_allowed
 
 from . import bulk, sanitize, services, storage
 from .models import (
     KIND_PERSONAL, KIND_SHARED, KIND_SYSTEM,
-    Mailbox, MailboxGrant, MailMessage, MailAuditLog,
-    MailAttachment, MailBulkJob, MailDraft, MailNote, MailSsoTicket,
+    Mailbox, MailboxAlias, MailboxGrant, MailMessage, MailAuditLog,
+    MailAttachment, MailBulkJob, MailDraft, MailNote, MailSsoTicket, MailMcpGrant,
 )
 from .serializers import (
-    MailboxSerializer, MailboxGrantSerializer, MailAuditLogSerializer,
+    MailboxSerializer, MailboxAliasSerializer, MailboxGrantSerializer, MailAuditLogSerializer,
     MailMessageSerializer, MailMessageListSerializer,
     MailAttachmentSerializer, MailBulkJobSerializer, MailDraftSerializer,
     MailNoteSerializer,
@@ -89,7 +93,7 @@ class MailPermission(permissions.BasePermission):
         if mailbox_from_shared_token(request) is not None:
             return True
         user = request.user
-        if not (user and user.is_authenticated):
+        if not account_access_allowed(user):
             return False
         if is_superadmin(user):
             return True
@@ -100,7 +104,7 @@ class IsSuperAdmin(permissions.BasePermission):
     message = 'Only a mail administrator can do this.'
 
     def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated
+        return bool(account_access_allowed(request.user)
                     and is_superadmin(request.user))
 
 
@@ -360,7 +364,8 @@ class MailMessageCancelView(APIView):
 
         msg.refresh_from_db()
         draft = MailDraft.objects.create(
-            mailbox=msg.mailbox, to=msg.to, cc=msg.cc, bcc=msg.bcc,
+            mailbox=msg.mailbox, from_address=msg.from_address,
+            to=msg.to, cc=msg.cc, bcc=msg.bcc,
             subject=msg.subject, body_text=msg.body_text,
             in_reply_to=msg.in_reply_to, thread_key=msg.thread_key,
             created_by_user=request.user if getattr(request.user, 'is_authenticated', False) else None,
@@ -384,6 +389,9 @@ class MailMessageReleaseView(APIView):
         _, denied = _accessible_mailbox(request, msg.mailbox_id)
         if denied:
             return denied
+
+        if not services.can_use_mailbox(request.user, msg.mailbox):
+            return Response({'error': 'You cannot send from this mailbox.'}, status=403)
 
         claimed = services.claim_for_sending(pk)
         if claimed is None:
@@ -445,6 +453,7 @@ class MailSendView(APIView):
 
         msg, error = services.queue_mail_message(
             box,
+            from_address=request.data.get('from_address', ''),
             to=request.data.get('to'),
             cc=request.data.get('cc'),
             bcc=request.data.get('bcc'),
@@ -494,9 +503,19 @@ def _collect_attachments(request, box):
             owning_box = MailDraft.objects.filter(pk=att.draft_id).values_list('mailbox_id', flat=True).first()
         elif att.message_id:
             owning_box = MailMessage.objects.filter(pk=att.message_id).values_list('mailbox_id', flat=True).first()
+        elif att.bulk_job_id:
+            owning_box = MailBulkJob.objects.filter(pk=att.bulk_job_id).values_list('mailbox_id', flat=True).first()
+        else:
+            actor_id = getattr(request.user, 'id', None)
+            if not actor_id or att.uploaded_by_user_id != actor_id:
+                return [], Response({'error': 'One of those attachments is no longer available.'}, status=404)
         if owning_box is not None and owning_box != box.id:
             return [], Response({'error': 'One of those attachments is no longer available.'},
                                 status=404)
+        if (att.draft_id or att.message_id or att.bulk_job_id) and owning_box is None:
+            return [], Response({'error': 'One of those attachments is no longer available.'}, status=404)
+        if att.message_id or att.bulk_job_id:
+            return [], Response({'error': 'An attachment is already part of a send.'}, status=409)
 
     total = sum(a.size or 0 for a in rows)
     if total > storage.MAX_TOTAL_BYTES:
@@ -508,6 +527,38 @@ def _collect_attachments(request, box):
 
 
 # ── mail administration ──────────────────────────────────────────────────────
+
+class MailboxAliasAdminViewSet(viewsets.ModelViewSet):
+    """Manage extra addresses without deleting routing or audit history."""
+    serializer_class = MailboxAliasSerializer
+    permission_classes = [IsSuperAdmin]
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def get_queryset(self):
+        return MailboxAlias.objects.select_related('mailbox').order_by('address')
+
+    def perform_create(self, serializer):
+        alias = serializer.save(created_by_user=self.request.user)
+        services.audit(self.request.user, 'created_alias', mailbox=alias.mailbox,
+                       note=f'Created {alias.address}.')
+
+    def perform_update(self, serializer):
+        alias = serializer.instance
+        if any(key in serializer.validated_data for key in ('address', 'mailbox')):
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError('Alias address and destination cannot be changed.')
+        old_active = alias.is_active
+        alias = serializer.save()
+        action = 'disabled_alias' if old_active and not alias.is_active else 'updated_alias'
+        services.audit(self.request.user, action, mailbox=alias.mailbox,
+                       note=f'Updated {alias.address}.')
+
+    def perform_destroy(self, instance):
+        instance.is_active = False
+        instance.save(update_fields=['is_active', 'updated_at'])
+        services.audit(self.request.user, 'disabled_alias', mailbox=instance.mailbox,
+                       note=f'Disabled {instance.address}.')
+
 
 class MailboxAdminViewSet(viewsets.ModelViewSet):
     """Create/manage every mailbox. Superadmin ROLE only — promoting a colleague to
@@ -567,6 +618,8 @@ class MailboxAdminViewSet(viewsets.ModelViewSet):
         # Reassignment is its own action: it hands someone else's mail to a new
         # person, which is not the same kind of edit as a rename.
         if was.get('user') != box.user_id or was.get('member') != box.member_id:
+            if was.get('user'):
+                MailMcpGrant.objects.filter(mailbox=box, user_id=was['user']).delete()
             from .serializers import _user_label
             who = (getattr(box.member, 'candidate_name', '') if box.member_id
                    else _user_label(box.user_id)) or 'nobody'
@@ -582,6 +635,7 @@ class MailboxAdminViewSet(viewsets.ModelViewSet):
         instance.is_archived = True
         instance.is_active = False
         instance.save(update_fields=['is_archived', 'is_active'])
+        MailMcpGrant.objects.filter(mailbox=instance).delete()
         services.audit(self.request.user, 'archived_mailbox', mailbox=instance,
                        note=f'Archived {instance.address}.')
 
@@ -641,6 +695,7 @@ class MailboxGrantView(APIView):
         if not user_id:
             return Response({'error': 'user is required.'}, status=400)
         MailboxGrant.objects.filter(mailbox_id=pk, user_id=user_id).delete()
+        MailMcpGrant.objects.filter(mailbox_id=pk, user_id=user_id).delete()
         services.audit(request.user, 'revoked_access',
                        mailbox=Mailbox.objects.filter(pk=pk).first(),
                        note=f'Revoked access for user {user_id}.')
@@ -758,6 +813,161 @@ class MailAuditLogView(APIView):
         return Response(MailAuditLogSerializer(qs.select_related('mailbox')[:200], many=True).data)
 
 
+class MailMcpGrantView(APIView):
+    """Mail-admin-only AI role assignment; mailbox grants remain separate."""
+    permission_classes = [IsSuperAdmin]
+
+    def get(self, request):
+        account_search = request.query_params.get('account_search')
+        if account_search is not None:
+            terms = account_search.strip().split()
+            if not 2 <= len(account_search.strip()) <= 100 or not terms:
+                return Response({'error': 'Enter at least two characters.'}, status=400)
+            users = get_user_model().objects.filter(is_active=True)
+            for term in terms[:4]:
+                users = users.filter(
+                    Q(username__icontains=term) | Q(email__icontains=term)
+                    | Q(first_name__icontains=term) | Q(last_name__icontains=term))
+            return Response([{
+                'id': user.pk, 'name': (user.get_full_name() or user.username or '').strip(),
+                'email': user.email or '', 'username': user.username,
+            } for user in users.order_by('username')[:30] if account_access_allowed(user)][:20])
+        eligible_user = request.query_params.get('eligible_user')
+        if eligible_user is not None:
+            if not eligible_user.isdecimal():
+                return Response({'error': 'Account not found.'}, status=404)
+            user = get_user_model().objects.filter(pk=eligible_user).first()
+            if not account_access_allowed(user):
+                return Response({'error': 'Account not available.'}, status=404)
+            boxes = Mailbox.objects.filter(is_active=True, is_archived=False).filter(
+                Q(user_id=user.pk) | Q(grants__user_id=user.pk)
+            ).distinct().order_by('address')
+            grants = {row.mailbox_id: row for row in MailMcpGrant.objects.filter(user_id=user.pk)}
+            return Response([{'id': box.pk, 'address': box.address,
+                              'role': grants[box.pk].role if box.pk in grants else None,
+                              'daily_send_limit': (grants[box.pk].daily_send_limit
+                                                   if box.pk in grants else 5)} for box in boxes])
+        eligible_box = request.query_params.get('eligible_mailbox')
+        if eligible_box:
+            if not eligible_box.isdecimal():
+                return Response({'error': 'Mailbox not found.'}, status=404)
+            box = Mailbox.objects.filter(pk=eligible_box, is_active=True,
+                                         is_archived=False).first()
+            if not box:
+                return Response({'error': 'Mailbox not found.'}, status=404)
+            ids = set(box.grants.values_list('user_id', flat=True))
+            if box.user_id:
+                ids.add(box.user_id)
+            users = get_user_model().objects.filter(pk__in=ids).only(
+                'id', 'username', 'first_name', 'last_name', 'email', 'is_active')
+            return Response([{
+                'id': user.pk,
+                'name': (user.get_full_name() or user.username or '').strip(),
+                'email': user.email or '',
+            } for user in users if account_access_allowed(user)])
+        rows = MailMcpGrant.objects.select_related('mailbox').order_by('mailbox__address', 'user_id')[:500]
+        users = get_user_model().objects.filter(
+            pk__in=[row.user_id for row in rows]).only(
+                'id', 'username', 'first_name', 'last_name', 'email')
+        labels = {user.pk: (user.get_full_name() or user.username or '').strip()
+                  for user in users}
+        return Response({'send_enabled': settings.MAIL_MCP_SEND_ENABLED, 'grants': [{
+            'mailbox': row.mailbox_id, 'mailbox_address': row.mailbox.address,
+            'user': row.user_id, 'user_name': labels.get(row.user_id, ''), 'role': row.role,
+            'daily_send_limit': row.daily_send_limit,
+        } for row in rows]})
+
+    def post(self, request):
+        try:
+            mailbox_id = int(request.data.get('mailbox'))
+            user_id = int(request.data.get('user'))
+            limit = int(request.data.get('daily_send_limit', 5))
+        except (TypeError, ValueError):
+            return Response({'error': 'Choose a mailbox, account and limit.'}, status=400)
+        role = request.data.get('role')
+        if role not in {'reader', 'composer', 'sender'} or not 1 <= limit <= 200:
+            return Response({'error': 'Choose a valid role and a limit from 1 to 200.'}, status=400)
+        box = Mailbox.objects.filter(pk=mailbox_id, is_active=True, is_archived=False).first()
+        user = get_user_model().objects.filter(pk=user_id).first()
+        if not box or not account_access_allowed(user) or not services.can_use_mailbox(user, box):
+            return Response({'error': 'The account needs active mailbox access first.'}, status=400)
+        if box.daily_send_limit and limit > box.daily_send_limit:
+            return Response({'error': 'AI limit cannot exceed the mailbox daily limit.'}, status=400)
+        row, created = MailMcpGrant.objects.update_or_create(
+            mailbox=box, user_id=user_id,
+            defaults={'role': role, 'daily_send_limit': limit,
+                      'granted_by_user_id': request.user.pk})
+        services.audit(request.user, 'mcp_granted_access', mailbox=box,
+                       note=f'AI {role} permission for account {user_id}; cap {limit}/day.')
+        return Response({'mailbox': box.pk, 'user': user_id, 'role': row.role,
+                         'daily_send_limit': row.daily_send_limit},
+                        status=201 if created else 200)
+
+    def delete(self, request):
+        try:
+            mailbox_id = int(request.query_params.get('mailbox'))
+            user_id = int(request.query_params.get('user'))
+        except (TypeError, ValueError):
+            return Response({'error': 'Choose a mailbox and account.'}, status=400)
+        removed, _ = MailMcpGrant.objects.filter(mailbox_id=mailbox_id, user_id=user_id).delete()
+        if not removed:
+            return Response({'error': 'AI grant not found.'}, status=404)
+        services.audit(request.user, 'mcp_revoked_access',
+                       mailbox=Mailbox.objects.filter(pk=mailbox_id).first(),
+                       note=f'Revoked AI permission for account {user_id}.')
+        return Response({'ok': True})
+
+
+class MailMcpSetupInviteView(APIView):
+    """Build a shareable setup sheet, never a credential or mailbox grant."""
+    permission_classes = [IsSuperAdmin]
+
+    def get(self, request):
+        user_id = request.query_params.get('user', '')
+        if not user_id.isdecimal():
+            return Response({'error': 'Choose an account.'}, status=400)
+        user = get_user_model().objects.filter(pk=user_id).first()
+        if not account_access_allowed(user):
+            return Response({'error': 'Account not available.'}, status=404)
+
+        grants = [row for row in MailMcpGrant.objects.filter(
+            user_id=user.pk, mailbox__is_active=True, mailbox__is_archived=False
+        ).select_related('mailbox').order_by('mailbox__address')
+            if services.can_use_mailbox(user, row.mailbox)]
+        if not grants:
+            return Response({'error': 'Save AI access for this account first.'}, status=400)
+
+        callback = 'https://chatgpt.com/connector_platform_oauth_redirect'
+        clients = [app for app in Application.objects.filter(
+            name='TIES Mail - ChatGPT',
+            client_type=Application.CLIENT_PUBLIC,
+            authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+        ) if callback in app.redirect_uris.split()]
+        if len(clients) != 1:
+            return Response({'error': 'ChatGPT OAuth client is not uniquely configured. '
+                                      'Ask the portal OAuth administrator to check it.'}, status=409)
+
+        can_draft = any(row.role in {'composer', 'sender'} for row in grants)
+        can_send = settings.MAIL_MCP_SEND_ENABLED and any(
+            row.role == 'sender' for row in grants)
+        return Response({
+            'account': {'name': (user.get_full_name() or user.username or '').strip(),
+                        'email': user.email or '', 'username': user.username},
+            'mailboxes': [{'address': row.mailbox.address, 'role': row.role,
+                           'daily_send_limit': row.daily_send_limit} for row in grants],
+            'chatgpt': {
+                'server_url': 'https://mail.tiesverse.com/mcp',
+                'client_id': clients[0].client_id,
+                'callback_url': callback,
+                'auth_url': 'https://admin.tiesverse.com/o/authorize/',
+                'token_url': 'https://admin.tiesverse.com/o/token/',
+                'issuer_url': 'https://admin.tiesverse.com/o',
+                'scopes': 'mail:read' + (' mail:draft' if can_draft else '')
+                          + (' mail:send' if can_send else ''),
+            },
+        })
+
+
 # ── drafts ───────────────────────────────────────────────────────────────────
 
 class MailDraftListView(APIView):
@@ -775,8 +985,12 @@ class MailDraftListView(APIView):
         box, denied = _accessible_mailbox(request, request.data.get('mailbox'))
         if denied:
             return denied
+        from_address = request.data.get('from_address', '')
+        if from_address and not services.sender_identity(box, from_address)[0]:
+            return Response({'error': 'That sender address is not available.'}, status=400)
         draft = MailDraft.objects.create(
             mailbox=box,
+            from_address=from_address or '',
             to=services._clean_recipients(request.data.get('to')),
             cc=services._clean_recipients(request.data.get('cc')),
             bcc=services._clean_recipients(request.data.get('bcc')),
@@ -812,6 +1026,16 @@ class MailDraftDetailView(APIView):
         if denied:
             return denied
         data = request.data
+        if 'mailbox' in data and str(data.get('mailbox')) != str(draft.mailbox_id):
+            new_box, denied = _accessible_mailbox(request, data.get('mailbox'))
+            if not denied and services.can_use_mailbox(request.user, new_box):
+                draft.mailbox = new_box
+                draft.from_address = ''
+        if 'from_address' in data:
+            address = data.get('from_address') or ''
+            if address and not services.sender_identity(draft.mailbox, address)[0]:
+                return Response({'error': 'That sender address is not available.'}, status=400)
+            draft.from_address = address
         if 'to' in data:
             draft.to = services._clean_recipients(data.get('to'))
         if 'cc' in data:
@@ -873,7 +1097,9 @@ class MailAttachmentUploadView(APIView):
         content_type = storage.guess_content_type(filename, getattr(upload, 'content_type', ''))
         key = storage.build_key(filename)
         try:
-            storage.put(key, upload.read(), content_type=content_type)
+            stored_key = storage.put(key, upload.read(), content_type=content_type)
+            if isinstance(stored_key, str):
+                key = stored_key
         except Exception as exc:  # noqa: BLE001
             return Response({'error': f'Could not store that file: {exc}'[:300]}, status=502)
 
@@ -1059,7 +1285,8 @@ class MailSsoRedeemView(APIView):
         from rest_framework_simplejwt.tokens import RefreshToken
 
         user = get_user_model().objects.filter(pk=data.get('uid'), is_active=True).first()
-        if not user:
+        from accounts_app.account_status import account_access_allowed
+        if not user or not account_access_allowed(user):
             return Response({'error': 'That account is no longer active.'}, status=400)
 
         refresh = RefreshToken.for_user(user)
@@ -1097,6 +1324,9 @@ class MailBulkJobListView(APIView):
             return Response({'error': 'You cannot send from this mailbox.'}, status=403)
 
         subject = (request.data.get('subject') or '').strip()
+        from_address = request.data.get('from_address', '')
+        if from_address and not services.sender_identity(box, from_address)[0]:
+            return Response({'error': 'That sender address is not available.'}, status=400)
         if not subject:
             return Response({'error': 'Give the message a subject.'}, status=400)
 
@@ -1104,17 +1334,29 @@ class MailBulkJobListView(APIView):
         if not rows:
             return Response({'error': 'Add at least one valid recipient.'}, status=400)
 
-        job = MailBulkJob.objects.create(
-            mailbox=box,
-            name=(request.data.get('name') or '')[:200],
-            subject=subject[:500],
-            body_text=request.data.get('body_text') or request.data.get('body') or '',
-            recipients=rows,
-            created_by_user=request.user if getattr(request.user, 'is_authenticated', False) else None,
-        )
-        for att_id in (request.data.get('attachments') or []):
-            MailAttachment.objects.filter(pk=att_id, message__isnull=True).update(
-                bulk_job=job, draft=None)
+        from django.db import transaction
+        db_alias = MailBulkJob.objects.db
+        with transaction.atomic(using=db_alias):
+            attachments, denied = _collect_attachments(request, box)
+            if denied:
+                return denied
+            job = MailBulkJob.objects.create(
+                mailbox=box,
+                from_address=from_address or '',
+                name=(request.data.get('name') or '')[:200],
+                subject=subject[:500],
+                body_text=request.data.get('body_text') or request.data.get('body') or '',
+                recipients=rows,
+                created_by_user=request.user if getattr(request.user, 'is_authenticated', False) else None,
+            )
+            if attachments:
+                moved = MailAttachment.objects.filter(
+                    pk__in=[att.pk for att in attachments], message__isnull=True,
+                    bulk_job__isnull=True,
+                ).update(bulk_job=job, draft=None)
+                if moved != len(attachments):
+                    transaction.set_rollback(True, using=db_alias)
+                    return Response({'error': 'An attachment changed while creating the send.'}, status=409)
         data = MailBulkJobSerializer(job).data
         data['skipped'] = skipped
         return Response(data, status=201)
@@ -1144,6 +1386,11 @@ class MailBulkJobDetailView(APIView):
         if job.status != 'draft':
             return Response({'error': 'This send has already started and cannot be edited.'},
                             status=409)
+        if 'from_address' in request.data:
+            address = request.data.get('from_address') or ''
+            if address and not services.sender_identity(job.mailbox, address)[0]:
+                return Response({'error': 'That sender address is not available.'}, status=400)
+            job.from_address = address
         for field in ('name', 'subject', 'body_text'):
             if field in request.data:
                 setattr(job, field, request.data.get(field) or '')
@@ -1180,6 +1427,8 @@ class MailBulkJobActionView(APIView):
             return Response({'error': 'You cannot send from this mailbox.'}, status=403)
 
         if action == 'start':
+            if not services.sender_identity(box, job.from_address)[0]:
+                return Response({'error': 'That sender address is no longer available.'}, status=400)
             if job.status in ('running', 'queued'):
                 return Response(MailBulkJobSerializer(job).data)
             if job.status == 'done':

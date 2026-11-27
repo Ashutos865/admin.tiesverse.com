@@ -39,10 +39,14 @@ export default function Compose({ me, seed, onClose, onSent }) {
   const reply = seed?.reply;
   const forward = seed?.forward;
   const draft = seed?.draft;
+  const replyBox = boxes.find((b) => String(b.id) === String(reply?.mailbox));
+  const replyIdentity = replyBox?.sender_identities?.find((identity) =>
+    (reply?.to || []).some((recipient) => addressOf(recipient).toLowerCase() === identity.address));
 
   const [mailbox, setMailbox] = useState(
     draft?.mailbox || reply?.mailbox || forward?.mailbox || boxes[0]?.id || '',
   );
+  const [fromAddress, setFromAddress] = useState(draft?.from_address || replyIdentity?.address || reply?.from_address || forward?.from_address || '');
   const [to, setTo] = useState(() => {
     if (draft) return draft.to || [];
     if (reply) {
@@ -91,7 +95,7 @@ export default function Compose({ me, seed, onClose, onSent }) {
   const fileRef = useRef(null);
   const dirty = useRef(false);
   const state = useRef({});
-  state.current = { mailbox, to, cc, bcc, subject, body, draftId };
+  state.current = { mailbox, fromAddress, to, cc, bcc, subject, body, draftId };
 
   const threadKey = reply?.thread_key || '';
   const inReplyTo = reply?.message_id || '';
@@ -106,7 +110,7 @@ export default function Compose({ me, seed, onClose, onSent }) {
     // empty draftId and create two rows for one message.
     if (saving.current) return saving.current;
     const payload = {
-      mailbox: s.mailbox, to: s.to, cc: s.cc, bcc: s.bcc,
+      mailbox: s.mailbox, from_address: s.fromAddress, to: s.to, cc: s.cc, bcc: s.bcc,
       subject: s.subject, body_text: htmlToText(s.body), body_html: s.body,
       in_reply_to: inReplyTo, thread_key: threadKey,
     };
@@ -129,7 +133,7 @@ export default function Compose({ me, seed, onClose, onSent }) {
     if (!dirty.current) return undefined;
     const t = setTimeout(() => { if (dirty.current) save(); }, AUTOSAVE_MS);
     return () => clearTimeout(t);
-  }, [to, cc, bcc, subject, body, save]);
+  }, [mailbox, fromAddress, to, cc, bcc, subject, body, save]);
 
   const touch = (fn) => (...args) => { dirty.current = true; fn(...args); };
 
@@ -164,7 +168,7 @@ export default function Compose({ me, seed, onClose, onSent }) {
     if (!subject.trim()) { setError('Add a subject so it is findable later.'); return; }
     setBusy(true);
     const res = await sendMessage({
-      mailbox, to, cc, bcc, subject,
+      mailbox, from_address: fromAddress, to, cc, bcc, subject,
       body_html: body,
       body: htmlToText(body),
       attachments: attachments.map((a) => a.id),
@@ -205,6 +209,7 @@ export default function Compose({ me, seed, onClose, onSent }) {
 
   const totalSize = attachments.reduce((n, a) => n + (a.size || 0), 0);
   const activeBox = boxes.find((b) => String(b.id) === String(mailbox));
+  const identities = activeBox?.sender_identities || [{ address: activeBox?.address }];
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && attemptClose()}>
@@ -232,7 +237,7 @@ export default function Compose({ me, seed, onClose, onSent }) {
             <div className="compose-row">
               <label htmlFor="cmp-from">From</label>
               <select id="cmp-from" className="field" value={mailbox}
-                onChange={(e) => setMailbox(e.target.value)}>
+                onChange={(e) => { setMailbox(e.target.value); setFromAddress(''); dirty.current = true; }}>
                 {boxes.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.display_name ? `${b.display_name} <${b.address}>` : b.address}
@@ -245,6 +250,19 @@ export default function Compose({ me, seed, onClose, onSent }) {
             <div className="compose-row">
               <label>From</label>
               <span style={{ fontSize: 13.5, color: 'var(--muted)' }}>{activeBox?.address}</span>
+            </div>
+          )}
+          {identities.length > 1 && (
+            <div className="compose-row">
+              <label htmlFor="cmp-identity">Address</label>
+              <select id="cmp-identity" className="field" value={fromAddress || activeBox?.address || ''}
+                onChange={(e) => { dirty.current = true; setFromAddress(e.target.value); }}>
+                {identities.map((identity) => (
+                  <option key={identity.address} value={identity.address}>
+                    {identity.display_name ? `${identity.display_name} <${identity.address}>` : identity.address}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 

@@ -6,13 +6,14 @@ and (later) the standalone mail.tiesverse.com frontend.
 import re
 import uuid
 from datetime import timedelta
+from email.utils import parseaddr
 
 from django.conf import settings
 from django.utils import timezone
 
 from .models import (
     MAIL_DOMAIN, KIND_PERSONAL, KIND_SHARED, KIND_SYSTEM,
-    Mailbox, MailboxGrant, MailMessage, MailAuditLog,
+    Mailbox, MailboxAlias, MailboxGrant, MailMessage, MailAuditLog,
 )
 
 CATCHALL_ADDRESS = f'catchall@{MAIL_DOMAIN}'
@@ -66,7 +67,27 @@ def resolve_recipient_mailbox(addresses):
         box = Mailbox.objects.filter(address__iexact=addr, is_active=True).first()
         if box:
             return box
+        alias = (MailboxAlias.objects.select_related('mailbox')
+                 .filter(address__iexact=addr, is_active=True,
+                         mailbox__is_active=True, mailbox__is_archived=False).first())
+        if alias:
+            return alias.mailbox
     return get_catchall()
+
+
+def sender_identity(mailbox, address=''):
+    """Resolve the mailbox address or an active alias for outbound delivery."""
+    if not mailbox or not isinstance(address, str):
+        return None, None
+    address = (address or mailbox.address).strip().lower()
+    if address == mailbox.address:
+        return mailbox.address, mailbox.from_header
+    alias = MailboxAlias.objects.filter(
+        mailbox=mailbox, address=address, is_active=True).first()
+    if not alias or Mailbox.objects.filter(address=address).exists():
+        return None, None
+    name = (alias.display_name or mailbox.display_name or '').strip()
+    return address, (f'{name} <{address}>' if name else address)
 
 
 # ── audit ────────────────────────────────────────────────────────────────────
@@ -106,7 +127,7 @@ def _clean_recipients(value):
 
 def queue_mail_message(mailbox, *, to, subject, body_text, cc=None, bcc=None,
                        actor=None, in_reply_to='', thread_key='', send_at=None,
-                       attachments=None, body_html=''):
+                       attachments=None, body_html='', from_address='', mcp_origin=False):
     """Validate and record an outbound message without sending it yet.
 
     Everything leaves through here: a normal send is simply one queued a few
@@ -119,6 +140,9 @@ def queue_mail_message(mailbox, *, to, subject, body_text, cc=None, bcc=None,
     """
     if not mailbox or not mailbox.usable:
         return None, 'This mailbox is not active.'
+    chosen_address, _ = sender_identity(mailbox, from_address)
+    if not chosen_address:
+        return None, 'That sender alias is not active for this mailbox.'
 
     to_list = _clean_recipients(to)
     cc_list = _clean_recipients(cc)
@@ -141,13 +165,14 @@ def queue_mail_message(mailbox, *, to, subject, body_text, cc=None, bcc=None,
     # Bcc recipients are stored on the row (we must deliver to them) but never
     # written into a header — that is the whole point of blind copy.
     msg = MailMessage.objects.create(
-        mailbox=mailbox, direction='OUT',
+        mailbox=mailbox, direction='OUT', from_address=chosen_address,
         peer=to_list[0], to=to_list, cc=cc_list, bcc=bcc_list,
         subject=subject, body_text=body_text, body_html=body_html or '',
         snippet=body_text.strip()[:300],
         message_id=own_message_id, in_reply_to=in_reply_to or '',
         thread_key=thread_key or own_message_id,
         status='queued',
+        mcp_origin=mcp_origin,
         send_at=send_at or timezone.now(),
         sent_by_user=actor if (actor and getattr(actor, 'is_authenticated', False)) else None,
         read_at=timezone.now(),          # our own sent mail is not "unread"
@@ -187,6 +212,35 @@ def deliver(msg):
     from config.email_utils import render_personal_email, send_email
 
     mailbox = msg.mailbox
+    if msg.mcp_origin:
+        from accounts_app.account_status import account_access_allowed
+        from django.contrib.auth import get_user_model
+        from django.conf import settings
+        from .models import MailMcpGrant
+
+        actor = get_user_model().objects.filter(pk=msg.sent_by_user_id).first()
+        approved = (settings.MAIL_MCP_SEND_ENABLED
+                    and account_access_allowed(actor)
+                    and can_use_mailbox(actor, mailbox)
+                    and MailMcpGrant.objects.filter(
+                        mailbox=mailbox, user_id=msg.sent_by_user_id,
+                        role='sender').exists())
+        if not approved:
+            msg.status = 'failed'
+            msg.error = 'AI sending permission was revoked before delivery.'
+            msg.save(update_fields=['status', 'error'])
+            return False, msg.error
+    if not mailbox.usable:
+        msg.status = 'failed'
+        msg.error = 'This mailbox is no longer active.'
+        msg.save(update_fields=['status', 'error'])
+        return False, msg.error
+    chosen_address, from_header = sender_identity(mailbox, msg.from_address)
+    if not chosen_address:
+        msg.status = 'failed'
+        msg.error = 'That sender alias is no longer active.'
+        msg.save(update_fields=['status', 'error'])
+        return False, msg.error
     to_list = list(msg.to or [])
     cc_list = list(msg.cc or [])
     bcc_list = list(msg.bcc or [])
@@ -207,8 +261,8 @@ def deliver(msg):
     # built from the text.
     html_body, text_body = render_personal_email(
         msg.body_text,
-        sender_name=(mailbox.display_name or '').strip(),
-        sender_address=mailbox.address,
+        sender_name=parseaddr(from_header)[0],
+        sender_address=chosen_address,
         body_html=msg.body_html or '',
     )
 
@@ -227,10 +281,11 @@ def deliver(msg):
 
     result = send_email(
         to=to_list[0], subject=msg.subject, html_body=html_body, text_body=text_body,
-        from_email=mailbox.from_header, enabled=True, detailed=True,
-        reply_to=mailbox.address, cc=cc_list + to_list[1:], bcc=bcc_list,
+        from_email=from_header, enabled=True, detailed=True,
+        reply_to=chosen_address, cc=cc_list + to_list[1:], bcc=bcc_list,
         attachments=files or None,
         headers=headers, configuration_set=CONFIGURATION_SET,
+        personal_mail=True,
     )
 
     if result.get('ok'):

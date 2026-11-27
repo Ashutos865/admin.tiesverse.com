@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Archive, Check, Loader2, Pencil, Plus, RotateCcw, Search, Shield,
+  Archive, Check, Copy, Loader2, Pencil, Plus, RotateCcw, Search, Share2, Shield,
   UserMinus, UserPlus, Users, X,
 } from 'lucide-react';
 import {
-  adminAddAdmin, adminArchiveMailbox, adminAudit, adminCreateMailbox, adminGrant,
-  adminListAdmins, adminListGrants, adminListMailboxes, adminListUsers,
-  adminRemoveAdmin, adminRevoke, adminUpdateMailbox,
+  adminAddAdmin, adminArchiveMailbox, adminAudit, adminCreateAlias, adminCreateMailbox, adminGrant,
+  adminListAdmins, adminListAliases, adminListGrants, adminListMailboxes, adminListUsers,
+  adminListMcpGrants, adminMcpEligibleUser, adminMcpSearchAccounts, adminMcpSetupInvite,
+  adminRemoveAdmin, adminRemoveMcpGrant, adminRevoke,
+  adminSetMcpGrant, adminUpdateAlias, adminUpdateMailbox,
 } from '../api/mail.js';
 import { Avatar, EmptyState, ErrorNotice, useDelayedFlag } from '../components/common.jsx';
 import { relative } from '../lib/format.js';
+import { formatMcpInvite } from './mcpInvite.js';
 
 /* These endpoints return a bare array; a paginated one would wrap it in
    `results`. Accept either rather than guessing wrong on a future change. */
@@ -77,8 +80,14 @@ export default function Admin({ me }) {
         <button className={`tab ${tab === 'mailboxes' ? 'active' : ''}`} onClick={() => setTab('mailboxes')}>
           Mailboxes
         </button>
+        <button className={`tab ${tab === 'aliases' ? 'active' : ''}`} onClick={() => setTab('aliases')}>
+          Aliases
+        </button>
         <button className={`tab ${tab === 'admins' ? 'active' : ''}`} onClick={() => setTab('admins')}>
           Administrators
+        </button>
+        <button className={`tab ${tab === 'ai' ? 'active' : ''}`} onClick={() => setTab('ai')}>
+          AI access
         </button>
         <button className={`tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
           Access log
@@ -147,8 +156,12 @@ export default function Admin({ me }) {
               ))}
             </div>
           )
+      ) : tab === 'aliases' ? (
+        <AliasesTab boxes={boxes || []} />
       ) : tab === 'admins' ? (
         <AdminsTab canManage={Boolean(me?.can_manage_admins)} />
+      ) : tab === 'ai' ? (
+        <AiAccessTab />
       ) : (
         <div className="card" style={{ overflow: 'hidden' }}>
           {audit === null ? <p className="muted" style={{ padding: 16 }}>Loading…</p>
@@ -180,6 +193,340 @@ export default function Admin({ me }) {
       {grantsFor && <GrantsModal box={grantsFor} onClose={() => { setGrantsFor(null); load(); }} />}
       {editing && <EditMailbox box={editing} onClose={() => setEditing(null)}
         onSaved={() => { setEditing(null); load(); }} />}
+    </div>
+  );
+}
+
+function AiAccessTab() {
+  const [sendEnabled, setSendEnabled] = useState(false);
+  const [users, setUsers] = useState([]);
+  const [query, setQuery] = useState('');
+  const [searched, setSearched] = useState(false);
+  const [person, setPerson] = useState(null);
+  const [eligible, setEligible] = useState(null);
+  const [selected, setSelected] = useState([]);
+  const [dailyLimit, setDailyLimit] = useState(5);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [inviteText, setInviteText] = useState('');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const inviteRequest = useRef(0);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState('');
+  const load = useCallback(async () => {
+    const result = await adminListMcpGrants();
+    if (result.error) { setError(result.error); return; }
+    setSendEnabled(Boolean(result.send_enabled));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!person) { setEligible(null); setSelected([]); return; }
+    let current = true;
+    setEligible(null);
+    adminMcpEligibleUser(person.id).then((result) => {
+      if (!current) return;
+      if (result.error) { setError(result.error); setEligible([]); return; }
+      const list = asList(result);
+      setEligible(list);
+      setSelected(list.map((box) => box.id));
+      setDailyLimit(list.find((box) => box.role)?.daily_send_limit || 5);
+    });
+    return () => { current = false; };
+  }, [person]);
+  const label = (user) => user.name || `${user.first_name || ''} ${user.last_name || ''}`.trim()
+    || user.username || user.email;
+  const search = async (event) => {
+    event.preventDefault();
+    setError(''); setSearched(false); setBusy(true);
+    const result = await adminMcpSearchAccounts(query.trim());
+    setBusy(false); setSearched(true);
+    if (result.error) { setError(result.error); setUsers([]); }
+    else setUsers(asList(result));
+  };
+  const save = async (event) => {
+    event.preventDefault();
+    if (!person || (!selected.length && !eligible?.some((box) => box.role))) return;
+    setError(''); setMessage(''); setBusy(true);
+    const failures = [];
+    for (const mailbox of selected) {
+      const existing = eligible.find((box) => box.id === mailbox);
+      const existingRole = existing?.role;
+      const result = await adminSetMcpGrant({
+        mailbox, user: person.id,
+        role: sendEnabled || existingRole === 'sender' ? 'sender' : 'composer',
+        daily_send_limit: sendEnabled ? dailyLimit : existing?.daily_send_limit || 5,
+      });
+      if (result.error) failures.push(result.error);
+    }
+    if (!failures.length) {
+      for (const box of eligible.filter((item) => item.role && !selected.includes(item.id))) {
+        const result = await adminRemoveMcpGrant(box.id, person.id);
+        if (result.error) failures.push(result.error);
+      }
+    }
+    setBusy(false);
+    if (failures.length) setError(`${failures.length} mailbox grant(s) failed: ${failures[0]}`);
+    else setMessage(`AI access saved for ${label(person)}.`);
+    setInviteText('');
+    inviteRequest.current += 1;
+    setInviteBusy(false);
+    load();
+    const refreshed = await adminMcpEligibleUser(person.id);
+    if (!refreshed.error) setEligible(asList(refreshed));
+  };
+  const remove = async (row) => {
+    if (!window.confirm(`Revoke AI access for ${label(person)} on ${row.mailbox_address}?`)) return;
+    const result = await adminRemoveMcpGrant(row.mailbox, row.user);
+    if (result.error) setError(result.error);
+    else {
+      setMessage('AI access removed.');
+      setInviteText('');
+      inviteRequest.current += 1;
+      setInviteBusy(false);
+      load();
+      const refreshed = await adminMcpEligibleUser(person.id);
+      if (!refreshed.error) setEligible(asList(refreshed));
+    }
+  };
+  const current = (eligible || []).filter((box) => box.role).map((box) => ({
+    mailbox: box.id, mailbox_address: box.address, user: person?.id,
+    role: box.role, daily_send_limit: box.daily_send_limit,
+  }));
+  const generateInvite = async () => {
+    setError(''); setInviteBusy(true);
+    const requestId = ++inviteRequest.current;
+    const result = await adminMcpSetupInvite(person.id);
+    if (requestId !== inviteRequest.current) return;
+    setInviteBusy(false);
+    if (result.error) { setError(result.error); return; }
+    setCopied(false);
+    setCopyError('');
+    setInviteText(formatMcpInvite(result));
+  };
+  return <div style={{ display: 'grid', gap: 16 }}>
+    <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+      Choose a person and their mailboxes. One save grants AI access to read, draft and, when sending is enabled, send messages and campaigns within the daily limit.
+      {sendEnabled ? null : ' Sending is paused system-wide, so new grants will be read and draft only.'}
+      {' '}<a href="/mcp/setup#admin" style={{ color: 'var(--info)', textDecoration: 'underline' }}>
+        Administrator steps
+      </a>
+    </div>
+    <div style={{ maxWidth: 460 }}>
+      <label className="eyebrow" htmlFor="ai-account-search">Account</label>
+      {person ? <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0' }}>
+        <Avatar name={label(person)} email={person.email} size={30} />
+        <strong style={{ flex: 1, fontSize: 13 }}>{label(person)}</strong>
+        <button className="btn btn-sm" type="button" onClick={() => {
+          inviteRequest.current += 1;
+          setInviteBusy(false);
+          setPerson(null); setEligible(null); setQuery(''); setUsers([]); setSearched(false);
+          setMessage('');
+          setInviteText('');
+        }}>Change</button>
+      </div> : <>
+        <form onSubmit={search} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+          <span className="search-field" style={{ flex: 1, minWidth: 0 }}>
+            <Search size={15} />
+            <input id="ai-account-search" value={query} onChange={(event) => {
+              setQuery(event.target.value); setUsers([]); setSearched(false);
+            }} placeholder="Search name or email" autoComplete="off" />
+          </span>
+          <button className="btn btn-sm" type="submit" disabled={busy || query.trim().length < 2}>
+            <Search size={14} /> Search
+          </button>
+        </form>
+        {users.length > 0 && <div className="card" style={{ marginTop: 6, overflow: 'hidden' }}>
+          {users.map((user) => <button key={user.id} type="button" className="nav-item"
+            onClick={() => { inviteRequest.current += 1; setInviteBusy(false); setPerson(user); setEligible(null); setQuery(''); setUsers([]); setError(''); setMessage(''); setInviteText(''); }}
+            style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10,
+              padding: '9px 12px', textAlign: 'left' }}>
+            <Avatar name={label(user)} email={user.email} size={28} />
+            <span style={{ minWidth: 0 }}>
+              <strong style={{ display: 'block', fontSize: 13 }} className="truncate">{label(user)}</strong>
+              <span className="muted truncate" style={{ display: 'block', fontSize: 12 }}>
+                {user.email || user.username}
+              </span>
+            </span>
+          </button>)}
+        </div>}
+        {searched && !users.length && !error && <p className="muted" style={{ fontSize: 12 }}>
+          No matching account.
+        </p>}
+      </>}
+    </div>
+    {person && eligible === null && <p className="muted">Loading mailboxes...</p>}
+    {person && eligible?.length === 0 && <p className="muted">
+      This account has no active mailboxes it can open. Add normal mailbox access first.
+    </p>}
+    {person && eligible?.length > 0 && <form onSubmit={save} style={{ display: 'grid', gap: 14 }}>
+      <div className="eyebrow">Mailboxes AI may use</div>
+      <div className="card" style={{ overflow: 'hidden' }}>
+        {eligible.map((box) => <label key={box.id} style={{ display: 'flex', alignItems: 'center',
+          gap: 10, padding: '10px 14px', borderBottom: '1px solid var(--line-soft)' }}>
+          <input type="checkbox" checked={selected.includes(box.id)} onChange={(event) =>
+            setSelected((ids) => event.target.checked ? [...ids, box.id]
+              : ids.filter((id) => id !== box.id))} />
+          <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{box.address}</span>
+          {box.role && <span className="chip chip-default">Allowed</span>}
+        </label>)}
+      </div>
+      {sendEnabled && <label style={{ display: 'grid', gap: 6, maxWidth: 180, fontSize: 13 }}>
+        AI sends per day
+        <input type="number" min="1" max="200" step="1" value={dailyLimit}
+          onChange={(event) => setDailyLimit(Number(event.target.value))} />
+      </label>}
+      <button className="btn btn-primary"
+        disabled={busy || (sendEnabled && (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 200))
+          || (!selected.length && !eligible.some((box) => box.role))} type="submit"
+        style={{ justifySelf: 'start' }}>
+        {busy ? <Loader2 size={15} className="spin" /> : <Shield size={15} />}
+        {busy ? 'Saving...' : 'Save AI access'}
+      </button>
+    </form>}
+    <ErrorNotice>{error}</ErrorNotice>
+    {message && <p role="status" style={{ color: 'var(--ok)', margin: 0 }}>{message}</p>}
+    {person && current.length > 0 && <div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
+        <h2 style={{ fontSize: 15, margin: 0, flex: 1 }}>Current AI access</h2>
+        <button className="btn btn-sm" type="button" onClick={generateInvite} disabled={inviteBusy || busy}>
+          {inviteBusy ? <Loader2 size={14} className="spin" /> : <Share2 size={14} />}
+          Generate setup
+        </button>
+      </div>
+      <div className="card" style={{ overflow: 'hidden' }}>
+        {current.map((row) => <div key={`${row.mailbox}-${row.user}`} style={{
+            display: 'flex', alignItems: 'center', gap: 12, padding: '10px 16px',
+            borderBottom: '1px solid var(--line-soft)', flexWrap: 'wrap',
+          }}>
+            <span style={{ flex: 1, minWidth: 180, fontSize: 12, color: 'var(--muted)' }}>
+              {row.mailbox_address}</span>
+            <span className="chip chip-default">{row.role === 'sender' ? 'Read, draft & send'
+              : row.role === 'composer' ? 'Read & draft' : 'Read only'}</span>
+            {row.role === 'sender' && <span style={{ fontSize: 12 }}>{row.daily_send_limit}/day</span>}
+            <button className="icon-btn" type="button" aria-label={`Revoke ${row.mailbox_address}`}
+              title="Revoke AI access" onClick={() => remove(row)}><UserMinus size={15} /></button>
+          </div>)}
+      </div>
+    </div>}
+    {inviteText && <div className="overlay" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) setInviteText('');
+    }}>
+      <div className="modal modal-sm" role="dialog" aria-modal="true" aria-label="Share TIES Mail setup"
+        style={{ width: 'min(620px, calc(100vw - 24px))' }}>
+        <div className="modal-head">
+          <span style={{ flex: 1 }}>Share TIES Mail setup</span>
+          <button className="icon-btn" type="button" aria-label="Close" onClick={() => setInviteText('')}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="modal-body" style={{ display: 'grid', gap: 12 }}>
+          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+            Check the recipient before sharing. This is setup information, not automatic ChatGPT installation.
+          </p>
+          <textarea className="field" readOnly value={inviteText} aria-label="Setup instructions"
+            style={{ width: '100%', minHeight: 290, resize: 'vertical', fontSize: 12 }} />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button className="btn btn-primary" type="button" onClick={async () => {
+              try { await navigator.clipboard.writeText(inviteText); setCopied(true); setCopyError(''); }
+              catch { setCopyError('Clipboard unavailable. Select the setup text to copy it.'); }
+            }}><Copy size={14} /> {copied ? 'Copied' : 'Copy setup'}</button>
+            {typeof navigator.share === 'function' && <button className="btn" type="button"
+              onClick={() => navigator.share({ title: 'TIES Mail setup', text: inviteText })
+                .catch(() => {})}><Share2 size={14} /> Share</button>}
+          </div>
+          {copyError && <p role="alert" style={{ color: 'var(--danger)', margin: 0, fontSize: 12 }}>
+            {copyError}
+          </p>}
+        </div>
+      </div>
+    </div>}
+  </div>;
+}
+
+function AliasesTab({ boxes }) {
+  const [aliases, setAliases] = useState(null);
+  const [mailbox, setMailbox] = useState('');
+  const [address, setAddress] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const result = await adminListAliases();
+    if (result.error) { setError(result.error); setAliases([]); return; }
+    setAliases(asList(result));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const create = async (event) => {
+    event.preventDefault();
+    setError('');
+    setBusy(true);
+    const local = address.trim().toLowerCase().split('@')[0];
+    const result = await adminCreateAlias({
+      address: `${local}@mail.tiesverse.com`, mailbox,
+      display_name: displayName.trim(),
+    });
+    setBusy(false);
+    if (result.error) { setError(result.error); return; }
+    setAddress(''); setDisplayName(''); load();
+  };
+
+  const toggle = async (alias) => {
+    if (alias.is_active && !window.confirm(`Disable ${alias.address}? It will stop receiving and sending mail.`)) return;
+    const result = await adminUpdateAlias(alias.id, { is_active: !alias.is_active });
+    if (result.error) { setError(result.error); return; }
+    load();
+  };
+
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <form onSubmit={create} style={{ display: 'flex', alignItems: 'end', gap: 10, flexWrap: 'wrap' }}>
+        <label style={{ display: 'grid', gap: 6 }}>
+          <span className="eyebrow">Alias address</span>
+          <input className="field" value={address} onChange={(e) => setAddress(e.target.value)}
+            placeholder="press" required />
+        </label>
+        <label style={{ display: 'grid', gap: 6 }}>
+          <span className="eyebrow">Delivers to</span>
+          <select className="field" value={mailbox} onChange={(e) => setMailbox(e.target.value)} required>
+            <option value="">Choose mailbox</option>
+            {boxes.filter((box) => box.is_active && !box.is_archived).map((box) => (
+              <option key={box.id} value={box.id}>{box.address}</option>
+            ))}
+          </select>
+        </label>
+        <label style={{ display: 'grid', gap: 6 }}>
+          <span className="eyebrow">Sender name</span>
+          <input className="field" value={displayName} onChange={(e) => setDisplayName(e.target.value)}
+            placeholder="Optional" />
+        </label>
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          <Plus size={15} /> Add alias
+        </button>
+      </form>
+      <ErrorNotice onRetry={load}>{error}</ErrorNotice>
+      {aliases === null ? <p className="muted">Loading...</p> : aliases.length === 0 ? (
+        <EmptyState title="No aliases yet">Add an address that delivers into an existing mailbox.</EmptyState>
+      ) : (
+        <div className="card" style={{ overflow: 'hidden' }}>
+          {aliases.map((alias) => (
+            <div key={alias.id} style={{ display: 'flex', alignItems: 'center', gap: 12,
+              padding: '12px 16px', borderBottom: '1px solid var(--line-soft)', flexWrap: 'wrap' }}>
+              <div style={{ flex: 1, minWidth: 200 }}>
+                <strong>{alias.address}</strong>
+                <div style={{ color: 'var(--muted)', fontSize: 12 }}>
+                  {alias.mailbox_address}{alias.display_name ? ` · ${alias.display_name}` : ''}
+                </div>
+              </div>
+              <button className="btn btn-sm" onClick={() => toggle(alias)}>
+                {alias.is_active ? 'Disable' : 'Enable'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

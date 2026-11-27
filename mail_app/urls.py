@@ -3,9 +3,11 @@ from rest_framework.routers import SimpleRouter
 
 from .views import (
     MailAdminRoleView,
+    MailMcpGrantView,
+    MailMcpSetupInviteView,
     MailAttachmentDetailView, MailAttachmentUploadView, MailAuditLogView,
     MailBulkJobActionView, MailBulkJobDetailView, MailBulkJobListView,
-    MailboxAdminViewSet, MailboxAvatarView, MailboxGrantView, MailboxPasswordView,
+    MailboxAdminViewSet, MailboxAliasAdminViewSet, MailboxAvatarView, MailboxGrantView, MailboxPasswordView,
     MailCountsView, MailDraftDetailView, MailDraftListView,
     MailMessageCancelView, MailMessageDetailView, MailMessageFlagsView,
     MailMessageListView, MailMessageReleaseView, MailNoteView, MailSendView,
@@ -17,6 +19,7 @@ from .tasks_api import MailAssignableView, MailMessageTaskView
 # trailing_slash=True to match the admin's apiClient (withSlash appends a slash).
 router = SimpleRouter(trailing_slash=True)
 router.register(r'admin/mailboxes', MailboxAdminViewSet, basename='mail-admin-mailbox')
+router.register(r'admin/aliases', MailboxAliasAdminViewSet, basename='mail-admin-alias')
 
 urlpatterns = [
     # mailbox users
@@ -63,6 +66,8 @@ urlpatterns = [
     # who may administer mail at all — reading is open to admins, changing it
     # is portal-superuser only (enforced in the view)
     path('admin/admins/', MailAdminRoleView.as_view(), name='mail-admins'),
+    path('admin/mcp-grants/', MailMcpGrantView.as_view(), name='mail-mcp-grants'),
+    path('admin/mcp-setup-invite/', MailMcpSetupInviteView.as_view(), name='mail-mcp-setup-invite'),
 
     *router.urls,
 ]

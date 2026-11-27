@@ -125,6 +125,30 @@ class Mailbox(models.Model):
         return f'{name} <{self.address}>' if name else self.address
 
 
+class MailboxAlias(models.Model):
+    """An extra address that receives into, and may send from, one mailbox."""
+
+    address = models.CharField(max_length=255, unique=True, db_index=True,
+                               validators=[address_validator])
+    mailbox = models.ForeignKey(Mailbox, on_delete=models.PROTECT, related_name='aliases')
+    display_name = models.CharField(max_length=120, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        db_constraint=False, related_name='+',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'mailbox_aliases'
+        ordering = ['address']
+        indexes = [models.Index(fields=['mailbox', 'is_active'])]
+
+    def __str__(self):
+        return f'{self.address} -> {self.mailbox.address}'
+
+
 class MailboxGrant(models.Model):
     """Gives a portal user access to a SHARED mailbox."""
 
@@ -149,11 +173,35 @@ class MailboxGrant(models.Model):
         return f'{self.user_id} → {self.mailbox_id}'
 
 
+class MailMcpGrant(models.Model):
+    """Explicit AI-client permission; never substitutes for mailbox access."""
+
+    ROLE_CHOICES = [
+        ('reader', 'Read only'),
+        ('composer', 'Read and draft'),
+        ('sender', 'Read, draft and send bounded messages and campaigns'),
+    ]
+    mailbox = models.ForeignKey(Mailbox, on_delete=models.CASCADE, related_name='mcp_grants')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             db_constraint=False, related_name='+')
+    role = models.CharField(max_length=10, choices=ROLE_CHOICES, default='reader')
+    daily_send_limit = models.PositiveSmallIntegerField(default=5)
+    granted_by_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                        null=True, blank=True, db_constraint=False, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'mail_mcp_grants'
+        constraints = [models.UniqueConstraint(fields=['mailbox', 'user'], name='uniq_mail_mcp_grant')]
+
+
 class MailMessage(models.Model):
     """A single sent or received message belonging to one mailbox."""
 
     mailbox = models.ForeignKey(Mailbox, on_delete=models.CASCADE, related_name='messages')
     direction = models.CharField(max_length=3, choices=DIRECTION_CHOICES)
+    from_address = models.CharField(max_length=255, blank=True, default='')
 
     peer = models.CharField(max_length=255, blank=True)      # the other party
     to = models.JSONField(default=list, blank=True)
@@ -179,6 +227,10 @@ class MailMessage(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
         db_constraint=False, related_name='+',
     )
+
+    mcp_origin = models.BooleanField(default=False)
+    mcp_send_key = models.CharField(max_length=64, null=True, blank=True, unique=True)
+    mcp_payload_hash = models.CharField(max_length=64, blank=True, default='')
 
     read_at = models.DateTimeField(null=True, blank=True)
     is_deleted = models.BooleanField(default=False)          # soft delete → Trash
@@ -243,6 +295,17 @@ class MailAuditLog(models.Model):
         ('granted_admin', 'Made someone a mail administrator'),
         ('revoked_admin', 'Removed mail administration'),
         ('updated_mailbox_owner', 'Reassigned a mailbox'),
+        ('mcp_read_message', 'MCP read a message'),
+        ('mcp_created_draft', 'MCP created a draft'),
+        ('mcp_created_bulk_draft', 'MCP created a bulk draft'),
+        ('mcp_granted_access', 'Granted MCP access'),
+        ('mcp_revoked_access', 'Revoked MCP access'),
+        ('mcp_queued_send', 'MCP queued a message'),
+        ('mcp_started_bulk', 'MCP started a bulk send'),
+        ('mcp_canceled_bulk', 'MCP canceled a bulk send'),
+        ('created_alias', 'Created alias'),
+        ('updated_alias', 'Updated alias'),
+        ('disabled_alias', 'Disabled alias'),
     ]
 
     actor_user = models.ForeignKey(
@@ -276,6 +339,7 @@ class MailDraft(models.Model):
     does not leave a trail of near-identical rows behind.
     """
     mailbox = models.ForeignKey(Mailbox, on_delete=models.CASCADE, related_name='drafts')
+    from_address = models.CharField(max_length=255, blank=True, default='')
     to = models.JSONField(default=list, blank=True)
     cc = models.JSONField(default=list, blank=True)
     bcc = models.JSONField(default=list, blank=True)
@@ -413,6 +477,7 @@ class MailBulkJob(models.Model):
     ]
 
     mailbox = models.ForeignKey(Mailbox, on_delete=models.CASCADE, related_name='bulk_jobs')
+    from_address = models.CharField(max_length=255, blank=True, default='')
     name = models.CharField(max_length=200, blank=True)
     subject = models.CharField(max_length=500)
     body_text = models.TextField(blank=True)
@@ -431,6 +496,7 @@ class MailBulkJob(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
         db_constraint=False, related_name='+',
     )
+    mcp_origin = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     finished_at = models.DateTimeField(null=True, blank=True)

@@ -69,6 +69,8 @@ export default function Login({ onSignedIn }) {
 
           <p className="login-help">
             <a href="https://admin.tiesverse.com/forgot-password">Forgot password?</a>
+            {' · '}
+            <a href="/mcp/setup">About AI access</a>
           </p>
         </form>
       </div>
