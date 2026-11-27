@@ -2059,57 +2059,6 @@ function EmailsTab({ item, showToast }) {
             <strong>This email is unavailable.</strong>
             <span>Its template is missing from Email Designer. Ask an administrator to add it before previewing, testing, or sending.</span>
           </div>
-        ) : recipMode === 'master' ? (
-          <div style={{ marginBottom: 14 }}>
-            <div style={S.row}>
-              {[
-                ['master_sheet', 'Not yet registered',
-                 masterCounts.not_registered,
-                 'Everyone on the list except people already signed up for this webinar'],
-                ['master_sheet_all', 'Everyone on the list',
-                 masterCounts.all_active,
-                 'All active contacts, including people who already registered'],
-              ].map(([v, l, n, hint]) => (
-                <div key={v} style={S.aud(audience === v)} onClick={() => setAudience(v)}>
-                  <div style={S.audN}>{l}</div>
-                  <div style={S.audL}>
-                    {n == null ? 'counting…' : `${n} recipient${n !== 1 ? 's' : ''}`}
-                  </div>
-                  <div style={{ ...S.audL, marginTop: 4, fontSize: 11, opacity: .75 }}>{hint}</div>
-                </div>
-              ))}
-            </div>
-
-            {/* An interrupted send leaves the audience split in two. Say which
-                is which, so re-running is an informed click rather than a
-                gamble on whether people get it twice. */}
-            {masterCounts.already_sent > 0 && (
-              <div style={{ marginTop: 10, padding: '10px 14px', borderRadius: 10,
-                            background: '#fff8ee', border: '1px solid #f2d9b0', fontSize: 12.5 }}>
-                <strong style={{ color: '#8a5a00' }}>
-                  {masterCounts.already_sent} already received this email for this webinar
-                </strong>
-                {typeof masterCounts.remaining === 'number' && (
-                  <> &middot; <strong style={{ color: '#0f766e' }}>
-                    {masterCounts.remaining} still to go
-                  </strong></>
-                )}
-                <div style={{ marginTop: 3, color: '#7a6a55' }}>
-                  Sending again skips the ones already done and mails only the rest.
-                  A different webinar always starts fresh.
-                </div>
-              </div>
-            )}
-            <p className="ww-tab-hint" style={{ margin: '10px 0 0' }}>
-              One mail per person, however many times they registered.
-              {masterCounts.suppressed
-                ? ` ${masterCounts.suppressed} unsubscribed or bad address${masterCounts.suppressed === 1 ? '' : 'es'} already excluded.`
-                : ''}
-              {masterCounts.already_registered
-                ? ` ${masterCounts.already_registered} already registered for this one.`
-                : ''}
-            </p>
-          </div>
         ) : (
           <>
             <div className="ww-email-recipient-box">

@@ -3284,58 +3284,6 @@ def _marketing_suppression_reason(email):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 @require_webinar_cap('send_emails')
-def webinar_email_preview(request):
-    """Render a template exactly as the broadcast would, without sending.
-
-    The screen used to substitute tokens in JavaScript with its own sample
-    values, so any token it did not know about — every {{webinar_*}} one —
-    survived into the preview and showed as a blank line. Rendering here means
-    the preview is built by the same code that builds the real mail, so the two
-    cannot drift apart again.
-
-    Body: { event_key, event_title, template_key, subject?, extra_context? }
-    """
-    from config.email_templates import get_template, render_tokens, variable_defaults
-    from config.webinar_vars import webinar_context
-
-    data = request.data or {}
-    template_key = str(data.get('template_key') or '').strip()
-    tpl = get_template(template_key) if template_key else None
-    if tpl is None:
-        return Response({'error': 'Unknown template.'}, status=400)
-
-    event_key = str(data.get('event_key') or '').strip()
-    event_title = str(data.get('event_title') or '').strip()
-    extra = data.get('extra_context') or {}
-
-    # Same precedence as the send: webinar auto -> declared defaults -> typed.
-    ctx = {
-        **webinar_context(event_key or event_title),
-        **variable_defaults(getattr(tpl, 'variables', None)),
-        'name': str(data.get('sample_name') or 'Aarav Sharma'),
-        'topic': event_title, 'event_title': event_title,
-    }
-    for k, v in extra.items():
-        if str(v or '').strip():
-            ctx[str(k)] = v
-
-    # An invitation must never show the joining link, matching the send rule.
-    _INVITE_LIKE = ('invite', 'invitation', 'promo', 'announce', 'broadcast')
-    if any(w in template_key.lower() for w in _INVITE_LIKE):
-        ctx['join_link'] = ''
-
-    subject_src = str(data.get('subject') or '').strip() or tpl.subject
-    return Response({
-        'subject': render_tokens(subject_src, ctx),
-        'html': render_tokens(tpl.body_html, ctx),
-        # So the screen can show what was resolved and what stayed empty.
-        'resolved': {k: v for k, v in ctx.items() if k.startswith('webinar_')},
-    })
-
-
-@api_view(['POST'])
-@permission_classes([IsAuthenticated])
-@require_webinar_cap('send_emails')
 def webinar_broadcast(request):
     """
     Bulk-email a webinar's registrants using an admin email template.
@@ -4899,7 +4847,6 @@ def webinar_access_admin(request):
         eligible = [member for member in eligible if _in_portal_dept(member, portal_kind)]
     eligible_ids = {member.id for member in eligible}
     if request.method == 'GET':
-        from .webinar_access import _in_portal_dept
         rows = [{
             'member_id': wa.member_id,
             'member_name': (wa.member.candidate_name if wa.member_id else ''),
