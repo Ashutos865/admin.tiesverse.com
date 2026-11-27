@@ -1,18 +1,14 @@
 import cloudinary
 import cloudinary.api
 import cloudinary.uploader
-from django.conf import settings
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
 
-# Initialize Cloudinary configuration using settings
-cloudinary.config(
-    cloud_name=settings.CLOUDINARY_STORAGE.get('CLOUD_NAME'),
-    api_key=settings.CLOUDINARY_STORAGE.get('API_KEY'),
-    api_secret=settings.CLOUDINARY_STORAGE.get('API_SECRET')
-)
+
+def _can_manage_assets(user):
+    return bool(user.is_authenticated and user.is_superuser)
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
@@ -20,6 +16,8 @@ def cloudinary_list_images(request):
     """
     List uploaded assets in the 'admin_assets' folder from Cloudinary library.
     """
+    if not _can_manage_assets(request.user):
+        return Response({"error": "Not authorized to manage assets."}, status=status.HTTP_403_FORBIDDEN)
     try:
         result = cloudinary.api.resources(
             type="upload",
@@ -37,9 +35,14 @@ def cloudinary_delete_image(request):
     """
     Delete an asset from Cloudinary using its public_id.
     """
+    if not _can_manage_assets(request.user):
+        return Response({"error": "Not authorized to manage assets."}, status=status.HTTP_403_FORBIDDEN)
     public_id = request.data.get('public_id')
     if not public_id:
         return Response({"error": "public_id is required"}, status=status.HTTP_400_BAD_REQUEST)
+    if (not isinstance(public_id, str) or not public_id.startswith('admin_assets/')
+            or len(public_id) > 255 or any(part in ('', '.', '..') for part in public_id.split('/'))):
+        return Response({"error": "Invalid asset id."}, status=status.HTTP_400_BAD_REQUEST)
     try:
         result = cloudinary.uploader.destroy(public_id)
         if result.get('result') == 'ok' or result.get('result') == 'not found':

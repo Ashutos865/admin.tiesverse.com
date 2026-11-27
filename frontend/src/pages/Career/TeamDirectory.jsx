@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { getOnboardingList, getHRDepartments, verifyOnboarding, addTeamMember, issueCertificate, sendCertificateEmail, getEmailTemplates, fetchDocBlobUrl, viewDoc, getWorkSessions } from '../../apiClient';
+import { createPortal } from 'react-dom';
+import { getOnboardingList, getHRDepartments, verifyOnboarding, addTeamMember, issueCertificate, sendCertificateEmail, getEmailTemplates, fetchDocBlobUrl, viewDoc, getWorkSessions, getMemberIdentityHistory, previewMemberCrewId, setMemberCrewId } from '../../apiClient';
 import GenerateCertModal from './GenerateCertModal';
 import { previewTemplate } from '../../lib/emailPreview';
 import { usePermissions } from '../../context/PermissionContext';
@@ -100,7 +101,7 @@ function PhotoAvatar({ member, size = 44, textSize = '0.9375rem' }) {
             background: `color-mix(in srgb, ${color} 16%, var(--surface-container-low))`,
             border: `2px solid color-mix(in srgb, ${color} 28%, transparent)`,
             display: 'grid', placeItems: 'center',
-            fontSize: textSize, fontWeight: 800, color, fontFamily: 'Hanken Grotesk, sans-serif',
+            fontSize: textSize, fontWeight: 800, color, fontFamily: "'Google Sans', sans-serif",
         }}>
             {initials(member.candidate_name)}
         </div>
@@ -168,7 +169,7 @@ function MemberRow({ member, onClick, isLast }) {
             {/* Name + role */}
             <div style={{ minWidth: 0, flex: '1 1 160px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                    <span style={{ fontWeight: 800, fontSize: '0.9rem', color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 160 }}>
+                    <span style={{ fontWeight: 800, fontSize: '0.9rem', color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif", whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 160 }}>
                         {member.candidate_name}
                     </span>
                     {meta.type && (
@@ -176,9 +177,23 @@ function MemberRow({ member, onClick, isLast }) {
                             {meta.type}
                         </span>
                     )}
+                    {(member.internship_status === 'active' || member.internship_status === 'ended_awaiting') && (
+                        <TermBadge label="Internship" endsOn={member.internship_ends_on} status={member.internship_status} />
+                    )}
+                    {member.internship_status !== 'active' && member.internship_status !== 'ended_awaiting'
+                        && member.probation_status === 'on_probation' && (
+                        <TermBadge label="Probation" endsOn={member.probation_ends_on} status={member.probation_status} />
+                    )}
                 </div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {member.role_offered || '—'}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 1, overflow: 'hidden' }}>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {member.role_offered || '—'}
+                    </span>
+                    {member.crew_id && (
+                        <span title="Crew ID" style={{ fontSize: '0.625rem', fontWeight: 700, fontFamily: 'ui-monospace, monospace', color: 'var(--primary)', background: 'color-mix(in srgb, var(--primary) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--primary) 18%, transparent)', padding: '1px 6px', borderRadius: 4, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                            {member.crew_id}
+                        </span>
+                    )}
                 </div>
             </div>
 
@@ -213,6 +228,163 @@ function MemberRow({ member, onClick, isLast }) {
 }
 
 // ── Profile Modal ──────────────────────────────────────────────────────────────
+
+// ── Crew ID identity: classes, statuses, and a colour for each status ──────────
+const IDENTITY_CLASSES = [
+    ['EMP', 'Employee'], ['INT', 'Intern'], ['TRN', 'Trainee'], ['CON', 'Contractor'],
+    ['FRL', 'Freelancer'], ['CNS', 'Consultant'], ['CLI', 'Client'], ['PRT', 'Partner'],
+    ['INS', 'Instructor'], ['GST', 'Guest'], ['ALM', 'Alumni'],
+];
+const STATUS_COLOR = {
+    ACTIVE: '#067a50', PENDING: '#b45309', SUSPENDED: '#b91c1c', EXPIRED: '#92400e',
+    OFFBOARDED: '#6b7280', ARCHIVED: '#6b7280', CANCELLED: '#6b7280',
+};
+const CLASS_LABEL = Object.fromEntries(IDENTITY_CLASSES);
+
+// HR-only panel to view/change a member's Crew ID identity class + account status,
+// with the full change history. `canEdit` gates the controls (HR/admin only).
+// Read-only identity panel: shows the Crew ID, current class + status, legacy id,
+// and the change history. Class is edited in Edit Member; status via Offboarding.
+function CrewIdEditor({ member, onUpdated, onClose }) {
+    const [open, setOpen] = useState(false);
+    const [value, setValue] = useState(member.crew_id || '');
+    const [preview, setPreview] = useState(null);   // {kind, message} | {error}
+    const [checking, setChecking] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [done, setDone] = useState(null);
+
+    // Debounced preview whenever the typed value changes.
+    useEffect(() => {
+        if (!open) return;
+        const v = (value || '').trim().toUpperCase();
+        if (!v || v === (member.crew_id || '').toUpperCase()) { setPreview(null); return; }
+        setChecking(true);
+        const t = setTimeout(() => {
+            previewMemberCrewId(member.id, v)
+                .then((r) => setPreview(r))
+                .catch(() => setPreview({ error: 'Could not check.' }))
+                .finally(() => setChecking(false));
+        }, 350);
+        return () => { clearTimeout(t); setChecking(false); };
+    }, [value, open, member.id, member.crew_id]);
+
+    const apply = async () => {
+        const v = (value || '').trim().toUpperCase();
+        if (!v) return;
+        setSaving(true);
+        const res = await setMemberCrewId(member.id, v);
+        setSaving(false);
+        if (res && res.error) { setPreview({ error: res.error }); return; }
+        setDone(res?.result?.message || 'Crew ID updated.');
+        // refresh the directory + close the modal shortly so the new IDs show
+        setTimeout(() => { onUpdated && onUpdated(); onClose && onClose(); }, 1100);
+    };
+
+    const kindColor = { assign: '#067a50', swap: '#b45309', swap_fresh: '#b45309', noop: 'var(--text-muted)' };
+
+    if (!open) {
+        return (
+            <button type="button" onClick={() => { setOpen(true); setValue(member.crew_id || ''); setPreview(null); setDone(null); }}
+                style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--primary)', background: 'none', border: '1px solid color-mix(in srgb, var(--primary) 30%, transparent)', padding: '3px 9px', borderRadius: 6, cursor: 'pointer' }}>
+                Edit Crew ID
+            </button>
+        );
+    }
+
+    return (
+        <div style={{ width: '100%', border: '1px dashed color-mix(in srgb, var(--primary) 40%, transparent)', borderRadius: 8, padding: 12, marginTop: 8, background: 'color-mix(in srgb, var(--primary) 4%, transparent)' }}>
+            <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--primary)', marginBottom: 8 }}>Superadmin · edit / swap Crew ID</div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input value={value} onChange={(e) => setValue(e.target.value.toUpperCase())} placeholder="CRW-A-0007" disabled={saving || !!done}
+                    style={{ flex: 1, fontFamily: 'ui-monospace, monospace', fontSize: 13, padding: '8px 10px', borderRadius: 7, border: '1px solid var(--outline-variant)', background: 'var(--surface-container-lowest)', color: 'var(--text-main)' }} />
+                <button type="button" onClick={apply} disabled={saving || !!done || !preview || preview.error || preview.kind === 'noop'}
+                    style={{ fontSize: 12.5, fontWeight: 700, color: '#fff', background: 'var(--primary)', border: 'none', padding: '8px 14px', borderRadius: 7, cursor: 'pointer', opacity: (saving || !!done || !preview || preview.error || preview.kind === 'noop') ? 0.5 : 1 }}>
+                    {saving ? 'Saving…' : 'Apply'}
+                </button>
+                <button type="button" onClick={() => { setOpen(false); setValue(member.crew_id || ''); setPreview(null); }} disabled={saving}
+                    style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-muted)', background: 'none', border: '1px solid var(--outline-variant)', padding: '8px 12px', borderRadius: 7, cursor: 'pointer' }}>
+                    Cancel
+                </button>
+            </div>
+            <div style={{ marginTop: 8, fontSize: 12, minHeight: 18 }}>
+                {done ? <span style={{ color: '#067a50', fontWeight: 700 }}>✓ {done}</span>
+                    : checking ? <span style={{ color: 'var(--text-muted)' }}>Checking…</span>
+                    : preview?.error ? <span style={{ color: '#b91c1c', fontWeight: 600 }}>{preview.error}</span>
+                    : preview ? <span style={{ color: kindColor[preview.kind] || 'var(--text-main)', fontWeight: 600 }}>{preview.kind === 'swap' || preview.kind === 'swap_fresh' ? '⇄ ' : ''}{preview.message}</span>
+                    : <span style={{ color: 'var(--text-muted)' }}>Type a Crew ID. If it's taken, the two members will swap.</span>}
+            </div>
+        </div>
+    );
+}
+
+function IdentityPanel({ member, onUpdated, onClose }) {
+    const [history, setHistory] = useState(null);
+    const { isSuperuser } = usePermissions();
+    const cls = member.identity_class || '';
+    const status = member.account_status || 'PENDING';
+
+    useEffect(() => {
+        let alive = true;
+        getMemberIdentityHistory(member.id)
+            .then((r) => { if (alive) setHistory(r?.history || []); })
+            .catch(() => { if (alive) setHistory([]); });
+        return () => { alive = false; };
+    }, [member.id]);
+
+    const labelStyle = { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--text-muted)', marginBottom: 4, display: 'block' };
+
+    return (
+        <div style={{ border: '1px solid var(--outline-variant)', borderRadius: 12, padding: 16, marginBottom: 16, background: 'var(--surface-container-lowest)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0, fontSize: 14, fontWeight: 800, color: 'var(--text-main)' }}>Identity</h3>
+                {member.crew_id && (
+                    <button type="button" title="Copy Crew ID" onClick={() => { try { navigator.clipboard.writeText(member.crew_id); } catch { /* */ } }}
+                        style={{ fontSize: 12, fontWeight: 700, fontFamily: 'ui-monospace, monospace', color: 'var(--primary)', background: 'color-mix(in srgb, var(--primary) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--primary) 20%, transparent)', padding: '2px 8px', borderRadius: 5, cursor: 'pointer' }}>
+                        {member.crew_id}
+                    </button>
+                )}
+                {!member.crew_id && <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>No Crew ID yet</span>}
+                {member.probation_status === 'on_probation' && <TermBadge label="Probation" endsOn={member.probation_ends_on} status={member.probation_status} />}
+                {(member.internship_status === 'active' || member.internship_status === 'ended_awaiting') && <TermBadge label="Internship" endsOn={member.internship_ends_on} status={member.internship_status} />}
+                {isSuperuser && <div style={{ marginLeft: 'auto' }}><CrewIdEditor member={member} onUpdated={onUpdated} onClose={onClose} /></div>}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
+                <div>
+                    <label style={labelStyle}>Identity class</label>
+                    <div style={{ fontSize: 13, color: 'var(--text-main)', fontWeight: 600 }}>{cls ? `${cls} — ${CLASS_LABEL[cls] || ''}` : '—'}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>Change via Edit Member</div>
+                </div>
+                <div>
+                    <label style={labelStyle}>Account status</label>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: STATUS_COLOR[status] || 'var(--text-main)' }}>{status}</span>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>Managed via Offboarding</div>
+                </div>
+            </div>
+
+            {member.legacy_id && <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 10 }}>Legacy ID: <code>{member.legacy_id}</code></div>}
+
+            {/* History timeline */}
+            <div>
+                <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--text-muted)', marginBottom: 6 }}>History</div>
+                {history === null ? (
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Loading…</div>
+                ) : history.length === 0 ? (
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No identity changes recorded.</div>
+                ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 160, overflowY: 'auto' }}>
+                        {history.map((h, i) => (
+                            <div key={i} style={{ fontSize: 12, color: 'var(--text-main)', borderLeft: '2px solid var(--outline-variant)', paddingLeft: 9 }}>
+                                <div>{h.note}</div>
+                                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{h.by} · {new Date(h.at).toLocaleString()}</div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
 
 function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
     const meta = parseMeta(member.hr_notes);
@@ -334,7 +506,7 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
 
                         <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 2 }}>
-                                <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 900, color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif' }}>
+                                <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 900, color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif" }}>
                                     {member.candidate_name}
                                 </h2>
                                 {meta.type && (
@@ -376,6 +548,11 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
 
                 {/* ── Body sections ── */}
                 <div style={{ padding: '0 28px 28px', display: 'flex', flexDirection: 'column', gap: 0 }}>
+
+                    {/* Crew ID identity — class, status + history. HR/admin can edit. */}
+                    <div style={{ paddingTop: 16 }}>
+                        <IdentityPanel member={member} onUpdated={onUpdated} onClose={onClose} />
+                    </div>
 
                     {/* Working Hours — compact per-day total (date + time only). Full
                         work detail + download lives behind "View full history". */}
@@ -448,7 +625,7 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
                             {[
                                 { key: 'aadhaar',    label: 'Aadhaar Card',    uploaded: member.has_aadhaar },
-                                { key: 'college_id', label: 'College / Inst. ID', uploaded: member.has_college_id },
+                                { key: 'college_id', label: 'College / Inst. ID (optional)', uploaded: member.has_college_id },
                                 { key: 'photo',      label: 'Profile Photo',   uploaded: member.has_photo },
                             ].map(({ key, label, uploaded }) => (
                                 <div key={key} style={{
@@ -603,13 +780,51 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
 
 // Full per-day work history — date + hours + everything the member did that day,
 // with a download. Opened from the compact Working Hours list.
-function WorkHistoryModal({ memberName, workDays, totalMinutes, fmtHM, onDownload, onClose }) {
+/* How long is left on a term, as a person would say it. Amber in the last
+   week, red once it is due — the same language the Probation & Terms page
+   uses, so the two screens never disagree. */
+export function daysLeft(dateStr) {
+    if (!dateStr) return null;
+    // Compare calendar days in IST, where the term was set. Using the reader's
+    // local midnight made a term ending today read as "ended 1 day ago" for
+    // anyone west of India.
+    const IST_OFFSET_MIN = 330;
+    const parts = String(dateStr).slice(0, 10).split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+    const endUTC = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+    const nowIST = new Date(Date.now() + IST_OFFSET_MIN * 60000);
+    const todayUTC = Date.UTC(nowIST.getUTCFullYear(), nowIST.getUTCMonth(), nowIST.getUTCDate());
+    return Math.round((endUTC - todayUTC) / 86400000);
+}
+
+export function TermBadge({ label, endsOn, status }) {
+    const n = daysLeft(endsOn);
+    if (n === null) return null;
+    const overdue = n <= 0;
+    const soon = n > 0 && n <= 7;
+    const tone = overdue ? { fg: '#b3261e', bg: 'rgba(179,38,30,.12)' }
+        : soon ? { fg: '#b45309', bg: 'rgba(217,119,6,.14)' }
+        : { fg: '#1d4ed8', bg: 'rgba(29,78,216,.10)' };
+    const text = status === 'ended_awaiting' ? `${label} ended — awaiting a decision`
+        : overdue ? (n === 0 ? `${label} ends today` : `${label} ended ${Math.abs(n)} ${Math.abs(n) === 1 ? 'day' : 'days'} ago`)
+        : `${label} · ${n} ${n === 1 ? 'day' : 'days'} left`;
     return (
+        <span title={`Ends ${new Date(endsOn + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`}
+            style={{ fontSize: 11.5, fontWeight: 700, color: tone.fg, background: tone.bg, padding: '2px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>
+            {text}
+        </span>
+    );
+}
+
+function WorkHistoryModal({ memberName, workDays, totalMinutes, fmtHM, onDownload, onClose }) {
+    // Portalled to <body>: the profile panel's backdrop-filter would otherwise
+    // make it the containing block, so this opened mid-scroll inside the panel.
+    return createPortal((
         <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 10300, background: 'rgba(15,20,25,0.72)', backdropFilter: 'blur(10px)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '24px 16px', overflowY: 'auto' }}>
             <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 640, background: 'var(--surface-container-lowest, var(--surface))', borderRadius: 16, border: '1px solid var(--outline-variant)', boxShadow: '0 24px 60px -20px rgba(0,0,0,0.5)', overflow: 'hidden' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
                     <div>
-                        <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif' }}>Work history — {memberName}</div>
+                        <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif" }}>Work history — {memberName}</div>
                         <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>{workDays.length} day{workDays.length === 1 ? '' : 's'} · {fmtHM(totalMinutes)} total</div>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
@@ -648,7 +863,7 @@ function WorkHistoryModal({ memberName, workDays, totalMinutes, fmtHM, onDownloa
                 </div>
             </div>
         </div>
-    );
+    ), document.body);
 }
 
 function ProfileSection({ title, icon, children }) {
@@ -656,7 +871,7 @@ function ProfileSection({ title, icon, children }) {
         <div style={{ paddingTop: 20, marginTop: 20, borderTop: '1px solid var(--outline-variant)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 12 }}>
                 <span style={{ color: 'var(--primary)' }}>{icon}</span>
-                <span style={{ fontSize: '0.8125rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{title}</span>
+                <span style={{ fontSize: '0.8125rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif", textTransform: 'uppercase', letterSpacing: '0.05em' }}>{title}</span>
             </div>
             {children}
         </div>
@@ -677,6 +892,7 @@ function EditModal({ member, departments, onClose, onSaved, allowSuperuser }) {
         role_offered:   member.role_offered   || '',
         portal_role:    member.portal_role    || 'member',
         member_type:    meta.type             || '',
+        identity_class: member.identity_class || '',
         notes:          meta.notes            || '',
         joining_date:   meta.joining_date     || (member.verified_at ? member.verified_at.slice(0, 10) : ''),
         assigned_departments: member.assigned_departments || [],
@@ -692,6 +908,7 @@ function EditModal({ member, departments, onClose, onSaved, allowSuperuser }) {
             candidate_name:       form.candidate_name,
             role_offered:         form.role_offered,
             portal_role:          form.portal_role,
+            identity_class:       form.identity_class,
             assigned_departments: form.assigned_departments,
             hr_notes:             serializeMeta(newMeta),
         });
@@ -704,7 +921,7 @@ function EditModal({ member, departments, onClose, onSaved, allowSuperuser }) {
         <div style={{ position: 'fixed', inset: 0, zIndex: 10100, background: 'rgba(15,20,25,0.72)', backdropFilter: 'blur(10px)', display: 'grid', placeItems: 'center', padding: 24 }}>
             <div style={{ background: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant)', borderRadius: 16, width: '100%', maxWidth: 520, maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 32px 80px rgba(0,0,0,0.22)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px', borderBottom: '1px solid var(--outline-variant)' }}>
-                    <strong style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif' }}>Edit Member</strong>
+                    <strong style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif" }}>Edit Member</strong>
                     <button onClick={onClose} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', color: 'var(--text-muted)', cursor: 'pointer', borderRadius: 8, width: 32, height: 32, display: 'grid', placeItems: 'center' }}><X size={14} /></button>
                 </div>
                 <div style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -722,6 +939,13 @@ function EditModal({ member, departments, onClose, onSaved, allowSuperuser }) {
                             <select style={{ ...F, cursor: 'pointer' }} value={form.member_type} onChange={e => setForm(f => ({ ...f, member_type: e.target.value }))}>
                                 <option value="">Select type…</option>
                                 {MEMBER_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                            </select>
+                        </div>
+                        <div>
+                            <Lbl>Identity Class</Lbl>
+                            <select style={{ ...F, cursor: 'pointer' }} value={form.identity_class} onChange={e => setForm(f => ({ ...f, identity_class: e.target.value }))}>
+                                <option value="">—</option>
+                                {IDENTITY_CLASSES.map(([c, l]) => <option key={c} value={c}>{c} — {l}</option>)}
                             </select>
                         </div>
                         <div><Lbl>Joining Date</Lbl><input type="date" style={F} value={form.joining_date} onChange={e => setForm(f => ({ ...f, joining_date: e.target.value }))} /></div>
@@ -895,7 +1119,7 @@ function AddModal({ departments, onClose, onAdded }) {
             <div style={{ background: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant)', borderRadius: 16, width: '100%', maxWidth: 540, maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 32px 80px rgba(0,0,0,0.22)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px', borderBottom: '1px solid var(--outline-variant)' }}>
                     <div>
-                        <strong style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif' }}>Add Team Member</strong>
+                        <strong style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif" }}>Add Team Member</strong>
                         <p style={{ margin: '2px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>Manually add someone who bypassed the onboarding flow.</p>
                     </div>
                     <button onClick={onClose} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', color: 'var(--text-muted)', cursor: 'pointer', borderRadius: 8, width: 32, height: 32, display: 'grid', placeItems: 'center', flexShrink: 0 }}><X size={14} /></button>
@@ -1078,7 +1302,7 @@ export default function TeamDirectory() {
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 24, overflowX: 'auto', paddingBottom: 2 }}>
                 {stats.map(({ label, value, accent }) => (
                     <div key={label} style={{ padding: '10px 16px', borderRadius: 10, flexShrink: 0, background: accent ? 'color-mix(in srgb, var(--primary) 7%, var(--surface-container-low))' : 'var(--surface-container-low)', border: accent ? '1px solid color-mix(in srgb, var(--primary) 20%, transparent)' : '1px solid var(--outline-variant)' }}>
-                        <div style={{ fontSize: '1.5rem', fontWeight: 900, color: accent ? 'var(--primary)' : 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif', lineHeight: 1 }}>{loading ? '—' : value}</div>
+                        <div style={{ fontSize: '1.5rem', fontWeight: 900, color: accent ? 'var(--primary)' : 'var(--text-main)', fontFamily: "'Google Sans', sans-serif", lineHeight: 1 }}>{loading ? '—' : value}</div>
                         <div style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.07em', marginTop: 3 }}>{label}</div>
                     </div>
                 ))}
@@ -1115,7 +1339,7 @@ export default function TeamDirectory() {
                             {/* Section header */}
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                                 <Building2 size={14} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                                <h2 style={{ margin: 0, fontSize: '0.9rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif' }}>{dept.name}</h2>
+                                <h2 style={{ margin: 0, fontSize: '0.9rem', fontWeight: 800, color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif" }}>{dept.name}</h2>
                                 <span style={{ fontSize: '0.625rem', fontWeight: 700, padding: '2px 8px', borderRadius: 10, background: 'color-mix(in srgb, var(--primary) 8%, transparent)', color: 'var(--primary)', flexShrink: 0 }}>
                                     {deptMembers.length} {deptMembers.length === 1 ? 'member' : 'members'}
                                 </span>

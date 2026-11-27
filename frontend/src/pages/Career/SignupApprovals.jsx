@@ -8,6 +8,7 @@ const ROLES = [
   ['advisory', 'Advisory'], ['hr', 'HR'], ['admin', 'Admin'], ['contractual', 'Contractual'],
 ];
 const STATUS_LABEL = { otp_pending: 'Awaiting email OTP', verified: 'Ready to approve' };
+const TERMS = [['', 'No fixed term'], ['1m', '1 month'], ['3m', '3 months'], ['6m', '6 months'], ['custom', 'Custom (days)']];
 
 export default function SignupApprovals() {
   const { hasPermission, isSuperuser } = usePermissions();
@@ -56,6 +57,8 @@ export default function SignupApprovals() {
     const res = await approveSignup(s.id, {
       portal_role: d.role || 'intern',
       assigned_departments: d.depts || [],
+      probation_days: d.probation === '' ? 0 : (d.probation ?? 15),
+      internship_days: (d.role || 'intern') === 'intern' ? (d.term === 'custom' ? (d.termDays || '') : (d.term || '')) : '',
     }).catch(() => ({ error: 'Failed' }));
     setBusy(null);
     if (res?.status === 'approved') load();
@@ -192,6 +195,17 @@ export default function SignupApprovals() {
                         {ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                       </select>
                     </label>
+                    <label style={S.lbl}>Probation (days)
+                      <input type="number" min="0" max="365" style={S.input} value={d.probation ?? 15} onChange={e => setField(s.id, 'probation', e.target.value === '' ? '' : Number(e.target.value))} />
+                    </label>
+                    {(d.role || 'intern') === 'intern' && (
+                      <label style={S.lbl}>Internship term
+                        <select style={S.input} value={d.term || ''} onChange={e => setField(s.id, 'term', e.target.value)}>
+                          {TERMS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                        </select>
+                        {d.term === 'custom' && <input type="number" min="1" max="730" style={{ ...S.input, marginTop: 6 }} placeholder="days" value={d.termDays || ''} onChange={e => setField(s.id, 'termDays', e.target.value)} />}
+                      </label>
+                    )}
                     <label style={S.lbl}>Department(s)
                       <select style={S.input} value="" onChange={e => { if (e.target.value) addDept(s.id, e.target.value); }}>
                         <option value="">+ Add department</option>

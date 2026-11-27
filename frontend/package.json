@@ -19,7 +19,8 @@
     "react-dom": "^19.2.6",
     "react-pdf": "^9.2.1",
     "react-router-dom": "^7.16.0",
-    "tiesverse-admin": "file:.."
+    "tiesverse-admin": "file:..",
+    "dompurify": "^3.4.17"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

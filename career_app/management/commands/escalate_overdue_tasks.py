@@ -1,21 +1,21 @@
-"""Nightly: email Advisory a digest of tasks that blew past their deadline.
+"""Nightly: email HR and super admins a digest of overdue tasks.
 
 A task is escalated ONCE (marked with overdue_escalated_at) when its due_date is
-in the past and it isn't Done/Cancelled — so Advisory is told the first night a
+in the past and it isn't Done/Cancelled — so HR is told the first night a
 task goes overdue, not every night after.
 
     manage.py escalate_overdue_tasks
 """
 from django.core.management.base import BaseCommand
-from django.conf import settings
 from django.utils import timezone
 
-from career_app.models import Task, OnboardingSubmission
+from career_app.models import Task
+from career_app.notification_recipients import hr_notice_recipients
 from config.email_utils import send_email, render_email
 
 
 class Command(BaseCommand):
-    help = 'Email Advisory about newly-overdue (past deadline, not Done) tasks.'
+    help = 'Email HR and super admins about newly overdue tasks.'
 
     def handle(self, *args, **opts):
         today = timezone.now().date()
@@ -39,22 +39,17 @@ class Command(BaseCommand):
             heading='Overdue tasks need attention',
             paragraphs=[f'{len(overdue)} task(s) have passed their deadline without being completed:'],
             info_rows=rows,
-            footer_note='Automated escalation from the TiesVerse task board.',
+            footer_note='Automated escalation from the Tiesverse task board.',
         )
-
-        emails = list(
-            OnboardingSubmission.objects.filter(status='verified', portal_role__in=['advisory', 'admin'])
-            .exclude(candidate_email='')
-            .values_list('candidate_email', flat=True)
-        )
-        fallback = getattr(settings, 'ADVISORY_ESCALATION_EMAIL', '') or getattr(settings, 'SES_FROM_EMAIL', '')
-        if not emails and fallback:
-            emails = [fallback]
 
         sent = 0
-        for em in dict.fromkeys(e.lower() for e in emails if e):
-            if send_email(em, f'[Advisory] {len(overdue)} overdue task(s)', html, text_body=text):
+        for _name, email in hr_notice_recipients():
+            if send_email(email, f'[HR] {len(overdue)} overdue task(s)', html, text_body=text, career_related=True):
                 sent += 1
+
+        if not sent:
+            self.stdout.write(self.style.WARNING('No eligible HR/super admin was notified; overdue tasks remain pending.'))
+            return
 
         # Mark escalated so we don't nag every night.
         now = timezone.now()
@@ -63,5 +58,5 @@ class Command(BaseCommand):
             t.save(update_fields=['overdue_escalated_at'])
 
         self.stdout.write(self.style.SUCCESS(
-            f'Escalated {len(overdue)} overdue task(s); notified {sent} advisor(s).'
+            f'Escalated {len(overdue)} overdue task(s); notified {sent} HR/super admin(s).'
         ))

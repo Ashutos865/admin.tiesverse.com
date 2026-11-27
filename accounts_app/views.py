@@ -1,3 +1,5 @@
+import logging
+
 from django.contrib.auth.models import User, Permission
 from django.db.models import Q
 from rest_framework import viewsets, permissions, views, response, status
@@ -8,8 +10,11 @@ from .serializers import (
     UserSerializer, PermissionSerializer, CustomTokenObtainPairSerializer,
     SettingSerializer, EmailTemplateSerializer, EmailCampaignSerializer,
     FeaturedContentSerializer, EmailDraftSerializer, EmailSendLogSerializer,
+    SelfProfileUpdateSerializer,
 )
 from .models import Setting, EmailTemplate, EmailCampaign, FeaturedContent, EmailDraft, EmailSendLog
+
+logger = logging.getLogger(__name__)
 
 
 # ── Permission classes ────────────────────────────────────────────────────────
@@ -18,6 +23,44 @@ class IsSuperUser(permissions.BasePermission):
     """Only superusers can access user/permission management."""
     def has_permission(self, request, view):
         return bool(request.user and request.user.is_superuser)
+
+
+class IsSuperUserOrWebinarMailer(permissions.BasePermission):
+    """Superusers, plus webinar staff who were granted 'send_emails'.
+
+    The Webinars & Workshops screen has a Send Emails tab that lists the
+    templates and the verified SES senders. Both endpoints were superuser-only,
+    so granting somebody "Send emails & certificates" in the Portal Access grid
+    gave them a tab whose template picker was permanently empty — and the
+    frontend swallows the 403 (`.catch(() => [])`), so it looked like there
+    were no templates rather than no access.
+
+    "Granted 'send_emails'" is deliberately the ONLY test, because
+    member_capabilities already resolves the whole hierarchy: a superuser, an
+    org admin (Admins/HR/Advisory), and the Webinar or Workshop department LEAD
+    all receive every capability automatically, while everyone else gets
+    exactly what the Portal Access grid gave them. Adding a separate "or is a
+    lead" branch here would duplicate that logic and let the two drift apart.
+
+    READ ONLY for the capability holder. Choosing a template to send is the
+    granted action; creating, editing or deleting the templates themselves is
+    still a superuser action, because these rows are shared by every send point
+    in the app and a bad edit affects far more than webinars.
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        if user.is_superuser:
+            return True
+        if request.method in permissions.SAFE_METHODS:
+            try:
+                from webinar_app.webinar_access import webinar_can
+                return webinar_can(user, 'send_emails')
+            except Exception:  # noqa: BLE001 — never widen access on an error
+                return False
+        return False
 
 
 class CanDelegate(permissions.BasePermission):
@@ -196,11 +239,102 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     throttle_scope = 'login'
 
     def post(self, request, *args, **kwargs):
-        from config.turnstile import verify_turnstile
-        if not verify_turnstile(request, request.data.get('cf_turnstile_token') or ''):
-            return response.Response(
-                {'detail': 'Human verification failed. Please try again.'}, status=403)
-        return super().post(request, *args, **kwargs)
+        from config.turnstile import (verify_turnstile, origin_exempt_from_turnstile,
+                                      app_exempt_from_turnstile)
+        # Two clients cannot show a Turnstile widget, and both are ours:
+        #   • the docs site, a browser page on a known origin;
+        #   • the Android app, which makes native calls carrying no Origin at
+        #     all, so it proves itself with a shared secret header instead.
+        # In both cases the password stays the real factor and the login
+        # throttle still applies. The admin panel itself is unchanged: it has
+        # the widget, and it must still pass it.
+        exempt = origin_exempt_from_turnstile(request) or app_exempt_from_turnstile(request)
+        if not exempt:
+            if not verify_turnstile(request, request.data.get('cf_turnstile_token') or ''):
+                return response.Response(
+                    {'detail': 'Human verification failed. Please try again.'}, status=403)
+        return self.issue_portal_tokens(request, prompt=not exempt)
+
+    def issue_portal_tokens(self, request, *, prompt, client='web'):
+        import secrets
+        from django.db import transaction
+        from django.utils import timezone
+        from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
+        from .account_status import account_access_allowed
+        from .models import UserProfile
+        from .portal_session import is_live, same_browser_session, set_browser_session_cookie
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not account_access_allowed(serializer.user):
+            return response.Response({'detail': 'This account no longer has access.'}, status=403)
+        with transaction.atomic():
+            profile, _ = UserProfile.objects.select_for_update().get_or_create(user=serializer.user)
+            if (prompt and is_live(profile) and request.data.get('take_over') is not True
+                    and not same_browser_session(request, serializer.user, profile)):
+                return response.Response(
+                    {'requires_takeover': True,
+                     'detail': 'This account is already signed in. Continue here and sign out the earlier session?'},
+                    status=409,
+                )
+            sid = secrets.token_urlsafe(32)
+            profile.active_portal_session = sid
+            profile.portal_last_activity_at = timezone.now()
+            profile.save(update_fields=['active_portal_session', 'portal_last_activity_at'])
+            data = dict(serializer.validated_data)
+            access = AccessToken(data['access'])
+            refresh = RefreshToken(data['refresh'])
+            access['portal_sid'] = sid
+            refresh['portal_sid'] = sid
+            access['portal_client'] = client
+            refresh['portal_client'] = client
+            data['access'] = str(access)
+            data['refresh'] = str(refresh)
+        result = response.Response(data, status=200)
+        return set_browser_session_cookie(request, result, serializer.user, sid) if client == 'web' else result
+
+
+class PortalSessionActivityView(views.APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        from django.utils import timezone
+        from .models import UserProfile
+        sid = request.auth.get('portal_sid')
+        if sid:
+            UserProfile.objects.filter(user=request.user, active_portal_session=sid).update(
+                portal_last_activity_at=timezone.now())
+        return response.Response({'active': True})
+
+
+class PortalSessionLogoutView(views.APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        from .models import UserProfile
+        from .portal_session import clear_browser_session_cookie
+        sid = request.auth.get('portal_sid')
+        signed_out = False
+        if sid:
+            signed_out = bool(UserProfile.objects.filter(user=request.user, active_portal_session=sid).update(
+                active_portal_session='', portal_last_activity_at=None))
+        return clear_browser_session_cookie(response.Response({'signed_out': signed_out}))
+
+
+
+class MobileTokenObtainPairView(CustomTokenObtainPairView):
+    """JWT login for the native Android client.
+
+    Native clients cannot complete a browser Turnstile challenge. This endpoint
+    keeps the same username/password validation and JWT contract as the web
+    login, but uses a tighter, IP-keyed throttle instead of Turnstile.
+    """
+
+    serializer_class = CustomTokenObtainPairSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'mobile_login'
+
+    def post(self, request, *args, **kwargs):
+        return self.issue_portal_tokens(request, prompt=False, client='mobile')
 
 
 # ── Password reset (forgot password) ──────────────────────────────────────────
@@ -317,9 +451,28 @@ class PasswordChangeRequestView(views.APIView):
         if not user.email:
             return response.Response({'error': 'Your account has no email address on file.'}, status=400)
         otp = f'{secrets.randbelow(1000000):06d}'
-        cache.set(f'pwdchg:{user.id}', otp, 600)
-        cache.set(f'pwdchg_tries:{user.id}', 0, 600)
-        _send_password_change_otp(user, otp)
+        key = f'pwdchg:{user.id}'
+        tries_key = f'pwdchg_tries:{user.id}'
+        code_written = False
+        tries_written = False
+        try:
+            cache.set(key, otp, 600)
+            code_written = True
+            cache.set(tries_key, 0, 600)
+            tries_written = True
+            if not _send_password_change_otp(user, otp):
+                raise RuntimeError('Password change code delivery failed')
+        except Exception:
+            logger.warning('Password change code could not be issued', extra={'user_id': user.pk})
+            if code_written:
+                try:
+                    if cache.get(key) == otp:
+                        cache.delete(key)
+                        if tries_written:
+                            cache.delete(tries_key)
+                except Exception:
+                    pass
+            return response.Response({'error': 'The code could not be sent. Please try again later.'}, status=503)
         return response.Response({'sent': True, 'email': _mask_email(user.email)})
 
 
@@ -355,9 +508,14 @@ class PasswordChangeConfirmView(views.APIView):
 
 
 class EmailTemplateViewSet(viewsets.ModelViewSet):
-    """Superuser-managed email templates for every send point in the app."""
+    """Email templates for every send point in the app.
+
+    Superusers manage them; webinar staff with 'send_emails' (which includes
+    the portal's department lead and org admins) may READ them, so the Send
+    Emails tab can list templates to choose from.
+    """
     serializer_class = EmailTemplateSerializer
-    permission_classes = [IsSuperUser]
+    permission_classes = [IsSuperUserOrWebinarMailer]
     queryset = EmailTemplate.objects.all()
     http_method_names = ['get', 'post', 'patch', 'put', 'delete', 'head', 'options']
 
@@ -365,7 +523,15 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
         # Make sure every registry template has a row before listing.
         from config.email_templates import ensure_templates
         ensure_templates()
-        return super().list(request, *args, **kwargs)
+        resp = super().list(request, *args, **kwargs)
+        # ?slim=1: the pickers (webinar Emails tab, form settings) only need
+        # key/name/subject to fill a dropdown, but this ships every template's
+        # full body — 109 KB a load. Strip the heavy fields on request.
+        if str(request.query_params.get('slim') or '') in ('1', 'true'):
+            for row in (resp.data if isinstance(resp.data, list) else resp.data.get('results', [])):
+                row.pop('body_html', None)
+                row.pop('content_json', None)
+        return resp
 
     def _actor(self):
         return self.request.user.get_full_name() or self.request.user.username
@@ -434,7 +600,9 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
                   for v in normalize_variables(tpl.variables)}
         subject = '[TEST] ' + render_tokens(tpl.subject, sample)
         body = render_tokens(tpl.body_html, sample)
-        ok = send_email(to, subject, body, from_email=resolve_from(tpl), enabled=True)
+        from config.career_branding import CAREER_TEMPLATE_KEYS
+        ok = send_email(to, subject, body, from_email=resolve_from(tpl), enabled=True,
+                        career_related=tpl.key in CAREER_TEMPLATE_KEYS)
         return response.Response({'sent': bool(ok), 'to': to})
 
     @action(detail=True, methods=['post'], url_path='send-campaign')
@@ -451,6 +619,9 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
 
         tpl = self.get_object()
         recipients = request.data.get('recipients') or []
+        # Uploaded files ({url, filename}) — fetched once, sent with every mail.
+        from config.attachments import fetch_url_attachments as _fetch_docs, clean_metas as _clean_metas
+        extra_docs = _fetch_docs(_clean_metas(request.data.get('attachments')))
         email_field = request.data.get('email_field') or 'email'
         variables = request.data.get('variables', tpl.variables) or []
         defaults = variable_defaults(variables)
@@ -462,17 +633,26 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             body_src = request.data.get('body_html', tpl.body_html)
         else:
             body_src = render_content(request.data.get('content_json', tpl.content_json))
+        from config.career_branding import CAREER_TEMPLATE_KEYS, apply_career_header
+        if tpl.key in CAREER_TEMPLATE_KEYS:
+            body_src = apply_career_header(body_src)
 
-        # Sender override: campaign can send from any verified address/name.
+        # The template purpose fixes the automated From address. A requested
+        # address may still receive the completion notification below.
         from_email = (request.data.get('from_email') or '').strip()
         from_name = (request.data.get('from_name') or '').strip()
-        if from_email:
-            source = f'"{from_name}" <{from_email}>' if from_name else from_email
-        else:
-            source = resolve_from(tpl)
+        source = resolve_from(tpl)
 
         actor = self._actor()
-        from_email_only = from_email or resolve_from(tpl)
+        from_email_only = source
+
+        # The webinar's own title/date/time/speakers/link fill the template's
+        # {{webinar_*}} tokens. Resolved BEFORE the campaign row is created,
+        # because that row's representative body renders with them: importing
+        # it further down made the name local and the earlier use raised
+        # UnboundLocalError, which surfaced as a 500 on every campaign send.
+        from config.webinar_vars import webinar_context
+        webinar_ctx = webinar_context(request.data.get('event_key') or '')
 
         # Create the campaign up front so every per-recipient log can link to it.
         campaign = EmailCampaign.objects.create(
@@ -480,7 +660,7 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             template_key=tpl.key, template_name=tpl.name,
             subject=render_tokens(subject_src, {}),
             from_name=from_name, from_email=from_email_only,
-            body_html=render_tokens(body_src, defaults),   # representative content (defaults filled)
+            body_html=render_tokens(body_src, {**webinar_ctx, **defaults}),   # representative content
             recipient_count=len(recipients),
             created_by=actor,
         )
@@ -509,19 +689,22 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             seen.add(to.lower())
             # Per-recipient values win; declared-variable defaults fill the gaps;
             # anything still unresolved is stripped (never shipped as {{token}}).
-            merged = {**defaults, **row}
+            merged = {**webinar_ctx, **defaults, **row}
             subject = render_tokens(subject_src, merged)
             body = render_tokens(body_src, merged)
 
             # Optional per-recipient attachment (e.g. a personalised certificate PDF).
             attachments = None
             cert_filename = ''
+            if extra_docs:
+                attachments = list(extra_docs)
+                had_attachment = True
             att = row.get('attachment')
             if isinstance(att, dict) and att.get('content_base64'):
                 try:
                     raw = base64.b64decode(att['content_base64'])
                     cert_filename = (att.get('filename') or 'attachment.pdf').strip() or 'attachment.pdf'
-                    attachments = [(cert_filename, raw, att.get('subtype') or 'pdf')]
+                    attachments = [(cert_filename, raw, att.get('subtype') or 'pdf')] + list(extra_docs or [])
                     had_attachment = True
                 except Exception:  # noqa: BLE001 — a bad attachment must not block the email
                     attachments = None
@@ -586,38 +769,50 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             body_src = request.data.get('body_html', tpl.body_html)
         else:
             body_src = render_content(request.data.get('content_json', tpl.content_json))
+        from config.career_branding import CAREER_TEMPLATE_KEYS, apply_career_header
+        if tpl.key in CAREER_TEMPLATE_KEYS:
+            body_src = apply_career_header(body_src)
 
         from_email = (request.data.get('from_email') or '').strip()
         from_name = (request.data.get('from_name') or '').strip()
-        if from_email:
-            source = f'"{from_name}" <{from_email}>' if from_name else from_email
-        else:
-            source = resolve_from(tpl)
+        source = resolve_from(tpl)
 
         cert = request.data.get('certificate') or None
+        from config.attachments import clean_metas as _clean_metas
+        extra_files = _clean_metas(request.data.get('attachments'))
 
-        # Notify address for the completion email = the campaign's From (bare email).
-        notify_email = from_email or ''
+        # Notify the staff member who started the campaign. The service From
+        # address is deliberately unmonitored and must not receive reports.
+        notify_email = (request.user.email or '').strip()
 
         # The full job travels on the row itself so the durable worker can run it —
         # and resume it after a restart — without the browser. status='queued': the
         # always-on worker (manage.py run_campaign_worker) picks it up.
+        job_cfg = {
+            'recipients': recipients, 'defaults': defaults, 'subject_src': subject_src,
+            'body_src': body_src, 'source': source, 'email_field': email_field,
+            'actor': self._actor(), 'tpl_key': tpl.key, 'tpl_name': tpl.name, 'certificate': cert,
+            'attachments': extra_files,   # the same file(s) to everyone, next to the certificate
+        }
+        # Pre-flight on the worker's own rendering of the first recipient: a
+        # token nothing provides, or a certificate variable that would print
+        # blank, stops the send here with the reason — nothing is created.
+        from .campaign_jobs import preflight_campaign
+        refused = preflight_campaign(job_cfg)
+        if refused:
+            return response.Response({'error': refused}, status=400)
         campaign = EmailCampaign.objects.create(
             name=request.data.get('name', ''), template_key=tpl.key, template_name=tpl.name,
             subject=render_tokens(subject_src, {}), from_name=from_name,
-            from_email=(from_email or resolve_from(tpl)),
+            from_email=source,
             body_html=render_tokens(body_src, defaults),
             recipient_count=len(recipients), status='queued',
-            had_attachment=bool(cert), created_by=self._actor(),
+            had_attachment=bool(cert or extra_files), created_by=self._actor(),
             notify_email=notify_email,
-            job_config={
-                'recipients': recipients, 'defaults': defaults, 'subject_src': subject_src,
-                'body_src': body_src, 'source': source, 'email_field': email_field,
-                'actor': self._actor(), 'tpl_key': tpl.key, 'tpl_name': tpl.name, 'certificate': cert,
-            },
+            job_config=job_cfg,
         )
         return response.Response({'campaign_id': campaign.id, 'status': 'queued',
-                                  'total': len(recipients)})
+                                  'total': len(recipients), 'notify_email': notify_email})
 
     @action(detail=True, methods=['post'])
     def preview(self, request, pk=None):
@@ -633,6 +828,9 @@ class EmailTemplateViewSet(viewsets.ModelViewSet):
             body_src = request.data.get('body_html', tpl.body_html)
         else:
             body_src = render_content(request.data.get('content_json', tpl.content_json))
+        from config.career_branding import CAREER_TEMPLATE_KEYS, apply_career_header
+        if tpl.key in CAREER_TEMPLATE_KEYS:
+            body_src = apply_career_header(body_src)
         variables = request.data.get('variables', tpl.variables) or []
         sample = {v['name']: (SAMPLE_CONTEXT.get(v['name']) or v['default'] or ('{{' + v['name'] + '}}'))
                   for v in normalize_variables(variables)}
@@ -668,8 +866,18 @@ class EmailCampaignViewSet(viewsets.ReadOnlyModelViewSet):
                 if rate > 0:
                     eta_seconds = int((total - processed) / rate)
 
+        # A queued/running job whose worker died would otherwise be polled
+        # forever. If nothing has moved for 10 minutes, say so plainly rather
+        # than leave the screen spinning on a job that is not coming back.
+        status_out = c.status
+        if c.status in ('queued', 'running'):
+            last = c.updated_at or c.started_at or c.created_at
+            if last and (timezone.now() - last).total_seconds() > 600:
+                status_out = 'stalled'
+
         return response.Response({
-            'status': c.status, 'processed': processed, 'total': total,
+            'status': status_out, 'stalled': status_out == 'stalled',
+            'processed': processed, 'total': total,
             'sent': c.sent_count, 'failed': c.failed_count, 'skipped': c.skipped_count,
             'batch_index': c.batch_index, 'batch_total': c.batch_total, 'batch_size': c.batch_size,
             'cancel_requested': c.cancel_requested, 'notify_email': c.notify_email,
@@ -690,6 +898,67 @@ class EmailCampaignViewSet(viewsets.ReadOnlyModelViewSet):
         else:
             EmailCampaign.objects.filter(id=c.id).update(cancel_requested=True)
         return response.Response({'status': 'canceling', 'ok': True})
+
+    @action(detail=False, methods=['get'])
+    def reach(self, request):
+        """How many distinct people we have actually reached — not how many send
+        attempts succeeded.
+
+        Per-campaign `sent_count` answers a different question and misleads after
+        a failed run is retried: the 1,035-person invite went out as one campaign
+        that failed wholesale, a partial retry, and a fixed re-run, so the stored
+        counters total 281 while every one of the 1,035 people did receive it.
+        Counting distinct addresses with at least one successful send across all
+        campaigns for a template gives the number a human means by "how many did
+        we mail".
+
+        GET /api/email-campaigns/reach/            → totals across everything
+        GET /api/email-campaigns/reach/?template_key=custom_webinar_inviteprom
+        """
+        template_key = (request.query_params.get('template_key') or '').strip()
+
+        logs = EmailSendLog.objects.all()
+        if template_key:
+            logs = logs.filter(template_key=template_key)
+
+        def distinct_emails(qs):
+            return {
+                (e or '').strip().lower()
+                for e in qs.values_list('recipient_email', flat=True)
+                if (e or '').strip()
+            }
+
+        everyone = distinct_emails(logs)
+        # 'sent' is the write-time outcome; SES later upgrades it to 'delivered'
+        # or downgrades it to bounced/complained, so both count as reached.
+        reached = distinct_emails(logs.filter(status__in=('sent', 'delivered')))
+        bounced = distinct_emails(logs.filter(status='bounced'))
+
+        per_template = []
+        if not template_key:
+            for key in (logs.values_list('template_key', flat=True)
+                        .distinct().order_by()):
+                sub = logs.filter(template_key=key)
+                per_template.append({
+                    'template_key': key or '',
+                    'people': len(distinct_emails(sub)),
+                    'reached': len(distinct_emails(
+                        sub.filter(status__in=('sent', 'delivered')))),
+                    'attempts': sub.count(),
+                })
+            per_template.sort(key=lambda r: -r['people'])
+
+        return response.Response({
+            'template_key': template_key,
+            'people': len(everyone),
+            'reached': len(reached),
+            'never_reached': len(everyone - reached),
+            'bounced': len(bounced),
+            # Attempts include retries of failed runs, so this is legitimately
+            # larger than `people` and is not a duplicate-send count.
+            'attempts': logs.count(),
+            'per_template': per_template,
+        })
 
     @action(detail=True, methods=['get'])
     def recipients(self, request, pk=None):
@@ -763,7 +1032,71 @@ class SESNotificationView(views.APIView):
                     qs.update(status=new_status, **({'error': detail} if detail else {}))
                 except Exception:  # noqa: BLE001
                     pass
+
+            # Recording the complaint is not enough on its own: without also
+            # taking the person off the list they are mailed again next time,
+            # complain again, and the rate climbs until Gmail filters this
+            # domain for everybody. Gmail's limit is 0.3% — on a thousand
+            # recipients that is three people — so a complaint has to be final.
+            if new_status in ('complained', 'bounced'):
+                self._suppress(inner, new_status, detail)
+
         return response.Response({'ok': True})
+
+    @staticmethod
+    def _suppress(inner, new_status, detail):
+        """Stop mailing an address that complained or is permanently undeliverable."""
+        from django.utils import timezone
+
+        from .models import MailContact
+
+        if new_status == 'complained':
+            recipients = [r.get('emailAddress') for r
+                          in (inner.get('complaint') or {}).get('complainedRecipients', [])]
+            status_value = MailContact.UNSUBSCRIBED
+            reason = 'reported as spam (%s)' % (detail or 'complaint')
+        else:
+            bounce = inner.get('bounce') or {}
+            # Only permanent bounces. A 'Transient' bounce is a full mailbox or
+            # a server having a bad day — suppressing those would lose real
+            # readers over a temporary problem.
+            if str(bounce.get('bounceType') or '').lower() != 'permanent':
+                return
+            recipients = [r.get('emailAddress') for r
+                          in bounce.get('bouncedRecipients', [])]
+            status_value = MailContact.BOUNCED
+            reason = 'permanent bounce (%s)' % (detail or 'bounce')
+
+        # Fall back to the envelope when the notification does not name the
+        # recipients, which some event formats omit.
+        if not any(recipients):
+            recipients = (inner.get('mail') or {}).get('destination', []) or []
+
+        for address in recipients:
+            address = (address or '').strip().lower()
+            if not address:
+                continue
+            try:
+                updated = MailContact.objects.filter(email__iexact=address).update(
+                    status=status_value,
+                    status_reason=reason[:200],
+                    status_changed_at=timezone.now(),
+                )
+                if updated:
+                    logger.warning('Suppressed %s: %s', address, reason)
+                else:
+                    # Somebody we mailed but never had a contact row for —
+                    # record them anyway so the next campaign skips them.
+                    MailContact.objects.create(
+                        email=address,
+                        unsubscribe_token=MailContact.new_token(),
+                        status=status_value,
+                        status_reason=reason[:200],
+                        status_changed_at=timezone.now(),
+                    )
+                    logger.warning('Suppressed %s (new contact): %s', address, reason)
+            except Exception:  # noqa: BLE001 — never fail the webhook back to AWS
+                logger.exception('Could not suppress %s', address)
 
 
 class EmailDraftViewSet(viewsets.ModelViewSet):
@@ -814,8 +1147,12 @@ class PublicEmailTemplateView(views.APIView):
 
 class SESSendersView(views.APIView):
     """List the SES-verified sender identities so the UI can offer valid 'from'
-    addresses. Any address under a verified domain also works."""
-    permission_classes = [IsSuperUser]
+    addresses. Any address under a verified domain also works.
+
+    Read-open to webinar staff with 'send_emails' for the same reason as the
+    templates: a Send Emails tab that cannot list valid senders cannot send.
+    The list is verified-identity metadata, not credentials."""
+    permission_classes = [IsSuperUserOrWebinarMailer]
 
     def get(self, request):
         from django.conf import settings as s
@@ -925,8 +1262,73 @@ class UserProfileView(views.APIView):
         return response.Response(serializer.data)
 
     def put(self, request):
-        serializer = UserSerializer(request.user, data=request.data, partial=True)
+        serializer = SelfProfileUpdateSerializer(request.user, data=request.data, partial=True)
         if serializer.is_valid():
             serializer.save()
-            return response.Response(serializer.data)
-        return response.Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            return response.Response(UserSerializer(request.user).data)
+        return response.Response({'error': 'Profile changes were not saved. Account identity and permissions are managed by an admin.',
+                                  'fields': serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class CertDocTypesView(views.APIView):
+    """The document types a campaign certificate can be filed under.
+
+    GET  — the full list (active and hidden), plus whether the caller may edit.
+    POST — superadmin only. One action per call:
+             {label}                          create (key derived from label)
+             {id, label}                      rename
+             {id, is_active}                  show/hide in the picker
+             {id, delete: true}               remove (custom types only)
+
+    Built-ins (the four HR-matrix columns) can be renamed or hidden but never
+    deleted — member records and matrix columns reference their keys.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from .models import CertificateDocType
+        return response.Response({
+            'types': [{'id': t.id, 'key': t.key, 'label': t.label,
+                       'is_active': t.is_active, 'is_builtin': t.is_builtin}
+                      for t in CertificateDocType.objects.all()],
+            'can_manage': bool(request.user.is_superuser),
+        })
+
+    def post(self, request):
+        from .models import CertificateDocType
+        if not request.user.is_superuser:
+            return response.Response({'error': 'Only a superadmin can change document types.'}, status=403)
+        d = request.data or {}
+
+        if d.get('id'):
+            t = CertificateDocType.objects.filter(id=d['id']).first()
+            if not t:
+                return response.Response({'error': 'No such document type.'}, status=404)
+            if d.get('delete'):
+                if t.is_builtin:
+                    return response.Response({'error': f'“{t.label}” is built-in — hide it instead.'}, status=400)
+                t.delete()
+                return response.Response({'ok': True})
+            if 'label' in d:
+                label = str(d['label'] or '').strip()
+                if not label:
+                    return response.Response({'error': 'Give it a name.'}, status=400)
+                t.label = label[:120]
+            if 'is_active' in d:
+                t.is_active = bool(d['is_active'])
+            t.save()
+            return response.Response({'ok': True})
+
+        label = str(d.get('label') or '').strip()
+        if not label:
+            return response.Response({'error': 'Give the document type a name.'}, status=400)
+        import re as _re
+        key = _re.sub(r'[^a-z0-9]+', '_', label.lower()).strip('_')[:60] or 'doc'
+        base, n = key, 2
+        while CertificateDocType.objects.filter(key=key).exists():
+            key = f'{base}_{n}'[:60]
+            n += 1
+        top = CertificateDocType.objects.order_by('-order').first()
+        t = CertificateDocType.objects.create(
+            key=key, label=label[:120], order=(top.order + 1 if top else 100))
+        return response.Response({'ok': True, 'id': t.id, 'key': t.key}, status=201)

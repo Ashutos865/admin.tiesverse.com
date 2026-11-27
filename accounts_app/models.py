@@ -24,6 +24,8 @@ class UserProfile(models.Model):
     weekly_reports = models.BooleanField(default=True)
     two_factor_enabled = models.BooleanField(default=False)
     session_timeout = models.IntegerField(default=10)  # minutes of inactivity before auto-logout
+    active_portal_session = models.CharField(max_length=64, blank=True, default='')
+    portal_last_activity_at = models.DateTimeField(null=True, blank=True)
     theme = models.CharField(max_length=50, default='light')
     accent_color = models.CharField(max_length=50, default='#3525CD')
     avatar_url = models.URLField(max_length=500, blank=True, default='')
@@ -37,6 +39,42 @@ class UserProfile(models.Model):
             ('can_edit_articles', 'Can write and save article/report drafts'),
             ('can_publish_articles', 'Can publish and edit articles/reports'),
         ]
+
+
+class PendingEmailChange(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='pending_email_change')
+    old_email = models.EmailField()
+    new_email = models.EmailField()
+    old_code_digest = models.CharField(max_length=64)
+    new_code_digest = models.CharField(max_length=64)
+    password_snapshot = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    last_sent_at = models.DateTimeField()
+    send_count = models.PositiveSmallIntegerField(default=1)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    delivery_ready = models.BooleanField(default=False)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    next_password_hash = models.CharField(max_length=128, blank=True)
+    wordpress_author_id = models.PositiveIntegerField(null=True, blank=True)
+    sync_claim_until = models.DateTimeField(null=True, blank=True)
+    sync_error = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        db_table = 'pending_email_changes'
+
+
+class AccountEmailHistory(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='email_history')
+    previous_email = models.EmailField()
+    new_email = models.EmailField()
+    changed_at = models.DateTimeField(auto_now_add=True)
+    previous_notice_sent_at = models.DateTimeField(null=True, blank=True)
+    new_notice_sent_at = models.DateTimeField(null=True, blank=True)
+    notice_claim_until = models.DateTimeField(null=True, blank=True)
+    notice_last_error = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        db_table = 'account_email_history'
 
 
 class CertificateRecord(models.Model):
@@ -280,3 +318,180 @@ def create_or_update_user_profile(sender, instance, created, **kwargs):
             UserProfile.objects.create(user=instance)
         else:
             instance.profile.save()
+
+
+class CertificateDocType(models.Model):
+    """A document type a campaign certificate can be filed under.
+
+    The four the HR matrix tracks are seeded as built-in: they can be renamed
+    or hidden from the picker, but not deleted, because the matrix columns and
+    member records reference their keys. Everything else is superadmin-defined —
+    the list is theirs to control, not the code's.
+    """
+    key = models.SlugField(max_length=60, unique=True)
+    label = models.CharField(max_length=120)
+    is_active = models.BooleanField(default=True)
+    is_builtin = models.BooleanField(default=False)
+    order = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'certificate_doc_types'
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.label
+
+
+class MailContact(models.Model):
+    """One row per person we hold an address for — the master contact record.
+
+    Registrations are a ledger: the same human appears once per webinar they
+    signed up for, and three times over if their payment failed twice. That is
+    the right shape for money and attendance, and the wrong shape for "may we
+    email this person". Mail status belongs to the person, not the registration,
+    so it lives here and is looked up by address.
+
+    Named MailContact rather than Contact because `tiesverse_app.ContactMessage`
+    already exists and means something else entirely (a website enquiry).
+
+    Deliberately in accounts_app: `config/routers.py` sends accounts_app to the
+    default database and tiesverse_app/webinar_app to turso_db, and
+    `allow_relation` returns False across that line. Suppression has to be
+    checked against EmailSendLog on every campaign send, so it must sit on the
+    same database as EmailSendLog.
+    """
+    ACTIVE = 'active'
+    UNSUBSCRIBED = 'unsubscribed'
+    BOUNCED = 'bounced'
+    JUNK = 'junk'
+    STATUS_CHOICES = [
+        (ACTIVE, 'Active'),
+        (UNSUBSCRIBED, 'Unsubscribed'),
+        (BOUNCED, 'Bounced'),
+        (JUNK, 'Junk'),
+    ]
+
+    # Stored lowercased so 'A@x.com' and 'a@x.com' can never become two people.
+    email = models.EmailField(max_length=254, unique=True)
+    name = models.CharField(max_length=200, blank=True)
+    phone = models.CharField(max_length=40, blank=True)
+    city = models.CharField(max_length=120, blank=True)
+    country = models.CharField(max_length=120, blank=True)
+
+    # Attribution is kept for good: it is how a webinar's reach is judged long
+    # after the per-webinar answers have been purged.
+    utm_source = models.CharField(max_length=80, blank=True)
+    utm_medium = models.CharField(max_length=80, blank=True)
+    utm_campaign = models.CharField(max_length=120, blank=True)
+    utm_content = models.CharField(max_length=120, blank=True)
+    referrer = models.CharField(max_length=300, blank=True)
+
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES,
+                              default=ACTIVE, db_index=True)
+    # Why they are unsubscribed/bounced — 'one-click', 'ses-complaint', etc.
+    status_reason = models.CharField(max_length=200, blank=True)
+    status_changed_at = models.DateTimeField(null=True, blank=True)
+
+    # Random, per-contact, and never derived from the address: a guessable token
+    # would let anyone unsubscribe anyone else by editing a URL.
+    unsubscribe_token = models.CharField(max_length=64, unique=True, db_index=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    last_mailed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'mail_contacts'
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['status', 'email'])]
+
+    def __str__(self):
+        return f"{self.name or self.email} ({self.status})"
+
+    @property
+    def can_receive_marketing(self):
+        """Bulk mail is allowed only to active contacts.
+
+        Transactional mail — a payment confirmation, a meeting link, a
+        certificate — is not covered by this and must never consult it: someone
+        who opted out of marketing has still paid for their seat.
+        """
+        return self.status == self.ACTIVE
+
+    @staticmethod
+    def new_token():
+        import secrets
+        return secrets.token_urlsafe(32)[:64]
+
+
+class MailContactEvent(models.Model):
+    """Which webinars a contact came to us through, and when.
+
+    The link between a person and an event is kept here rather than being
+    re-derived from the registration ledger, because the ledger's per-webinar
+    answers get purged once an event is over while the fact that they attended
+    is worth keeping for good.
+    """
+    contact = models.ForeignKey(MailContact, on_delete=models.CASCADE,
+                                related_name='events')
+    event_key = models.CharField(max_length=200, db_index=True)
+    event_title = models.CharField(max_length=300, blank=True)
+    event_date = models.CharField(max_length=80, blank=True)
+    registered_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'mail_contact_events'
+        ordering = ['-registered_at', '-id']
+        # One row per person per event: re-registering updates, never duplicates.
+        unique_together = [('contact', 'event_key')]
+
+    def __str__(self):
+        return f"{self.contact.email} → {self.event_title or self.event_key}"
+
+
+class NewsletterConsent(models.Model):
+    """A server-timestamped record of an explicit website newsletter opt-in."""
+    contact = models.ForeignKey(MailContact, on_delete=models.CASCADE,
+                                related_name='newsletter_consents')
+    notice_version = models.CharField(max_length=50)
+    source_page = models.CharField(max_length=300, blank=True)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'newsletter_consents'
+        ordering = ['-recorded_at', '-id']
+
+
+class NewsletterNotice(models.Model):
+    """One publication the newsletter has seen: a blog post or a WordPress
+    article. Created the moment the notifier first sees it, so the same piece
+    is never announced twice; `sent_count` records how many subscribers were
+    told. Rows created by the first (seeding) run carry sent_count 0 — the
+    back catalogue is acknowledged, not mailed."""
+    KIND_CHOICES = [('blog', 'Blog post'), ('article', 'Article')]
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES)
+    ref = models.CharField(max_length=200)                 # slug (blog) or WP post id (article)
+    title = models.CharField(max_length=300)
+    url = models.URLField(max_length=500)
+    image = models.URLField(max_length=500, blank=True)
+    excerpt = models.TextField(blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    sent_count = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'newsletter_notices'
+        unique_together = [('kind', 'ref')]
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.kind}:{self.ref} ({self.sent_count} sent)"
+
+
+# The engagement counter lives beside the mail code it belongs to; imported
+# here so Django discovers the model.
+from .clicks import EmailEngagement  # noqa: E402,F401
+
+from .meet_creation_models import MeetingCreationApproval  # noqa: E402,F401

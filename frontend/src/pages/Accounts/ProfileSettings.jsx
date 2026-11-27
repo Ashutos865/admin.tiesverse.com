@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { AuthContext } from '../../context/AuthContext';
-import { getProfile, updateProfile, requestPasswordChange, confirmPasswordChange, uploadImage } from '../../apiClient';
-import { Save, RotateCcw, User, Mail, ShieldAlert, Sparkles, Bell, KeyRound, Camera } from 'lucide-react';
+import { getProfile, updateProfile, requestPasswordChange, confirmPasswordChange, requestEmailChange, getEmailChangeStatus, cancelEmailChange, confirmEmailChange, uploadImage } from '../../apiClient';
+import { Save, RotateCcw, User, Mail, ShieldAlert, Bell, KeyRound, Camera, ShieldCheck } from 'lucide-react';
 import ImageCropper from '../../components/ImageCropper.jsx';
 
 const ProfileSettings = () => {
-  const { profile, updateProfileState, applyThemeAndColor } = useContext(AuthContext);
+  const { profile, updateProfileState, applyThemeAndColor, logoutUser } = useContext(AuthContext);
   
   // Local states for form inputs
   const [username, setUsername] = useState('');
@@ -18,11 +18,13 @@ const ProfileSettings = () => {
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [sessionTimeout, setSessionTimeout] = useState(10);
   const [theme, setTheme] = useState('dark');
-  const [accentColor, setAccentColor] = useState('#FE7A00');
+  // Accent colour is locked to the brand orange — no user colour picking.
+  const accentColor = '#FE7A00';
   const [avatarUrl, setAvatarUrl] = useState('');
   const [cropFile, setCropFile] = useState(null);       // raw file awaiting crop
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const photoInputRef = React.useRef(null);
+  const emailSectionRef = React.useRef(null);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -36,16 +38,14 @@ const ProfileSettings = () => {
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdMsg, setPwdMsg] = useState('');
   const [maskedEmail, setMaskedEmail] = useState('');
-
-  // Preset color swatches
-  const colorPresets = [
-    { name: 'Indigo', value: '#4F46E5' },
-    { name: 'Orange', value: '#FE7A00' },
-    { name: 'Violet', value: '#8B5CF6' },
-    { name: 'Blue', value: '#3B82F6' },
-    { name: 'Green', value: '#10B981' },
-    { name: 'Red', value: '#EF4444' }
-  ];
+  const [emailStep, setEmailStep] = useState('idle');
+  const [newEmail, setNewEmail] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [oldEmailCode, setOldEmailCode] = useState('');
+  const [newEmailCode, setNewEmailCode] = useState('');
+  const [emailDestinations, setEmailDestinations] = useState(null);
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [emailMessage, setEmailMessage] = useState('');
 
   // Fetch initial profile values
   useEffect(() => {
@@ -64,8 +64,18 @@ const ProfileSettings = () => {
           setTwoFactorEnabled(res.profile.two_factor_enabled ?? false);
           setSessionTimeout(res.profile.session_timeout ?? 10);
           setTheme(res.profile.theme || 'dark');
-          setAccentColor(res.profile.accent_color || '#FE7A00');
           setAvatarUrl(res.profile.avatar_url || '');
+        }
+        try {
+          const pending = await getEmailChangeStatus();
+          if (pending?.pending) {
+            setEmailStep(pending.verified ? 'sync' : 'codes');
+            setNewEmail(pending.new_email);
+            setEmailDestinations({ old: pending.old_email_masked, next: pending.new_email_masked });
+            if (pending.sync_error) setEmailMessage(pending.sync_error);
+          }
+        } catch {
+          // Profile preferences still load if the email-change status is unavailable.
         }
       }
       setLoading(false);
@@ -133,6 +143,77 @@ const ProfileSettings = () => {
     }
   };
 
+  const sendEmailCodes = async () => {
+    if (!newEmail.trim() || !currentPassword) {
+      setEmailMessage('Enter your new email and current password.');
+      return;
+    }
+    setEmailBusy(true); setEmailMessage('');
+    let res;
+    try {
+      res = await requestEmailChange(newEmail.trim(), currentPassword);
+    } catch {
+      res = { error: 'Connection lost. Please try again.' };
+    }
+    setEmailBusy(false);
+    if (res?.sent) {
+      setEmailStep('codes');
+      setCurrentPassword('');
+      setEmailDestinations({ old: res.old_email, next: res.new_email });
+      setOldEmailCode(''); setNewEmailCode('');
+    } else {
+      if (emailStep === 'codes') {
+        setEmailStep('idle');
+        setOldEmailCode(''); setNewEmailCode('');
+      }
+      setEmailMessage(res?.error || 'Could not send the verification codes.');
+    }
+  };
+
+  const finishEmailChange = async () => {
+    if (emailStep !== 'sync' && (oldEmailCode.length !== 6 || newEmailCode.length !== 6)) {
+      setEmailMessage('Enter both six-digit codes.');
+      return;
+    }
+    setEmailBusy(true); setEmailMessage('');
+    let res;
+    try {
+      res = await confirmEmailChange(oldEmailCode, newEmailCode, currentPassword);
+    } catch {
+      res = { error: 'Connection lost. Please try again.' };
+    }
+    setEmailBusy(false);
+    if (res?.detail) {
+      const signedOut = await logoutUser();
+      if (!signedOut) {
+        setEmailMessage('Email updated, but sign-out could not reach the server. Use Log out in the account menu and try again.');
+        return;
+      }
+      sessionStorage.setItem('accountEmailChanged', '1');
+      window.location.assign('/login');
+    } else {
+      if (res?.verified) setEmailStep('sync');
+      setEmailMessage(res?.error || 'Could not change the email address.');
+    }
+  };
+
+  const stopEmailChange = async () => {
+    setEmailBusy(true); setEmailMessage('');
+    let res;
+    try {
+      res = await cancelEmailChange();
+    } catch {
+      res = { error: 'Connection lost. Please try again.' };
+    }
+    setEmailBusy(false);
+    if (res?.cancelled) {
+      setEmailStep('idle');
+      setOldEmailCode(''); setNewEmailCode(''); setCurrentPassword('');
+    } else {
+      setEmailMessage(res?.error || 'Could not cancel the pending change.');
+    }
+  };
+
   const handleSave = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -196,8 +277,7 @@ const ProfileSettings = () => {
         setTwoFactorEnabled(profile.two_factor_enabled ?? false);
         setSessionTimeout(profile.session_timeout ?? 10);
         setTheme(profile.theme || 'dark');
-        setAccentColor(profile.accent_color || '#FE7A00');
-        
+
         setToast({ message: 'Settings reset to last saved state.', type: 'info' });
         setTimeout(() => setToast({ message: '', type: '' }), 3000);
       }
@@ -239,7 +319,7 @@ const ProfileSettings = () => {
         </div>
       )}
 
-      <form onSubmit={handleSave} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '1.5rem' }}>
+      <form onSubmit={handleSave} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(350px, 100%), 1fr))', gap: '1.5rem' }}>
         
         {/* LEFT COLUMN: PROFILE DATA */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -303,12 +383,19 @@ const ProfileSettings = () => {
               </div>
 
               <div>
-                <label style={labelStyle}>Email Address</label>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+                  <label style={labelStyle}>Account email</label>
+                  <button type="button" onClick={() => emailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                    style={{ border: 0, padding: '0 0 0.5rem', background: 'transparent', color: 'var(--primary)', fontWeight: 700, cursor: 'pointer' }}>
+                    Change
+                  </button>
+                </div>
                 <div style={{ position: 'relative' }}>
                   <input 
                     type="email" 
                     value={email} 
-                    onChange={(e) => setEmail(e.target.value)} 
+                    readOnly
+                    title="Use Change email below to verify both inboxes"
                     style={{ ...inputStyle, paddingLeft: '2.5rem' }} 
                     placeholder="admin@tiesverse.com"
                     required
@@ -333,79 +420,6 @@ const ProfileSettings = () => {
         {/* RIGHT COLUMN: SITE SETTINGS, PREFERENCES, SECURITY */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           
-          {/* VISUAL APPEARANCE */}
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
-              <Sparkles size={20} style={{ color: 'var(--primary)' }} />
-              <h2 style={{ fontSize: '1.2rem', fontWeight: '700' }}>Site Appearance</h2>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div>
-                <label style={labelStyle}>Dashboard Theme</label>
-                <select 
-                  value={theme} 
-                  onChange={(e) => setTheme(e.target.value)} 
-                  style={inputStyle}
-                >
-                  <option value="dark">Premium Dark</option>
-                  <option value="light">Classic Light</option>
-                </select>
-              </div>
-
-              <div>
-                <label style={labelStyle}>Accent Focus Color</label>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                  {colorPresets.map(preset => (
-                    <button
-                      key={preset.value}
-                      type="button"
-                      onClick={() => setAccentColor(preset.value)}
-                      style={{
-                        width: '32px',
-                        height: '32px',
-                        borderRadius: '50%',
-                        backgroundColor: preset.value,
-                        border: accentColor.toLowerCase() === preset.value.toLowerCase() ? '3px solid var(--text-main)' : '1px solid var(--border)',
-                        cursor: 'pointer',
-                        transition: 'var(--transition)',
-                        boxShadow: accentColor.toLowerCase() === preset.value.toLowerCase() ? '0 0 8px rgba(255,255,255,0.4)' : 'none'
-                      }}
-                      title={preset.name}
-                    />
-                  ))}
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <input 
-                    type="color" 
-                    value={accentColor} 
-                    onChange={(e) => setAccentColor(e.target.value)} 
-                    style={{
-                      border: 'none',
-                      outline: 'none',
-                      width: '40px',
-                      height: '40px',
-                      borderRadius: '8px',
-                      cursor: 'pointer',
-                      padding: 0,
-                      backgroundColor: 'transparent'
-                    }}
-                  />
-                  <input
-                    type="text"
-                    value={accentColor.toUpperCase()}
-                    onChange={(e) => {
-                      if (e.target.value.startsWith('#') && e.target.value.length <= 7) {
-                        setAccentColor(e.target.value);
-                      }
-                    }}
-                    style={{ ...inputStyle, width: '120px', textAlign: 'center', fontFamily: 'monospace' }}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
           {/* NOTIFICATIONS & ALERTS */}
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
@@ -464,10 +478,10 @@ const ProfileSettings = () => {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <label style={checkboxLabelStyle}>
-                <input 
-                  type="checkbox" 
-                  checked={twoFactorEnabled} 
-                  onChange={(e) => setTwoFactorEnabled(e.target.checked)} 
+                <input
+                  type="checkbox"
+                  checked={twoFactorEnabled}
+                  onChange={(e) => setTwoFactorEnabled(e.target.checked)}
                   style={checkboxStyle}
                 />
                 <div>
@@ -527,6 +541,72 @@ const ProfileSettings = () => {
               </div>
             )}
             {pwdMsg && <div style={{ fontSize: '0.8rem', color: '#EF4444' }}>{pwdMsg}</div>}
+          </div>
+
+          {/* CHANGE ACCOUNT EMAIL */}
+          <div ref={emailSectionRef} className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', scrollMarginTop: '5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
+              <Mail size={20} style={{ color: 'var(--primary)' }} />
+              <h2 style={{ fontSize: '1.2rem', fontWeight: 700 }}>Change Email</h2>
+            </div>
+            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: 0 }}>
+              Your account email stays the same until you confirm a code from each inbox. You will sign in again after the change.
+            </p>
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
+              Your login, linked member contact, form access, and mail subscription move to the new address. The old address remains in account history.
+            </p>
+            {emailStep === 'idle' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                <div>
+                  <label htmlFor="account-new-email" style={labelStyle}>New email address</label>
+                  <input id="account-new-email" type="email" autoComplete="email" value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)} style={inputStyle} placeholder="name@example.com" />
+                </div>
+                <div>
+                  <label htmlFor="account-email-password" style={labelStyle}>Current password</label>
+                  <input id="account-email-password" type="password" autoComplete="current-password" value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)} style={inputStyle} />
+                </div>
+                <button type="button" onClick={sendEmailCodes} disabled={emailBusy} className="btn btn-primary" style={{ alignSelf: 'flex-start' }}>
+                  <Mail size={16} /> {emailBusy ? 'Sending...' : 'Send verification codes'}
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                {emailStep === 'codes' && <>
+                  <div>
+                    <label htmlFor="account-old-code" style={labelStyle}>Code sent to current email ({emailDestinations?.old})</label>
+                    <input id="account-old-code" type="text" inputMode="numeric" autoComplete="one-time-code"
+                      value={oldEmailCode} onChange={(e) => setOldEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit code" style={{ ...inputStyle, fontFamily: 'monospace' }} />
+                  </div>
+                  <div>
+                    <label htmlFor="account-new-code" style={labelStyle}>Code sent to new email ({emailDestinations?.next})</label>
+                    <input id="account-new-code" type="text" inputMode="numeric" autoComplete="one-time-code"
+                      value={newEmailCode} onChange={(e) => setNewEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit code" style={{ ...inputStyle, fontFamily: 'monospace' }} />
+                  </div>
+                </>}
+                <div>
+                  <label htmlFor="account-confirm-password" style={labelStyle}>Current password</label>
+                  <input id="account-confirm-password" type="password" autoComplete="current-password" value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)} style={inputStyle} />
+                </div>
+                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
+                  {emailStep === 'sync' ? 'Both inboxes are verified. Your login remains unchanged until the update finishes.' : 'Codes expire after 10 minutes. New codes replace both previous codes.'}
+                </p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+                  <button type="button" onClick={finishEmailChange} disabled={emailBusy} className="btn btn-primary">
+                    <ShieldCheck size={16} /> {emailBusy ? 'Working...' : emailStep === 'sync' ? 'Finish email change' : 'Verify and change email'}
+                  </button>
+                  {emailStep === 'codes' && <>
+                    <button type="button" onClick={sendEmailCodes} disabled={emailBusy} className="btn" style={{ border: '1px solid var(--border)', background: 'transparent' }}>Resend codes</button>
+                    <button type="button" onClick={stopEmailChange} disabled={emailBusy} className="btn" style={{ background: 'transparent', color: 'var(--text-muted)' }}>Cancel</button>
+                  </>}
+                </div>
+              </div>
+            )}
+            {emailMessage && <p role="alert" style={{ color: '#EF4444', fontSize: '0.85rem', margin: 0 }}>{emailMessage}</p>}
           </div>
 
           {/* ACTION BUTTONS FOOTER */}

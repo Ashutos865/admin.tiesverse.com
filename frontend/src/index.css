@@ -1,6 +1,35 @@
 @import "tailwindcss";
 @variant dark (&:where(.dark, .dark *));
 
+/* Google Sans, self-hosted (SIL Open Font License) — the same files TIES Mail
+   uses, so the two properties render identically. One variable file per script
+   carries every weight from 400 to 700, so the whole family costs a single
+   request. Split by script so a reader who never sees Devanagari never
+   downloads it; Indian names are ordinary content here. */
+@font-face {
+  font-family: 'Google Sans';
+  src: url('/fonts/google-sans-latin.woff2') format('woff2');
+  font-weight: 400 700; font-style: normal; font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+    U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Google Sans';
+  src: url('/fonts/google-sans-latin-ext.woff2') format('woff2');
+  font-weight: 400 700; font-style: normal; font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF,
+    U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020,
+    U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Google Sans';
+  src: url('/fonts/google-sans-devanagari.woff2') format('woff2');
+  font-weight: 400 700; font-style: normal; font-display: swap;
+  unicode-range: U+0900-097F, U+1CD0-1CF9, U+200C-200D, U+20A8, U+20B9, U+20F0,
+    U+25CC, U+A830-A839, U+A8E0-A8FF, U+11B00-11B09;
+}
+
 :root {
   --primary: #ff8c2e;
   --primary-hover: #ffa04f;
@@ -22,11 +51,27 @@
   --text-main: #f4f0e9;
   --text-muted: #a99f8e;
   --border: #3a3227;
-  --sidebar-width: 260px;
+  --sidebar-width: 288px;
+  --sidebar-width-collapsed: 88px;
   --navbar-height: 64px;
+
+  /* Sidebar card (dark is the base palette; :root.light overrides below). */
+  --pnav-card: #1a1a1c;
+  --pnav-hover: #242426;
+  --pnav-pill: #28282b;
+  --pnav-line: #2c2c2f;
+  --pnav-line-strong: #333336;
+  --pnav-faint: #48484c;
+  --pnav-kbd-bg: #252527;
+  --pnav-collapse-bg: rgba(255, 255, 255, 0.07);
+  --pnav-collapse-bg-hover: rgba(255, 255, 255, 0.14);
+  --pnav-collapse-border: rgba(255, 255, 255, 0.16);
   --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   --radius: 14px;
-  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --font-ui: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
+  /* Figures, IDs and code stay monospace — a proportional face would stop
+     certificate numbers lining up in a column. */
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* ── Liquid Glass — materials (DARK / default) ── */
   --lg-blur: 30px;
@@ -47,6 +92,19 @@
 }
 
 :root.light {
+  /* Sidebar card, light. The page behind it is warm off-white, so the card is
+     pure white and the greys sit a step cooler to keep the edge readable. */
+  --pnav-card: #ffffff;
+  --pnav-hover: #f6f6f7;
+  --pnav-pill: #f2f2f3;
+  --pnav-line: #e6e6e9;
+  --pnav-line-strong: #dcdcdf;
+  --pnav-faint: #c2c2c6;
+  --pnav-kbd-bg: #f1f1f2;
+  --pnav-collapse-bg: rgba(255, 255, 255, 0.4);
+  --pnav-collapse-bg-hover: rgba(255, 255, 255, 0.62);
+  --pnav-collapse-border: rgba(255, 255, 255, 0.65);
+
   --primary: #fe7a00;
   --primary-hover: #e96d00;
   --primary-container: #ef6f00;
@@ -61,7 +119,7 @@
   --surface-container: #eceef0;
   --surface-container-high: #e6e8ea;
   --outline-variant: #d8dce2;
-  --bg-color: #faf2e8;
+  --bg-color: #ffffff;
   --surface: #ffffff;
   --surface-hover: #f6ede1;
   --text-main: #191c1e;
@@ -196,7 +254,13 @@ a {
 /* Layout Utilities */
 .admin-layout {
   display: flex;
+  /* dvh, not vh: on a phone `vh` measures the viewport with the browser's
+     toolbars RETRACTED, so a 100vh shell is taller than what is on screen.
+     With overflow hidden the excess is simply clipped, which put the bottom of
+     the nav drawer under the browser bar where it could not be scrolled to.
+     The vh line stays first as the fallback for browsers without dvh. */
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -612,7 +676,9 @@ tr:hover td {
 /* Portal shell */
 .admin-shell {
   display: flex;
+  /* See .admin-layout — dvh so the shell matches the visible viewport. */
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg-color);
   color: var(--text-main);
@@ -641,15 +707,12 @@ tr:hover td {
    Canvas: warm organic ground.  Shell: strong glass.  Cards: lighter glass.
    ========================================================================== */
 
-/* Canvas — warm ground + soft light blooms (light) */
+/* Canvas — plain white (light). The warm orange blooms that used to wash over
+   this are gone: the page is meant to read as the same white as the topbar,
+   and any tint under a white sidebar card shows up as a dirty edge. */
 :root.light .admin-shell,
 :root.light .admin-page {
-  background:
-    radial-gradient(38% 30% at 92% 6%, rgba(254, 122, 0, 0.13), transparent 60%),
-    radial-gradient(36% 34% at 6% 96%, rgba(255, 160, 74, 0.15), transparent 60%),
-    radial-gradient(30% 26% at 64% 70%, rgba(255, 202, 142, 0.11), transparent 66%),
-    radial-gradient(28% 24% at 30% 22%, rgba(255, 236, 214, 0.6), transparent 64%),
-    var(--bg-color);
+  background: var(--bg-color);
 }
 /* Canvas — warm charcoal + deep-orange embers (dark) */
 :root.dark .admin-shell,
@@ -662,12 +725,31 @@ tr:hover td {
 }
 
 /* Shell — strong (regular) glass, both themes */
+/* The sidebar is deliberately NOT glass: it is a solid floating card, and a
+   translucent one would let the page's warm gradient bleed through and muddy
+   the hairline tree. This rule exists only to out-rank the shared glass block
+   that would otherwise apply. */
 :root:where(.light, .dark) .portal-sidebar {
-  background: var(--lg-glass-strong);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  border-right: 1px solid var(--lg-border);
-  box-shadow: inset -1px 0 0 var(--lg-highlight), var(--lg-shadow-2);
+  background: var(--pnav-card);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-right: 0;
+  box-shadow:
+    0 30px 60px -24px rgba(20, 20, 25, 0.18),
+    0 4px 10px rgba(20, 20, 25, 0.05);
+}
+/* The page is white and so is the card, so the shadow alone no longer draws
+   the edge — a hairline does the work instead. */
+:root.light .portal-sidebar {
+  border: 1px solid var(--pnav-line);
+  box-shadow:
+    0 18px 40px -22px rgba(20, 20, 25, 0.14),
+    0 2px 6px rgba(20, 20, 25, 0.04);
+}
+:root.dark .portal-sidebar {
+  box-shadow:
+    0 30px 60px -24px rgba(0, 0, 0, 0.65),
+    0 4px 10px rgba(0, 0, 0, 0.3);
 }
 :root:where(.light, .dark) .portal-topbar {
   background: var(--lg-glass-strong);
@@ -714,6 +796,13 @@ tr:hover td {
   filter: brightness(1.04);
 }
 
+/* ============================================================================
+   SIDEBAR — a floating card, not a panel welded to the window edge.
+   Ported from the Tiesverse admin sidebar design: 40px radius, soft drop
+   shadow, 292px expanded / 92px collapsed, pill nav rows and a hairline tree
+   with curved elbows joining each child to its parent.
+   ========================================================================== */
+
 .portal-sidebar {
   position: relative;
   z-index: 50;
@@ -721,152 +810,472 @@ tr:hover td {
   width: var(--sidebar-width);
   flex: 0 0 var(--sidebar-width);
   flex-direction: column;
-  border-right: 1px solid var(--outline-variant);
-  background: var(--surface-container-lowest);
-  box-shadow: 2px 0 12px rgba(15, 23, 42, 0.025);
-  transition: transform 240ms ease;
+  /* The card floats: margin on every side, and the page shows around it.
+     Height is capped to the viewport minus those margins, because the shell is
+     100vh with overflow hidden — without this the bottom edge is cut off. */
+  margin: 14px 0 14px 14px;
+  height: calc(100vh - 28px);
+  height: calc(100dvh - 28px);
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px);
+  padding: 22px 16px 18px;
+  border-radius: 34px;
+  background: var(--pnav-card);
+  box-shadow:
+    0 30px 60px -24px rgba(20, 20, 25, 0.18),
+    0 4px 10px rgba(20, 20, 25, 0.05);
+  transition: width 300ms cubic-bezier(.4, 0, .2, 1),
+              flex-basis 300ms cubic-bezier(.4, 0, .2, 1),
+              transform 240ms ease;
 }
+.portal-sidebar.is-collapsed {
+  width: var(--sidebar-width-collapsed);
+  flex-basis: var(--sidebar-width-collapsed);
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+/* ── brand ───────────────────────────────────────────────────────────────── */
 
 .portal-sidebar-brand {
   display: flex;
-  min-height: 96px;
   align-items: center;
   justify-content: space-between;
-  padding: 22px 24px;
-  border-bottom: 1px solid var(--outline-variant);
+  gap: 10px;
+  min-height: 34px;
+  padding: 2px 2px 16px;
+  border: 0;
 }
+.pnav-brand-link { display: inline-flex; text-decoration: none; min-width: 0; }
 
-.portal-sidebar-brand > div {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.portal-sidebar-brand strong {
-  font-family: 'Hanken Grotesk', sans-serif;
-  font-size: 20px;
-  font-weight: 900;
-  letter-spacing: -0.025em;
-}
-
-.portal-sidebar-brand span {
-  color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-}
-
+/* Closing is a drawer action; on desktop the sidebar is always present. */
 .portal-sidebar-close {
   display: none;
   border: 0;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  place-items: center;
 }
+
+.pnav-brand {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 11px;
+  min-width: 0;
+  transition: gap 320ms cubic-bezier(.4, 0, .2, 1);
+}
+/* The saffron gradient is painted through the glyphs themselves. */
+.pnav-brand-ties {
+  flex: none;
+  font-family: 'Poppins', 'Google Sans', system-ui, sans-serif;
+  font-weight: 800;
+  font-size: 25px;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  background: linear-gradient(135deg, #f9ac54 0%, #ef7a2b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  transform: translateY(3px);
+}
+/* Everything after ".ties" collapses away to nothing, so the mark shortens
+   rather than being cropped mid-word by the narrower rail. */
+.pnav-brand-extra {
+  display: flex;
+  align-items: flex-end;
+  gap: 11px;
+  flex: none;
+  overflow: hidden;
+  max-width: 90px;
+  opacity: 1;
+  transition: max-width 320ms cubic-bezier(.4, 0, .2, 1), opacity 200ms ease;
+}
+.pnav-brand-sep {
+  width: 2px;
+  height: 17px;
+  flex: none;
+  background: var(--text-main);
+  border-radius: 1px;
+}
+.pnav-brand-hq {
+  font-family: 'Poppins', 'Google Sans', system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+.portal-sidebar.is-collapsed .pnav-brand-extra { max-width: 0; opacity: 0; }
+.portal-sidebar.is-collapsed .pnav-brand { gap: 0; }
+
+/* The collapse control. Glass, so it reads as sitting above the card. */
+.pnav-collapse {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--pnav-collapse-border);
+  background: var(--pnav-collapse-bg);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(180%);
+  color: var(--text-muted);
+  cursor: pointer;
+  box-shadow: 0 8px 22px -6px rgba(20, 20, 30, 0.25), 0 2px 6px rgba(20, 20, 30, 0.08);
+  transition: transform 300ms cubic-bezier(.4, 0, .2, 1), background 150ms ease;
+}
+.pnav-collapse:hover { background: var(--pnav-collapse-bg-hover); color: var(--text-main); }
+/* Collapsed, it rotates and steps outside the card — the only affordance left
+   to reopen with, so it must not be hidden by the narrower rail. */
+.portal-sidebar.is-collapsed .pnav-collapse {
+  position: absolute;
+  right: -16px;
+  top: 20px;
+  transform: rotate(180deg);
+  z-index: 2;
+}
+
+/* ── search (opens the ⌘K palette) ───────────────────────────────────────── */
+
+.pnav-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 11px 12px;
+  margin-bottom: 16px;
+  flex: none;
+  border: 1px solid var(--pnav-line);
+  border-radius: 16px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+.pnav-search:hover { border-color: var(--pnav-line-strong); background: var(--pnav-hover); }
+.pnav-search-txt {
+  flex: 1;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--pnav-faint);
+  white-space: nowrap;
+}
+.pnav-kbd {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--pnav-kbd-bg);
+  color: var(--text-muted);
+}
+.portal-sidebar.is-collapsed .pnav-search { justify-content: center; padding: 11px; }
+.portal-sidebar.is-collapsed .pnav-search-txt,
+.portal-sidebar.is-collapsed .pnav-kbd { display: none; }
+
+/* ── nav ─────────────────────────────────────────────────────────────────── */
+
+.pnav-section-label {
+  display: block;
+  flex: none;
+  padding: 0 12px 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--pnav-faint);
+}
+.portal-sidebar.is-collapsed .pnav-section-label { text-align: center; padding: 0 0 9px; }
 
 .portal-sidebar-nav {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  min-height: 0;
   overflow-y: auto;
-  padding: 16px 12px;
+  /* Visible so a flyout can hang outside the rail; the scroll axis is y only. */
+  overflow-x: visible;
+  padding: 0;
 }
 
-/* Accordion portal sections */
-.portal-nav-section {
-  display: flex;
-  flex-direction: column;
-}
+.portal-nav-section { position: relative; display: flex; flex-direction: column; flex: none; }
 
 .portal-nav-header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 42px;
+  gap: 12px;
   width: 100%;
-  padding: 0 12px;
+  min-height: 0;
+  padding: 10px 12px;
+  flex: none;
   border: 0;
-  border-radius: 9px;
+  border-radius: 16px;
   background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-family: 'Hanken Grotesk', sans-serif;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-align: left;
-  transition: background 160ms ease, color 160ms ease;
-}
-
-.portal-nav-header:hover {
-  background: var(--surface-container-low);
   color: var(--text-main);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-align: left;
+  text-decoration: none;
+  transition: background 150ms ease;
 }
-
+.portal-nav-header:hover { background: var(--pnav-hover); color: var(--text-main); }
 .portal-nav-header.is-active {
-  color: var(--primary);
+  background: var(--pnav-pill);
+  color: var(--text-main);
+  font-weight: 600;
 }
-
-.portal-nav-header > span {
-  flex: 1;
-}
+.portal-nav-header > svg { flex: none; opacity: 0.9; }
+.pnav-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .portal-nav-chevron {
   flex-shrink: 0;
-  transition: transform 220ms ease;
+  color: var(--text-muted);
+  transition: transform 200ms ease;
 }
+.portal-nav-header.is-expanded .portal-nav-chevron { transform: rotate(180deg); }
 
-.portal-nav-chevron.is-open {
-  transform: rotate(180deg);
-}
+.portal-sidebar.is-collapsed .portal-nav-header { justify-content: center; padding: 11px; }
+.portal-sidebar.is-collapsed .pnav-lbl,
+.portal-sidebar.is-collapsed .portal-nav-chevron { display: none; }
 
+/* The tree. A hairline runs down the group and each child hangs off it on a
+   rounded elbow, so the relationship is drawn rather than implied by indent. */
 .portal-nav-links {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 4px 0 6px 14px;
+  margin: 2px 0 4px 30px;
+  padding: 0;
 }
-
+.portal-nav-links::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 16px;
+  width: 1.5px;
+  background: var(--pnav-line-strong);
+}
 .portal-sidebar-link {
   position: relative;
   display: flex;
-  min-height: 40px;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px;
-  border-radius: 8px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 0;
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.015em;
-  transition: background 180ms ease, color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-decoration: none;
+  transition: color 150ms ease;
 }
-
-.portal-sidebar-link:hover {
-  background: var(--surface-container-low);
-  color: var(--text-main);
-  transform: translateX(2px);
+.portal-sidebar-link::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: calc(50% - 12px);
+  width: 12px;
+  height: 12px;
+  border-left: 1.5px solid var(--pnav-line-strong);
+  border-bottom: 1.5px solid var(--pnav-line-strong);
+  border-bottom-left-radius: 12px;
 }
-
+.pnav-link-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 19px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  color: inherit;
+  transition: background 150ms ease, color 150ms ease;
+}
+.pnav-link-inner > svg { flex: none; opacity: 0.85; }
+.portal-sidebar-link:hover { transform: none; }
+.portal-sidebar-link:hover .pnav-link-inner { background: var(--pnav-hover); color: var(--text-main); }
 .portal-sidebar-link.is-active {
+  background: transparent;
+  color: var(--text-main);
+  box-shadow: none;
+}
+.portal-sidebar-link.is-active .pnav-link-inner {
+  background: var(--pnav-pill);
+  color: var(--text-main);
+  font-weight: 600;
+}
+.portal-sidebar-link.is-active::after { content: none; }
+
+.portal-sidebar.is-collapsed .portal-nav-links { display: none; }
+
+/* Collapsed: the group's links hang beside the rail on hover. Fixed, so the
+   sidebar's own scrolling cannot clip them. */
+.pnav-flyout {
+  position: fixed;
+  left: calc(var(--sidebar-width-collapsed) + 20px);
+  min-width: 208px;
+  max-height: 70vh;
+  overflow-y: auto;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px;
+  border-radius: 18px;
+  background: var(--pnav-card);
+  box-shadow:
+    0 30px 55px -12px rgba(20, 20, 25, 0.28),
+    0 0 0 1px rgba(20, 20, 25, 0.04);
+}
+.pnav-flyout-head {
+  padding: 4px 10px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pnav-faint);
+}
+.pnav-flyout-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  color: var(--text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 150ms ease, color 150ms ease;
+}
+.pnav-flyout-item > svg { flex: none; opacity: 0.85; }
+.pnav-flyout-item:hover { background: var(--pnav-hover); color: var(--text-main); }
+.pnav-flyout-item.is-active { background: var(--pnav-pill); color: var(--text-main); font-weight: 600; }
+
+/* ── profile card (pinned to the bottom of the sidebar) ──────────────────── */
+
+/* Outside the scrolling nav, so it stays put however long the portal list is. */
+.pnav-profile-wrap { position: relative; flex: none; margin-top: 12px; }
+
+.pnav-profile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--pnav-line);
+  border-radius: 18px;
+  background: transparent;
+  color: var(--text-main);
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+.pnav-profile:hover { background: var(--pnav-hover); border-color: var(--pnav-line-strong); }
+.pnav-profile.is-open { background: var(--pnav-hover); }
+
+.pnav-avatar {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 12px;
+  object-fit: cover;
+  display: block;
+}
+.pnav-avatar-fallback {
+  display: grid;
+  place-items: center;
   background: var(--accent-grad);
   color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), var(--lg-glow);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
-.portal-sidebar-link.is-active::before {
-  position: absolute;
-  left: -14px;
-  width: 3px;
-  height: 20px;
-  border-radius: 0 4px 4px 0;
-  background: var(--primary);
-  content: '';
+.pnav-profile-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.pnav-profile-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.pnav-profile-role {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pnav-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pnav-profile-chev { flex: none; color: var(--text-muted); transition: transform 150ms ease; }
+.pnav-profile.is-open .pnav-profile-chev { transform: rotate(180deg); }
+
+/* Collapsed: the avatar alone, centred on the rail. */
+.portal-sidebar.is-collapsed .pnav-profile {
+  justify-content: center;
+  padding: 5px;
+  border-color: transparent;
+}
+.portal-sidebar.is-collapsed .pnav-profile-info,
+.portal-sidebar.is-collapsed .pnav-profile-chev { display: none; }
+
+/* The menu opens upward — there is nothing below it. */
+.pnav-profile-pop {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--pnav-card);
+  box-shadow:
+    0 30px 55px -12px rgba(20, 20, 25, 0.28),
+    0 0 0 1px rgba(20, 20, 25, 0.06);
+}
+.portal-sidebar.is-collapsed .pnav-profile-pop { right: auto; min-width: 196px; }
+.pnav-profile-pop button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-main);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+}
+.pnav-profile-pop button > svg { flex: none; opacity: 0.7; }
+.pnav-profile-pop button:hover { background: var(--pnav-hover); }
+.pnav-profile-pop button.is-danger { color: #f24b3c; }
+.pnav-profile-pop button.is-danger > svg { opacity: 0.85; }
+.pnav-pop-div { height: 1px; margin: 4px 2px; background: var(--pnav-line); }
 
 .portal-sidebar-status {
   display: flex;
@@ -876,7 +1285,7 @@ tr:hover td {
   padding: 0 24px;
   border-top: 1px solid var(--outline-variant);
   color: var(--tertiary);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -927,7 +1336,7 @@ tr:hover td {
 }
 
 .portal-topbar-title {
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 15px;
   font-weight: 700;
   color: var(--text-main);
@@ -1016,7 +1425,7 @@ tr:hover td {
   border-radius: 50%;
   background: var(--primary-fixed);
   color: var(--primary);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 12px;
   font-weight: 800;
   line-height: 1;
@@ -1049,17 +1458,61 @@ tr:hover td {
 }
 
 @media (max-width: 767px) {
-  .portal-sidebar {
+  /* A drawer, not a floating card: it slides from the edge and owns the full
+     height, so the margin and outer radius are dropped. Collapse is ignored —
+     an icon rail inside a drawer you opened on purpose helps nobody. */
+  .portal-sidebar,
+  .portal-sidebar.is-collapsed {
     position: fixed;
     top: 0;
     bottom: 0;
     left: 0;
+    width: var(--sidebar-width);
+    flex-basis: var(--sidebar-width);
+    margin: 0;
+    /* An explicit dvh height, not `height: auto` with top/bottom.
+       `bottom: 0` resolves against the LAYOUT viewport, which on a phone
+       extends behind the browser's toolbar — so the foot of the drawer, and
+       the last items of an expanded portal, sat under the bar with no way to
+       reach them. dvh tracks the visible area instead, and it shrinks live as
+       the toolbar appears. The vh line is the fallback. */
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    padding: 20px 16px 18px;
+    border-radius: 0 26px 26px 0;
     transform: translateX(-100%);
+    /* Momentum scrolling for the nav inside, on iOS. */
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* The nav is the only part that scrolls; brand and account card stay put.
+     min-height:0 is load-bearing on a flex child — without it the nav refuses
+     to shrink below its content and the overflow never becomes scrollable. */
+  .portal-sidebar-nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   .portal-sidebar.is-open {
     transform: translateX(0);
   }
+
+  /* Collapse is desktop-only; the drawer always shows full labels. */
+  .pnav-collapse { display: none; }
+  .portal-sidebar.is-collapsed .pnav-brand-extra { max-width: 90px; opacity: 1; }
+  .portal-sidebar.is-collapsed .pnav-lbl,
+  .portal-sidebar.is-collapsed .portal-nav-chevron { display: block; }
+  .portal-sidebar.is-collapsed .pnav-lbl { flex: 1; }
+  .portal-sidebar.is-collapsed .portal-nav-links { display: flex; }
+  .portal-sidebar.is-collapsed .portal-nav-header { justify-content: flex-start; padding: 10px 12px; }
+  .portal-sidebar.is-collapsed .pnav-search { justify-content: flex-start; padding: 11px 12px; }
+  .portal-sidebar.is-collapsed .pnav-search-txt { display: block; }
+  .portal-sidebar.is-collapsed .pnav-kbd { display: none; }
+  .pnav-flyout { display: none; }
 
   .portal-sidebar.is-open + * {
     pointer-events: none;
@@ -1073,14 +1526,21 @@ tr:hover td {
 
   .portal-topbar {
     padding: 0 14px;
+    gap: 10px;
   }
 
   .portal-topbar-left {
-    gap: 10px;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;   /* take remaining space, let the title truncate */
   }
 
   .portal-topbar-title {
     font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
   }
 
   .admin-page {
@@ -1166,7 +1626,7 @@ tr:hover td {
 
 .app-modal-header small {
   color: var(--primary);
-  font-family: "Hanken Grotesk", sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   font-weight: 800;
   letter-spacing: .09em;
@@ -1182,7 +1642,7 @@ tr:hover td {
 .career-admin-modal h3 {
   margin: 0;
   color: var(--text-main) !important;
-  font-family: "Hanken Grotesk", sans-serif;
+  font-family: 'Google Sans', sans-serif;
 }
 
 .app-modal-close,
@@ -1248,7 +1708,7 @@ tr:hover td {
 .content-modal-panel label,
 .career-admin-modal label {
   color: var(--text-muted) !important;
-  font-family: "Hanken Grotesk", sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 9px !important;
   font-weight: 700 !important;
   letter-spacing: .075em;
@@ -1320,7 +1780,7 @@ tr:hover td {
 
 .app-switch small {
   color: var(--text-muted);
-  font-family: "Inter", sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 10px;
   font-weight: 400;
   letter-spacing: 0;
@@ -1423,7 +1883,13 @@ tr:hover td {
 
 @media (max-width: 460px) {
   .portal-topbar-actions > button.hide-narrow,
+  .hide-narrow,
   .portal-user-avatar {
+    display: none;
+  }
+  /* The greeting is the biggest space-eater on a phone and the most
+     expendable — hide it so the icon buttons never overlap. */
+  .portal-topbar-title {
     display: none;
   }
 }
@@ -1438,3 +1904,134 @@ tr:hover td {
 /* Mail Automation certificate-generation spinner */
 @keyframes ma-spin { to { transform: rotate(360deg); } }
 .ma-spin { animation: ma-spin 1s linear infinite; }
+
+/* ── floating mail button ────────────────────────────────────────────────── */
+
+/* Bottom right, above everything except the wash it triggers. Sized to the
+   thumb: 60px is comfortably past the 44px minimum for a touch target. */
+.mail-fab {
+  position: fixed;
+  right: 26px;
+  bottom: 26px;
+  z-index: 70;
+  width: 60px;
+  height: 60px;
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  cursor: pointer;
+  line-height: 0;
+  /* The icon carries its own orange, so the shadow is tinted to match rather
+     than the neutral grey used elsewhere — a grey shadow under a saturated
+     object reads as dirt. */
+  box-shadow:
+    0 10px 26px -8px rgba(239, 122, 43, 0.55),
+    0 3px 8px rgba(20, 20, 25, 0.14);
+  transition: transform 220ms cubic-bezier(.34, 1.4, .5, 1), box-shadow 220ms ease;
+}
+.mail-fab img { width: 100%; height: 100%; display: block; border-radius: inherit; }
+.mail-fab:hover {
+  transform: translateY(-3px) scale(1.05);
+  box-shadow:
+    0 16px 34px -8px rgba(239, 122, 43, 0.62),
+    0 4px 10px rgba(20, 20, 25, 0.16);
+}
+.mail-fab:active { transform: translateY(-1px) scale(0.97); }
+/* Once pressed it hands over to the wash, so it gets out of the way. */
+.mail-fab.is-going { opacity: 0; transform: scale(.6); pointer-events: none; transition: opacity 160ms ease, transform 160ms ease; }
+
+/* The wash. Parked at the button's corner and scaled to nothing, so when it
+   grows it appears to come out of the button rather than fading in over the
+   page. The circle is sized off the viewport diagonal so it always covers,
+   whatever the aspect ratio. */
+/* Sized in viewport units rather than scaled from 60px: scale() takes a
+   unitless number, and calc() over vw/vh yields a length, which makes the whole
+   declaration invalid and silently dropped. Growing width/height sidesteps that
+   and needs no arithmetic to cover the corners. */
+.mail-fab-wash {
+  position: fixed;
+  right: 26px;
+  bottom: 26px;
+  z-index: 200;
+  width: 60px;
+  height: 60px;
+  margin: 0;
+  border-radius: 50%;
+  background: linear-gradient(150deg, #f9963f 0%, #ef7a2b 55%, #e26c1c 100%);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(0, 0);
+  transition: width 560ms cubic-bezier(.4, 0, .2, 1),
+              height 560ms cubic-bezier(.4, 0, .2, 1),
+              margin 560ms cubic-bezier(.4, 0, .2, 1),
+              opacity 140ms ease;
+}
+.mail-fab-wash.is-going {
+  opacity: 1;
+  /* 250vmax across covers every corner at any aspect ratio. The negative
+     margins re-centre it on the button's middle (30px in from its corner)
+     as it grows, so the colour appears to come out of the button. */
+  width: 250vmax;
+  height: 250vmax;
+  margin: 0 calc(30px - 125vmax) calc(30px - 125vmax) 0;
+}
+/* The icon travels from the button to the centre of the screen and grows a
+   little, so the eye follows it in rather than cutting to a new page. Its own
+   layer, so it is never scaled by the wash behind it. */
+.mail-fab-hero {
+  position: fixed;
+  right: 26px;
+  bottom: 26px;
+  z-index: 201;
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  opacity: 0;
+  pointer-events: none;
+  transform: none;
+  transition: opacity 160ms ease, transform 520ms cubic-bezier(.4, 0, .2, 1),
+              right 520ms cubic-bezier(.4, 0, .2, 1), bottom 520ms cubic-bezier(.4, 0, .2, 1);
+}
+.mail-fab-hero.is-going {
+  opacity: 1;
+  /* Right/bottom of 50% puts its far corner at the centre; the translate then
+     shifts it back by half its own size to sit true. */
+  right: 50%;
+  bottom: 50%;
+  transform: translate(50%, 50%) scale(1.9);
+}
+
+@media (max-width: 767px) {
+  .mail-fab, .mail-fab-wash, .mail-fab-hero { right: 18px; bottom: 18px; }
+  .mail-fab-hero.is-going { right: 50%; bottom: 50%; }
+}
+
+/* Someone who has asked for less motion gets the destination, not the show. */
+@media (prefers-reduced-motion: reduce) {
+  .mail-fab, .mail-fab:hover, .mail-fab:active { transform: none; }
+  .mail-fab-wash { transition: opacity 120ms ease; }
+  .mail-fab-wash.is-going { width: 250vmax; height: 250vmax; margin: 0 calc(30px - 125vmax) calc(30px - 125vmax) 0; }
+  .mail-fab-hero { transition: opacity 120ms ease; }
+  .mail-fab-hero.is-going { right: 50%; bottom: 50%; transform: translate(50%, 50%); }
+}
+
+/* Answers analysis (Tier 0.1) — Google-Forms-style summary cards */
+.answers-panel{padding:12px 16px}
+.answers-toggle{background:none;border:none;cursor:pointer;font-weight:700;font-size:14px;color:var(--text-main);padding:6px 2px}
+.answers-summary{padding:8px 2px 4px}
+.answers-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.answers-head button{font-size:12px;padding:5px 10px;border:1px solid var(--outline-variant);border-radius:8px;background:var(--surface);cursor:pointer}
+.answers-summary h4{margin:16px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted)}
+.answers-card{border:1px solid var(--outline-variant);border-radius:12px;padding:12px 14px;margin-bottom:10px;background:var(--surface)}
+.answers-card header{display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}
+.answers-meta{font-size:12px;color:var(--text-muted);white-space:nowrap}
+.answers-row{display:grid;grid-template-columns:minmax(90px,220px) 1fr auto;gap:10px;align-items:center;margin:4px 0;font-size:13px}
+.answers-opt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.answers-row.is-former .answers-opt{color:var(--text-muted);font-style:italic}
+.answers-track{background:var(--surface-container-low);border-radius:6px;height:14px;overflow:hidden}
+.answers-bar{display:block;height:100%;background:var(--primary);border-radius:6px;min-width:2px}
+.answers-count{font-variant-numeric:tabular-nums;color:var(--text-muted);font-size:12px;white-space:nowrap}
+.answers-samples{max-height:220px;overflow-y:auto;margin:6px 0 0;padding-left:18px;font-size:13px}
+.answers-samples li{margin:3px 0;color:var(--text-main)}
+.answers-empty{font-size:13px;color:var(--text-muted)}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>Sign in to create a meeting | Ties</title>
+<style>
+@font-face{font-family:Google Sans;src:url('/fonts/google-sans-latin.woff2') format('woff2');font-display:swap}
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--ink:#202124;--muted:#59616d;--field:#f6f7f9;--line:#dce0e4;--accent:#2563eb}*{box-sizing:border-box}body{margin:0;font-family:Google Sans,system-ui,sans-serif;background:var(--bg);color:var(--ink);min-height:100dvh;display:grid;place-items:center;padding:20px}main{width:min(100%,480px);background:var(--card);border-radius:24px;padding:clamp(24px,4vw,28px);box-shadow:0 16px 64px #0000000a}img{display:block;max-width:120px;height:auto;margin-bottom:20px}h1{font-size:clamp(25px,5vw,28px);line-height:1.2;margin:0 0 12px;letter-spacing:-.7px}p{color:var(--muted);font-size:14px;line-height:1.5;margin:0 0 18px}label{display:block;margin:14px 0 6px;font-size:14px;font-weight:500}input{display:block;width:100%;background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:11px 14px;font:inherit;min-height:44px;outline:none}input:focus{border-color:var(--accent);box-shadow:0 0 0 2px #2563eb33}.password{position:relative}.password input{padding-right:64px}.password button{position:absolute;right:8px;top:7px;padding:8px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;cursor:pointer}.verification{margin:16px 0;min-height:65px;max-width:100%}button[type=submit]{display:block;width:100%;border:0;border-radius:10px;min-height:48px;background:var(--accent);color:white;font:inherit;font-weight:600;cursor:pointer}button:disabled{opacity:.5;cursor:default}.error{padding:12px 14px;border-radius:10px;background:#fee2e2;color:#991b1b;font-size:14px;margin:16px 0}nav{display:flex;gap:16px;justify-content:space-between;margin-top:18px}a{color:var(--accent);font-size:14px;text-decoration:none}a:hover{text-decoration:underline}a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.note{font-size:12px;margin:16px 0 0}#verification-status{font-size:13px;margin:8px 0 0}@media(prefers-color-scheme:dark){:root{--bg:#191a1b;--card:#232527;--ink:#f1f3f5;--muted:#bcc2ca;--field:#2e3135;--line:#42464d;--accent:#8ab4ff}button[type=submit]{background:#2563eb;color:white}.error{background:#4b2028;color:#ffb8c2}img{background:#fff;border-radius:8px;padding:8px}}@media(max-height:650px){body{padding:12px}main{padding:24px}img{margin-bottom:20px}label{margin-top:14px}nav{margin-top:18px}}
+</style></head><body><main>
+<img src="/hq-logo.png" width="400" height="97" alt="Tiesverse HQ"><h1 id="heading">Sign in to create</h1><p id="introduction">Use your active Ties portal account. Your chosen Meet display name will be kept.</p>
+<div id="error" class="error" role="alert" hidden></div>
+<form id="sign-in"><label for="email">Email or Crew ID</label><input id="email" name="username" autocomplete="username" required maxlength="254" placeholder="you@tiesverse.com" autocapitalize="none" spellcheck="false">
+<label for="password">Password</label><div class="password"><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256"><button type="button" id="show-password" aria-label="Show password">Show</button></div>
+<div class="verification"><div id="verification" data-sitekey="{{SITE_KEY}}"></div><p id="verification-status" role="status">Loading verification…</p></div>
+<button type="submit" id="submit" disabled>Sign in and create meeting</button></form>
+<nav><a href="https://meet.tiesverse.com/">Back to Meet</a><a href="/forgot-password">Forgot password?</a></nav><p class="note">Guests can join existing meetings without a portal account.</p>
+</main><script nonce="{{NONCE}}">
+(() => {
+  const params = new URLSearchParams(location.search);
+  const action=params.get('meet_action')==='sign-in'?'sign-in':'create';
+  const request = {state:params.get('meet_state'),challenge:params.get('meet_challenge'),draft_hash:params.get('meet_draft')};
+  let token='',widget=null,busy=false;
+  const submit=document.getElementById('submit'),error=document.getElementById('error'),status=document.getElementById('verification-status'),password=document.getElementById('password');
+  if(action==='sign-in'){document.title='Sign in to Ties Meet | Ties';document.getElementById('heading').textContent='Sign in to Ties Meet';document.getElementById('introduction').textContent='Use your active Ties portal account to sign in to Meet.'}
+  const update=()=>{submit.disabled=busy||!token;submit.textContent=busy?'Confirming your account…':action==='sign-in'?'Sign in to Meet':'Sign in and create meeting'};
+  const showError=message=>{error.textContent=message;error.hidden=false};
+  const finish=result=>{const destination=new URL('https://meet.tiesverse.com/create/callback');if(action==='sign-in')destination.searchParams.set('mode','sign-in');destination.hash=new URLSearchParams({code:result.code,state:request.state}).toString();location.replace(destination.href)};
+  const approve=async access=>{const headers={'Content-Type':'application/json'};if(access)headers.Authorization='Bearer '+access;const response=await fetch('/api/meet-create/issue/',{method:'POST',headers,credentials:'include',cache:'no-store',signal:AbortSignal.timeout(10000),body:JSON.stringify(request)});const result=await response.json().catch(()=>null);if(!response.ok||!result||!/^[-_A-Za-z0-9]{43}$/.test(result.code)||result.state!==request.state)throw Error(typeof result?.error==='string'?result.error:'Could not confirm this account. Please sign in again.');finish(result)};
+  document.getElementById('show-password').onclick=()=>{const show=password.type==='password';password.type=show?'text':'password';document.getElementById('show-password').textContent=show?'Hide':'Show';document.getElementById('show-password').setAttribute('aria-label',show?'Hide password':'Show password')};
+  window.tiesMeetVerificationReady=()=>{
+    try{widget=window.turnstile.render('#verification',{sitekey:document.getElementById('verification').dataset.sitekey,size:document.getElementById('verification').clientWidth>=300?'normal':'compact',theme:'auto',callback:value=>{token=value;status.textContent='';update()},'expired-callback':()=>{token='';update()},'error-callback':()=>{token='';status.textContent='Verification is unavailable. Reload to try again.';update()}});status.textContent=''}
+    catch{status.textContent='Verification is unavailable. Reload to try again.'}
+  };
+  document.getElementById('sign-in').onsubmit=async event=>{
+    event.preventDefault();if(busy||!token)return;busy=true;error.hidden=true;update();
+    try{
+      const login=await fetch('/api/token/',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),body:JSON.stringify({username:document.getElementById('email').value.trim(),password:password.value,cf_turnstile_token:token})});
+      password.value='';const session=await login.json().catch(()=>null);
+      if(!login.ok||typeof session?.access!=='string')throw Error(login.status===429?'Too many attempts. Please wait before trying again.':login.status===403?'Verification failed. Please try again.':'Could not sign in. Check your email and password.');
+      await approve(session.access);
+    }catch(failure){showError(failure instanceof Error?failure.message:'Could not connect. Please try again.');password.value='';token='';if(widget!==null)window.turnstile?.reset(widget);busy=false;update()}
+  };
+  busy=true;update();approve('').catch(()=>{busy=false;update()});
+  window.setTimeout(()=>{if(widget===null)status.textContent='Verification is unavailable. Reload to try again.'},15000);
+})();
+</script><script nonce="{{NONCE}}" src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=tiesMeetVerificationReady&amp;render=explicit" async defer></script></body></html>

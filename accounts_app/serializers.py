@@ -16,6 +16,11 @@ class PermissionSerializer(serializers.ModelSerializer):
 
 
 class UserProfileSerializer(serializers.ModelSerializer):
+    def validate_session_timeout(self, value):
+        if not 5 <= value <= 1440:
+            raise serializers.ValidationError('Choose 5 to 1440 minutes.')
+        return value
+
     class Meta:
         model = UserProfile
         fields = (
@@ -150,6 +155,27 @@ class UserSerializer(serializers.ModelSerializer):
         user.user_permissions.set(perms)
 
 
+class SelfProfileUpdateSerializer(serializers.Serializer):
+    profile = UserProfileSerializer(required=False)
+    email = serializers.EmailField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        extra = set(self.initial_data) - {'profile', 'email'}
+        if extra:
+            raise serializers.ValidationError('Account identity and permissions must be changed in User Management.')
+        if 'email' in attrs and attrs['email'] != self.instance.email:
+            raise serializers.ValidationError({'email': 'Ask an admin to change the account email in User Management.'})
+        return attrs
+
+    def update(self, instance, validated_data):
+        profile_data = validated_data.get('profile', {})
+        profile, _ = UserProfile.objects.get_or_create(user=instance)
+        for key, value in profile_data.items():
+            setattr(profile, key, value)
+        profile.save()
+        return instance
+
+
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     """
     Extends the default JWT serializer to embed user role and
@@ -173,11 +199,120 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             group = set(
                 Permission.objects.filter(group__user=user).values_list('codename', flat=True)
             )
-            token['permissions'] = list(direct | group)
+            codenames = direct | group
+
+            # ── Webinar portal capabilities → permission codenames ────────────────
+            #
+            # The Webinar "Portal Access" screen grants capabilities
+            # (edit_event, manage_registrations…) stored in WebinarAccess.
+            # The sidebar and route guards, however, gate on Django model
+            # permission codenames, which those grants never touch — so a
+            # member could be given six capabilities and still see no
+            # Webinar Portal at all, which is exactly what happened.
+            #
+            # Rather than teach the frontend a second authorisation system,
+            # the capabilities are translated into the codenames it already
+            # understands. These are added to the TOKEN only: no Django
+            # permission is actually assigned, so this cannot widen access
+            # anywhere the capability system does not already allow, and the
+            # API endpoints keep enforcing the real capability checks.
+            try:
+                from webinar_app.webinar_access import member_capabilities
+                caps = member_capabilities(user)
+                if caps:
+                    # 'view' alone must reveal the portal and its read-only
+                    # screens; the write capabilities add the codenames the
+                    # matching menu entries look for.
+                    cap_perms = {
+                        'view': [
+                            'view_webinarevent', 'view_registrationform',
+                            'view_calendarevent', 'view_eventregistration',
+                            'view_eventspeaker', 'view_event',
+                        ],
+                        'edit_event': [
+                            'add_webinarevent', 'change_webinarevent',
+                            'add_event', 'change_event', 'delete_event',
+                        ],
+                        'manage_registrations': ['add_eventregistration'],
+                        'manage_speakers': ['add_eventspeaker'],
+                    }
+                    for cap in caps:
+                        codenames.update(cap_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                # Never let this break sign-in: a member who cannot be
+                # resolved simply keeps the permissions they already had.
+                logging.getLogger(__name__).exception(
+                    'webinar capability → permission mapping failed for %s', user,
+                )
+            # The Career Portal has the same two systems; same bridge.
+            try:
+                from career_app.career_access import member_capabilities as _career_caps, TOKEN_PERMS as _career_perms
+                for cap in _career_caps(user):
+                    codenames.update(_career_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception(
+                    'career capability → permission mapping failed for %s', user,
+                )
+
+            # The HR Portal, same bridge again. Without this block the HR
+            # Portal was the one portal with no capability system: access came
+            # only from portal_role, so an HR *department* member saw nothing.
+            try:
+                from career_app.hr_access import member_capabilities as _hr_caps, TOKEN_PERMS as _hr_perms
+                for cap in _hr_caps(user):
+                    codenames.update(_hr_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception(
+                    'HR capability → permission mapping failed for %s', user,
+                )
+
+            # The Content Calendar, same bridge again. Its codenames are
+            # pseudo names (content_edit_all, …) so a calendar grant can never
+            # reveal the Articles portal, which gates on the real
+            # accounts_app.can_publish_articles.
+            try:
+                from content_app.content_access import (
+                    member_capabilities as _content_caps, TOKEN_PERMS as _content_perms,
+                )
+                for cap in _content_caps(user):
+                    codenames.update(_content_perms.get(cap, []))
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception(
+                    'Content capability → permission mapping failed for %s', user,
+                )
+
+            token['permissions'] = list(codenames)
 
         return token
 
     def validate(self, attrs):
+        # Crew ID Standard: allow signing in with a Crew ID (CRW-A-0247) OR a work
+        # email/username. If the submitted identifier looks like a Crew ID, silently
+        # resolve it to the member's real username BEFORE authentication. On any
+        # failure we fall through unchanged so the generic "no active account" error
+        # is identical — never revealing whether a given Crew ID exists.
+        uf = self.username_field  # usually 'username'
+        submitted = (attrs.get(uf) or '').strip()
+        try:
+            from career_app.crew_id import CREW_ID_RE
+            if submitted and CREW_ID_RE.match(submitted.upper()):
+                from career_app.models import OnboardingSubmission, MemberAccount
+                from django.contrib.auth import get_user_model
+                sub = (OnboardingSubmission.objects
+                       .filter(crew_id__iexact=submitted).only('id').first())
+                if sub:
+                    acct = MemberAccount.objects.filter(submission=sub).only('user').first()
+                    if acct and acct.user_id:
+                        # MemberAccount lives on turso_db but auth.User on the default
+                        # DB — resolve the user with a SEPARATE query (NOT the cross-DB
+                        # relation / select_related, which raises "no such table").
+                        User = get_user_model()
+                        u = User.objects.filter(pk=acct.user_id).only('username').first()
+                        if u:
+                            attrs[uf] = u.username   # swap in the real username
+        except Exception:  # noqa: BLE001 — never let resolution break login; fall through
+            pass
+
         # Authenticates + runs the stock is_active check, then enforces offboarding:
         # if this member's last working day has arrived, revoke access and block login.
         data = super().validate(attrs)

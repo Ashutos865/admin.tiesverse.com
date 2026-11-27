@@ -40,7 +40,26 @@
 
 .application-search {
   width: 100%;
-  padding-left: 38px;
+  /* !important: the global input rule in index.css (a long :not() chain) has
+     higher specificity than this class and was resetting the padding, which
+     put the search icon on top of the placeholder text. max() keeps the
+     clearance under zoom or a scaled font. */
+  padding-left: max(38px, 2.6em) !important;
+  text-overflow: ellipsis;
+}
+
+.application-search-wrap {
+  position: relative;
+  flex: 1 1 240px;
+}
+
+/* Stacked toolbar (phones): the toolbar turns into a column, and a 240px
+   flex-basis then becomes the wrapper's HEIGHT, so the icon (centred in the
+   wrapper) floated 120px below the input. The wrapper must hug the input. */
+@media (max-width: 720px) {
+  .application-search-wrap {
+    flex-basis: auto;
+  }
 }
 
 .application-search-icon {
@@ -124,7 +143,7 @@
   background: var(--primary-fixed);
   box-shadow: inset 0 1px 2px rgba(53, 37, 205, 0.08);
   color: var(--on-primary-fixed, #0f0069);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 19px;
   font-weight: 800;
 }
@@ -132,7 +151,7 @@
 .application-card-heading h2 {
   margin: 0;
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 20px;
   letter-spacing: -0.02em;
   line-height: 1.35;
@@ -458,7 +477,7 @@
 
 .application-detail-topbar strong {
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 17px;
 }
 
@@ -512,7 +531,7 @@
   border-radius: 50%;
   background: var(--secondary-container);
   color: var(--primary);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 20px;
   font-weight: 800;
 }
@@ -520,7 +539,7 @@
 .application-detail-identity h2 {
   margin: 0;
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 24px;
   font-weight: 800;
   letter-spacing: -0.025em;
@@ -546,7 +565,7 @@
   border-radius: 5px;
   background: transparent;
   color: var(--primary);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -599,7 +618,7 @@
 .application-detail-tile > span {
   display: block;
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -715,7 +734,7 @@
 
 .application-detail-tile .application-assessment-question {
   color: var(--text-main);
-  font-family: 'Inter', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 11px;
   letter-spacing: 0;
   line-height: 1.5;
@@ -735,7 +754,7 @@
 
 .application-detail-footer > span {
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 9px;
   font-weight: 700;
   text-transform: uppercase;
@@ -806,4 +825,154 @@
   .application-detail-footer {
     padding: 12px 17px;
   }
+}
+
+/* ── Remarks: what the interviewer actually thought ─────────────────────── */
+.application-remarks {
+  display: grid;
+  gap: 10px;
+}
+
+.application-remarks-list {
+  display: grid;
+  gap: 8px;
+}
+
+.application-remarks-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.application-remark {
+  padding: 10px 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  background: var(--surface-container-lowest);
+}
+
+.application-remark header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.application-remark header strong {
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.application-remark header time {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.application-remark-actions {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.application-remark-actions button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.application-remark-actions button:hover { background: var(--surface-container-low); color: var(--text-main); }
+.application-remark-actions button.is-danger:hover { color: #b91c1c; }
+
+.application-remark p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-main);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.application-remark-edit,
+.application-remark-compose {
+  display: grid;
+  gap: 8px;
+}
+
+.application-card .application-remark-edit textarea,
+.application-card .application-remark-compose textarea,
+.application-detail-panel .application-remark-edit textarea,
+.application-detail-panel .application-remark-compose textarea {
+  width: 100%;
+  min-height: 74px;
+  padding: 10px 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  outline: none;
+  background: var(--surface-container-low);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.application-remark-edit textarea:focus,
+.application-remark-compose textarea:focus { border-color: var(--primary); }
+
+.application-remark-edit > div,
+.application-remark-compose > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.application-remark-compose > div small {
+  flex: 1;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.application-remark-compose .application-save-button,
+.application-remark-edit .application-save-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-height: 34px;
+  padding: 0 14px;
+}
+
+.application-remark-cancel {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.application-remarks-more {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+
+.application-remarks-field {
+  padding-top: 12px !important;
+  border-top: 1px dashed color-mix(in srgb, var(--text-main) 15%, transparent) !important;
 }

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Megaphone, Upload, Table, Database, Eye, Send, Plus, Trash2, ExternalLink, CheckCircle2, AlertTriangle, Award, Loader2, Save, FileEdit, FilePlus2, Clock, StopCircle, Info } from 'lucide-react';
-import { getEmailTemplates, sendCampaign, sendCampaignAsync, getCampaignStatus, cancelCampaign, getCampaigns, getCampaignRecipients, getSESSenders, getDataSources, getDataSourceRows, getEmailDrafts, createEmailDraft, updateEmailDraft, deleteEmailDraft } from '../../apiClient';
+import { Megaphone, Upload, Table, Database, Eye, Send, Plus, Trash2, ExternalLink, CheckCircle2, AlertTriangle, Award, Loader2, Save, FileEdit, FilePlus2, Clock, StopCircle, Info, Paperclip } from 'lucide-react';
+import { uploadFile, getEmailTemplates, sendCampaign, sendCampaignAsync, getCampaignStatus, cancelCampaign, getCampaigns, getCampaignRecipients, getSESSenders, getDataSources, getDataSourceRows, getEmailDrafts, createEmailDraft, updateEmailDraft, deleteEmailDraft, getCertDocTypes, saveCertDocType } from '../../apiClient';
 import { listCertificateTemplates, getCertificateTemplate, generateCertificate } from '../Certificates/certificateApi';
 import { variableNamesFromElements } from '../Certificates/certificateUtils';
 
@@ -11,10 +11,22 @@ import { variableNamesFromElements } from '../Certificates/certificateUtils';
 // certificate. Falls back to all manual variables if none can be detected.
 const usableCertVars = (t) => {
     const used = new Set(variableNamesFromElements(t?.text_elements || []));
-    const nonGen = (t?.variables || []).filter(v => !v.generator_enabled);
+    // `qr` is never fill-in data — it is drawn as an image at its placed spot,
+    // so offering it in the mapping list only invites a value that goes nowhere.
+    const nonGen = (t?.variables || []).filter(v => !v.generator_enabled
+        && String(v.name).toLowerCase() !== 'qr');
     const placed = nonGen.filter(v => used.has(String(v.name).toLowerCase()));
     return placed.length ? placed : nonGen;
 };
+
+// Fallback document types, used only until the server list loads. The real
+// list is superadmin-managed (Certificates → document types), not hardcoded.
+const FALLBACK_DOC_TYPES = [
+    { key: 'offer_letter',    label: 'Offer Letter',              is_active: true },
+    { key: 'internship_cert', label: 'Internship Certificate',    is_active: true },
+    { key: 'lor',             label: 'Letter of Recommendation',  is_active: true },
+    { key: 'noc',             label: 'No Objection Certificate',  is_active: true },
+];
 
 // blob -> base64 (no data: prefix), for attaching generated certificate PDFs.
 const blobToBase64 = (blob) => new Promise((resolve, reject) => {
@@ -110,6 +122,21 @@ export default function MailAutomation() {
     const [certLoadingTpl, setCertLoadingTpl] = useState(false);
     const [certMapping, setCertMapping] = useState({});       // placeholder -> source key ('email' | variable | '')
     const [certFilename, setCertFilename] = useState('Certificate - {{name}}.pdf');
+    // Issue as verifiable certificates: unique ID + QR per PDF, recorded on the
+    // public verify page and ticked in the member's document matrix.
+    const [certVerifyQR, setCertVerifyQR] = useState(true);
+    const [certDocType, setCertDocType] = useState('');
+    const [certIssueDate, setCertIssueDate] = useState('');
+    // The document-type list is server-managed, not hardcoded here.
+    const [docTypes, setDocTypes] = useState(FALLBACK_DOC_TYPES);
+    const [canManageTypes, setCanManageTypes] = useState(false);
+    const [manageTypes, setManageTypes] = useState(false);
+    const [newTypeLabel, setNewTypeLabel] = useState('');
+    const loadDocTypes = useCallback(async () => {
+        const r = await getCertDocTypes().catch(() => null);
+        if (r?.types) { setDocTypes(r.types); setCanManageTypes(!!r.can_manage); }
+    }, []);
+    useEffect(() => { loadDocTypes(); }, [loadDocTypes]);
     const [genProgress, setGenProgress] = useState(null);     // {done,total}
     // Drafts
     const [drafts, setDrafts] = useState([]);
@@ -123,6 +150,25 @@ export default function MailAutomation() {
     const [loadingCampaign, setLoadingCampaign] = useState(false);
 
     const showToast = (msg, err = false) => { setToast({ msg, err }); setTimeout(() => setToast(null), 3200); };
+
+    // Extra PDF(s) — optional, the same file(s) to everyone, next to the certificate or alone.
+    const [extraFiles, setExtraFiles] = useState([]);       // [{url, filename, bytes}]
+    const [attachExtra, setAttachExtra] = useState(false);
+    const [uploadingExtra, setUploadingExtra] = useState(false);
+    const extraInputRef = useRef(null);
+    const pickExtra = async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (e.target) e.target.value = '';
+        if (!files.length) return;
+        setUploadingExtra(true);
+        for (const f of files) {
+            const res = await uploadFile(f).catch(() => ({ error: 'Upload failed' }));
+            if (res && res.url) setExtraFiles((prev) => [...prev, { url: res.url, filename: res.filename || f.name, bytes: res.bytes || f.size }]);
+            else showToast(res?.error || `Could not upload ${f.name}`, true);
+        }
+        setUploadingExtra(false);
+    };
+    const extraPayload = () => (attachExtra ? extraFiles.map((f) => ({ url: f.url, filename: f.filename, bytes: f.bytes })) : []);
 
     const load = useCallback(async () => {
         const [tpls, camps, snd, src, certs] = await Promise.all([
@@ -157,9 +203,32 @@ export default function MailAutomation() {
         watchRef.current = campaignId;
         setSending(true); setResults(null);
         setGenProgress({ done: 0, total: total || 0, status: 'queued', batchIndex: 0, batchTotal: 0, eta: null, campaignId, notifyEmail: notifyEmail || '' });
+        let misses = 0;                 // consecutive unreadable polls
         const poll = async () => {
             if (watchRef.current !== campaignId) return;   // superseded / stopped watching
-            const s = await getCampaignStatus(campaignId).catch(() => null);
+            const raw = await getCampaignStatus(campaignId).catch(() => null);
+            /* adminFetch answers 401/403/500 with {error}, which is a TRUTHY
+               object carrying no `status`. Treating that as a reading left
+               `status: undefined`, which is not in the terminal list, so the
+               loop polled forever and the screen kept showing the last numbers
+               even though the send had finished. Anything without a status is
+               a failed read, not a state. */
+            const s = (raw && typeof raw.status === 'string') ? raw : null;
+            if (!s) {
+                misses += 1;
+                // A blip should not tear the progress bar down; a real outage
+                // (or an expired session) must not freeze it forever either.
+                if (misses >= 5) {
+                    watchRef.current = null;
+                    setGenProgress(null); setSending(false);
+                    showToast('Lost contact with the campaign — it keeps sending on the server. Reopen this page to see the result.', true);
+                    load();
+                    return;
+                }
+                setTimeout(poll, 2000);
+                return;
+            }
+            misses = 0;
             if (s) setGenProgress({
                 done: s.processed || 0, total: s.total || total || 0, status: s.status,
                 batchIndex: s.batch_index || 0, batchTotal: s.batch_total || 0,
@@ -167,12 +236,13 @@ export default function MailAutomation() {
                 notifyEmail: notifyEmail || s.notify_email || '',
                 canceling: !!s.cancel_requested,
             });
-            if (!s || ['done', 'error', 'canceled'].includes(s.status)) {
+            if (!s || ['done', 'error', 'canceled', 'stalled'].includes(s.status)) {
                 watchRef.current = null;
                 setGenProgress(null); setSending(false);
                 if (s && s.status === 'done') { setResults({ sent: s.sent, skipped: s.skipped, failed: s.failed }); showToast(`Sent ${s.sent}, skipped ${s.skipped}, failed ${s.failed}`); }
                 else if (s && s.status === 'canceled') { setResults({ sent: s.sent, skipped: s.skipped, failed: s.failed }); showToast(`Stopped — ${s.sent} sent of ${s.total}`); }
                 else if (s && s.status === 'error') showToast('Campaign was interrupted. Re-run it — only the remaining recipients will be sent.', true);
+                else if (s && s.status === 'stalled') showToast(`Campaign has not moved for a while — ${s.sent} of ${s.total} sent. Re-run it and only the rest will go.`, true);
                 else showToast('Lost track of the campaign.', true);
                 load();
                 return;
@@ -206,9 +276,26 @@ export default function MailAutomation() {
     const activeSource = dataSources.find(s => s.id === sourceTable) || null;
 
     const template = templates.find(t => String(t.id) === String(templateId)) || null;
+    const serviceFromEmail = template?.from_email || senders.default || 'noreply-hq@mail.tiesverse.com';
     const varDefs = useMemo(() => normVars(template?.variables), [template]);
     const variables = useMemo(() => varDefs.map(v => v.name), [varDefs]);        // names, for the existing UI
     const defaults = useMemo(() => Object.fromEntries(varDefs.filter(v => v.default !== '').map(v => [v.name, v.default])), [varDefs]);
+
+    // Certificate fields that no email variable covers become recipient columns
+    // of their own — the certificate needs the data even when the email never
+    // mentions it. (The concrete case: the email has name/document/portal_url,
+    // the certificate wants `position` — which could otherwise only be blank.)
+    // Date fields use an explicit mapping on the send screen, not a new column.
+    const normKey = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const certExtraVars = useMemo(() => {
+        if (!attachCert || !certTemplate) return [];
+        const have = new Set(['email', ...variables].map(normKey));
+        return usableCertVars(certTemplate).map(v => String(v.name))
+            .filter(n => !have.has(normKey(n)) && !/date/.test(normKey(n))
+                // A field the sender types directly (or dates) needs no column.
+                && !String(certMapping[n] || '').startsWith('__'));
+    }, [attachCert, certTemplate, variables, certMapping]);
+    const allVars = useMemo(() => [...variables, ...certExtraVars], [variables, certExtraVars]);
 
     // When template changes, reset subject + sender + auto-map columns.
     useEffect(() => {
@@ -216,7 +303,7 @@ export default function MailAutomation() {
         if (restoringRef.current) { restoringRef.current = false; return; }   // keep restored draft values
         setSubject(template.subject || '');
         setFromName(template.from_name || 'Tiesverse');
-        setFromEmail(template.from_email || senders.default || 'mail@tiesverse.com');
+        setFromEmail(template.from_email || senders.default || 'noreply-hq@mail.tiesverse.com');
         setManualRows(prev => prev.length ? prev : [emptyManualRow(template.variables)]);
     }, [templateId]); // eslint-disable-line
 
@@ -235,7 +322,10 @@ export default function MailAutomation() {
             const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
             const sources = ['email', ...variables];
             const auto = Object.fromEntries(manual.map(v =>
-                [v.name, sources.find(s => norm(s) === norm(v.name)) || '']));
+                [v.name, sources.find(s => norm(s) === norm(v.name))
+                    // A printed date must be chosen explicitly. It is not
+                    // necessarily the day this certificate is issued.
+                    || (/date/.test(norm(v.name)) ? '' : String(v.name))]));
             setCertMapping(restoreCertMap.current || auto);   // restored draft mapping wins once
             restoreCertMap.current = null;
         }).catch(() => { if (alive) setCertTemplate(null); })
@@ -264,26 +354,18 @@ export default function MailAutomation() {
         return data;
     };
 
-    const senderVerified = (email) => {
-        const e = (email || '').trim().toLowerCase();
-        if (!e) return false;
-        if (senders.emails.map(x => x.toLowerCase()).includes(e)) return true;
-        const domain = e.split('@')[1];
-        return senders.domains.map(x => x.toLowerCase()).includes(domain);
-    };
-
     // Build normalized recipients (email + variable-named keys) from the active source.
     const recipients = useMemo(() => {
         if (source === 'manual') return manualRows.map(r => ({ ...r }));
         return csvData.map(r => {
             const out = { email: r[emailColumn] || '' };
-            variables.forEach(v => {
+            allVars.forEach(v => {
                 const val = r[mapping[v]];
                 out[v] = (val !== undefined && val !== '') ? val : (defaults[v] || '');  // unmapped -> default
             });
             return out;
         });
-    }, [source, manualRows, csvData, emailColumn, mapping, variables, defaults]);
+    }, [source, manualRows, csvData, emailColumn, mapping, allVars, defaults]);
 
     const validCount = recipients.filter(r => EMAIL_RE.test((r.email || '').trim())).length;
     const invalidCount = recipients.length - validCount;
@@ -294,7 +376,7 @@ export default function MailAutomation() {
         const emailCol = headers.find(h => /e-?mail/i.test(h)) || headers[0] || '';
         setEmailColumn(emailCol);
         const norm = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
-        setMapping(Object.fromEntries(variables.map(v => [v, headers.find(h => norm(h) === norm(v)) || ''])));
+        setMapping(Object.fromEntries(allVars.map(v => [v, headers.find(h => norm(h) === norm(v)) || ''])));
         setPreviewIdx(0);
     };
 
@@ -340,7 +422,16 @@ export default function MailAutomation() {
     const doSend = async (testTo) => {
         if (!template) { showToast('Pick a template first', true); return; }
         if (attachCert && !certTemplate) { showToast('Pick a certificate template (or turn off Attach certificate)', true); return; }
-        const list = testTo ? [{ ...(recipients[0] || sampleRow(variables)), email: testTo }] : recipients;
+        if (attachCert && certTemplate && certVerifyQR && !certDocType) {
+            showToast('Pick which document this certificate is (or turn off "Issue as verifiable certificates")', true);
+            return;
+        }
+        if (attachCert && certManualVars.some(v => /date/i.test(v.name) &&
+            (!certMapping[v.name] || certMapping[v.name] === '__date__:') && !v.default_value)) {
+            showToast('Choose the date printed on the certificate before sending', true);
+            return;
+        }
+        const list = testTo ? [{ ...(recipients[0] || sampleRow(allVars)), email: testTo }] : recipients;
         if (!list.length) { showToast('No recipients', true); return; }
         const attaching = attachCert && certTemplate;
         if (!testTo && !window.confirm(
@@ -358,14 +449,24 @@ export default function MailAutomation() {
             const res = await sendCampaignAsync(template.id, {
                 name: testTo ? 'Test send' : `Campaign · ${template.name}`,
                 email_field: 'email', subject, recipients: recips,
-                from_email: fromEmail, from_name: fromName,
-                certificate: { template_id: certTemplateId, mapping: certMapping, filename_pattern: certFilename },
+                from_email: serviceFromEmail, from_name: fromName,
+                attachments: extraPayload(),
+                certificate: {
+                    template_id: certTemplateId, mapping: certMapping, filename_pattern: certFilename,
+                    verify_qr: certVerifyQR, doc_type: certVerifyQR ? certDocType : '',
+                    issued_on_date: certVerifyQR ? certIssueDate : '',
+                    // A test send must not mint a real certificate: no verify
+                    // record, no tick on the member's matrix, a TEST- id on the
+                    // PDF. Previously a test to your own address created a real,
+                    // verifiable certificate that a later real send would clash with.
+                    test_send: Boolean(testTo),
+                },
             }).catch(() => ({ error: 'Failed' }));
             if (!res?.campaign_id) { setSending(false); showToast(res?.error || 'Send failed', true); return; }
 
             // The worker sends in the background (survives tab close + restart);
             // we just watch progress. Reconnects automatically if the tab reopens.
-            watchCampaign(res.campaign_id, res.total || recips.length, fromEmail);
+            watchCampaign(res.campaign_id, res.total || recips.length, res.notify_email || '');
             return;
         }
 
@@ -373,7 +474,8 @@ export default function MailAutomation() {
         const res = await sendCampaign(template.id, {
             name: testTo ? 'Test send' : `Campaign · ${template.name}`,
             email_field: 'email', subject, recipients: list,
-            from_email: fromEmail, from_name: fromName,
+            from_email: serviceFromEmail, from_name: fromName,
+            attachments: extraPayload(),
         });
         setSending(false);
         if (res?.results) {
@@ -387,7 +489,8 @@ export default function MailAutomation() {
         templateId, subject, fromName, fromEmail, source,
         csvHeaders, csvData, emailColumn, mapping, manualRows,
         sourceTable, sourceEvent,
-        attachCert, certTemplateId, certMapping, certFilename,
+        attachCert, certTemplateId, certMapping, certFilename, certVerifyQR, certDocType,
+        certIssueDate,
     });
 
     const applyDraft = (p = {}, id = null, name = '') => {
@@ -409,6 +512,9 @@ export default function MailAutomation() {
         setCertTemplateId(p.certTemplateId || '');
         setCertMapping(p.certMapping || {});
         setCertFilename(p.certFilename || 'Certificate - {{name}}.pdf');
+        setCertVerifyQR(p.certVerifyQR !== false);
+        setCertDocType(p.certDocType || '');
+        setCertIssueDate(p.certIssueDate || '');
         setResults(null);
         setPreviewIdx(0);
         setCurrentDraftId(id);
@@ -496,28 +602,17 @@ export default function MailAutomation() {
                             <>
                                 <div style={{ marginTop: 12 }}><Lbl>Subject (personalizable)</Lbl><input value={subject} onChange={e => setSubject(e.target.value)} style={input} /></div>
 
-                                {/* Sender */}
+                                {/* Automated sender is fixed by the template purpose. */}
                                 <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: 10 }}>
-                                    <div><Lbl>Sender name</Lbl><input value={fromName} onChange={e => setFromName(e.target.value)} placeholder="Tiesverse" style={input} /></div>
+                                    <div><Lbl>Sender name</Lbl><input value={template.from_name || 'Tiesverse'} readOnly style={input} /></div>
                                     <div>
-                                        <Lbl>Send from (email)</Lbl>
-                                        <input list="ses-senders" value={fromEmail} onChange={e => setFromEmail(e.target.value)} placeholder="you@tiesverse.com" style={input} />
-                                        <datalist id="ses-senders">
-                                            {senders.emails.map(e => <option key={e} value={e} />)}
-                                            {senders.domains.map(d => <option key={d} value={`hello@${d}`} />)}
-                                        </datalist>
+                                        <Lbl>Service sender</Lbl>
+                                        <input value={serviceFromEmail} readOnly style={input} />
                                     </div>
                                 </div>
-                                {fromEmail && !senderVerified(fromEmail) ? (
-                                    <div style={{ marginTop: 8, fontSize: 12, color: '#b45309', background: '#fef3c7', border: '1px solid #fcd34d', borderRadius: 8, padding: '8px 12px', display: 'flex', gap: 7 }}>
-                                        <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
-                                        <span><strong>{fromEmail}</strong> isn't verified in SES — emails from it will bounce. Use a verified address below.</span>
-                                    </div>
-                                ) : (
-                                    <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
-                                        Verified: {senders.emails.join(', ') || '—'}{senders.domains.length ? ` · any @${senders.domains.join(', @')} address` : ''}
-                                    </div>
-                                )}
+                                <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                    Automated messages use the verified mail.tiesverse.com domain.
+                                </div>
 
                                 <div style={{ marginTop: 12, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                                     <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 700 }}>Variables filled per person:</span>
@@ -565,7 +660,7 @@ export default function MailAutomation() {
                                 </div>
                             )}
 
-                            {source === 'manual' && <ManualEntry rows={manualRows} setRows={setManualRows} variables={variables} />}
+                            {source === 'manual' && <ManualEntry rows={manualRows} setRows={setManualRows} variables={allVars} />}
 
                             {source !== 'manual' && csvHeaders.length > 0 && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 14 }}>
@@ -577,11 +672,11 @@ export default function MailAutomation() {
                                             </select>
                                         </div>
                                     </div>
-                                    {variables.length > 0 && (
+                                    {allVars.length > 0 && (
                                         <div>
                                             <Lbl>Map variables → columns</Lbl>
                                             <div style={{ display: 'grid', gap: 8 }}>
-                                                {variables.map(v => (
+                                                {allVars.map(v => (
                                                     <div key={v} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                                                         <code style={{ ...chip, minWidth: 120 }}>{`{{${v}}}`}</code>
                                                         <span style={{ color: 'var(--text-muted)' }}>←</span>
@@ -602,6 +697,31 @@ export default function MailAutomation() {
                                     <span><strong style={{ color: 'var(--text-main)' }}>{recipients.length}</strong> rows</span>
                                     <span style={{ color: '#16a34a' }}>✓ {validCount} valid</span>
                                     {invalidCount > 0 && <span style={{ color: '#f59e0b' }}><AlertTriangle size={12} style={{ verticalAlign: -1 }} /> {invalidCount} invalid/blank email</span>}
+                                </div>
+                            )}
+                        </Card>
+                    )}
+
+                    {/* Attach an extra PDF (optional) — with or without a certificate */}
+                    {template && (
+                        <Card title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><Paperclip size={15} color="var(--primary)" />Attach an extra PDF (optional)</span>}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13, color: 'var(--text-main)', cursor: 'pointer' }}>
+                                <input type="checkbox" checked={attachExtra} onChange={(e) => setAttachExtra(e.target.checked)} />
+                                Send the same PDF(s) to every recipient — next to the certificate, or on their own
+                            </label>
+                            {attachExtra && (
+                                <div style={{ marginTop: 12, display: 'grid', gap: 8 }}>
+                                    {extraFiles.map((f, i) => (
+                                        <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
+                                            <Paperclip size={13} /> <span style={{ flex: 1 }}>{f.filename} <span style={{ color: 'var(--text-muted)' }}>({Math.max(1, Math.round((f.bytes || 0) / 1024))} KB)</span></span>
+                                            <button type="button" onClick={() => setExtraFiles((prev) => prev.filter((_, j) => j !== i))} style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', fontSize: 12.5 }}>Remove</button>
+                                        </div>
+                                    ))}
+                                    <div>
+                                        <button type="button" className="btn-secondary" disabled={uploadingExtra} onClick={() => extraInputRef.current?.click()} style={{ fontSize: 12.5 }}>{uploadingExtra ? 'Uploading…' : extraFiles.length ? '+ Add another PDF' : 'Upload PDF'}</button>
+                                        <input ref={extraInputRef} type="file" accept=".pdf,.doc,.docx,.ppt,.pptx" multiple hidden onChange={pickExtra} />
+                                    </div>
+                                    <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>Uploaded files stay on record and can be reused. Keep the total under about 10 MB so mails are not clipped.</p>
                                 </div>
                             )}
                         </Card>
@@ -637,18 +757,55 @@ export default function MailAutomation() {
                                             {certManualVars.length > 0 ? (
                                                 <div>
                                                     <Lbl>Fill certificate fields from recipient data</Lbl>
+                                                    {certManualVars.some(v => /date/i.test(v.name)) && (
+                                                        <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 8px' }}>
+                                                            Set the date printed on the certificate, such as the internship start date. The verification issue date is set separately below.
+                                                        </div>
+                                                    )}
+                                                    {certExtraVars.length > 0 && (
+                                                        <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 8px' }}>
+                                                            {certExtraVars.map(n => <code key={n} style={{ ...chip, marginRight: 4 }}>{n}</code>)}
+                                                            {certExtraVars.length === 1 ? 'is' : 'are'} certificate-only — the recipient table above has grown a column for {certExtraVars.length === 1 ? 'it' : 'each'}.
+                                                        </div>
+                                                    )}
                                                     <div style={{ display: 'grid', gap: 8 }}>
-                                                        {certManualVars.map(v => (
-                                                            <div key={v.name} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                                                                <code style={{ ...chip, minWidth: 130 }}>{v.name}</code>
-                                                                <span style={{ color: 'var(--text-muted)' }}>←</span>
-                                                                <select value={certMapping[v.name] || ''} onChange={e => setCertMapping(m => ({ ...m, [v.name]: e.target.value }))} style={{ ...input, flex: 1 }}>
-                                                                    <option value="">{v.default_value ? `— default (${v.default_value}) —` : '— blank —'}</option>
-                                                                    <option value="email">email</option>
-                                                                    {variables.map(vr => <option key={vr} value={vr}>{vr}</option>)}
-                                                                </select>
-                                                            </div>
-                                                        ))}
+                                                        {certManualVars.map(v => {
+                                                            const cur = certMapping[v.name] || '';
+                                                            const isCustomDate = cur.startsWith('__date__:');
+                                                            const isFixed = cur.startsWith('__value__:');
+                                                            return (
+                                                                <div key={v.name} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                                                                    <code style={{ ...chip, minWidth: 130 }}>{v.name}</code>
+                                                                    <span style={{ color: 'var(--text-muted)' }}>←</span>
+                                                                    <select value={isFixed ? '__fixed__' : isCustomDate ? '__custom__' : cur}
+                                                                        onChange={e => {
+                                                                            const val = e.target.value === '__custom__'
+                                                                                ? '__date__:'
+                                                                                : e.target.value === '__fixed__' ? '__value__:'
+                                                                                : e.target.value;
+                                                                            setCertMapping(m => ({ ...m, [v.name]: val }));
+                                                                        }} style={{ ...input, flex: isFixed ? 0.6 : 1, minWidth: 150 }}>
+                                                                        <option value="">{v.default_value ? `— default (${v.default_value}) —` : '— blank —'}</option>
+                                                                        <option value="__fixed__">— I type it (same for everyone) —</option>
+                                                                        <option value="__today__">— today's date (send day) —</option>
+                                                                        <option value="__custom__">— a date I pick —</option>
+                                                                        <option value="email">email</option>
+                                                                        {allVars.map(vr => <option key={vr} value={vr}>{vr}</option>)}
+                                                                    </select>
+                                                                    {isFixed && (
+                                                                        <input value={cur.slice(10)} autoFocus
+                                                                            placeholder={`e.g. Advisory — goes on every certificate`}
+                                                                            onChange={e => setCertMapping(m => ({ ...m, [v.name]: `__value__:${e.target.value}` }))}
+                                                                            style={{ ...input, flex: 1 }} />
+                                                                    )}
+                                                                    {isCustomDate && (
+                                                                        <input type="date" value={cur.slice(9)}
+                                                                            onChange={e => setCertMapping(m => ({ ...m, [v.name]: `__date__:${e.target.value}` }))}
+                                                                            style={{ ...input, width: 150 }} />
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
                                                     </div>
                                                 </div>
                                             ) : (
@@ -658,6 +815,96 @@ export default function MailAutomation() {
                                             <div>
                                                 <Lbl>Attachment filename (personalizable)</Lbl>
                                                 <input value={certFilename} onChange={e => setCertFilename(e.target.value)} placeholder="Certificate - {{name}}.pdf" style={input} />
+                                            </div>
+
+                                            {/* Verification: without this the attachment is just a picture of a
+                                                certificate. With it, each one gets a unique ID + QR, appears on the
+                                                public verify page, and is ticked in the member's document matrix. */}
+                                            <div style={{ borderTop: '1px dashed var(--outline-variant,#e5e5e5)', paddingTop: 12 }}>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13, color: 'var(--text-main)', cursor: 'pointer' }}>
+                                                    <input type="checkbox" checked={certVerifyQR} onChange={e => setCertVerifyQR(e.target.checked)} />
+                                                    <span><strong>Issue as verifiable certificates</strong> — unique ID + QR on each, recorded on the public verify page</span>
+                                                </label>
+                                                {certVerifyQR ? (
+                                                    <div style={{ marginTop: 10 }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                            <Lbl>Which document is this?</Lbl>
+                                                            {canManageTypes && (
+                                                                <button onClick={() => setManageTypes(v => !v)} style={{ ...ghostBtn, padding: '2px 8px', fontSize: 11.5, marginBottom: 6 }}>
+                                                                    {manageTypes ? 'Done' : 'Manage types'}
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                        <select value={certDocType} onChange={e => setCertDocType(e.target.value)} style={input}>
+                                                            <option value="">Select the document type…</option>
+                                                            {docTypes.filter(d => d.is_active || d.key === certDocType)
+                                                                .map(d => <option key={d.key} value={d.key}>{d.label}</option>)}
+                                                        </select>
+                                                        <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+                                                            Stored under this type; recipients who are members get it ticked in their Certificates matrix.
+                                                        </div>
+                                                        <div style={{ marginTop: 12 }}>
+                                                            <Lbl>Issued on (verification page)</Lbl>
+                                                            <input type="date" value={certIssueDate}
+                                                                onChange={e => setCertIssueDate(e.target.value)}
+                                                                style={{ ...input, maxWidth: 190 }} />
+                                                            <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+                                                                Leave blank to use the first send date. For a corrected resend, choosing a date changes the displayed issue date under the same ID. The original send time stays in the audit record.
+                                                            </div>
+                                                        </div>
+                                                        {manageTypes && (
+                                                            <div style={{ marginTop: 10, border: '1px solid var(--outline-variant,#e5e5e5)', borderRadius: 8, padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                                                {docTypes.map(t => (
+                                                                    <div key={t.id || t.key} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                                                        <input defaultValue={t.label} style={{ ...input, flex: 1, padding: '6px 8px', opacity: t.is_active ? 1 : 0.55 }}
+                                                                            onBlur={async (e) => {
+                                                                                const v = e.target.value.trim();
+                                                                                if (!t.id || !v || v === t.label) return;
+                                                                                const r = await saveCertDocType({ id: t.id, label: v }).catch(() => null);
+                                                                                if (r?.ok) { showToast('Renamed'); loadDocTypes(); }
+                                                                                else showToast(r?.error || 'Rename failed', true);
+                                                                            }} />
+                                                                        <button style={{ ...ghostBtn, padding: '4px 9px', fontSize: 11.5 }}
+                                                                            onClick={async () => {
+                                                                                const r = await saveCertDocType({ id: t.id, is_active: !t.is_active }).catch(() => null);
+                                                                                if (r?.ok) loadDocTypes(); else showToast(r?.error || 'Failed', true);
+                                                                            }}>{t.is_active ? 'Hide' : 'Show'}</button>
+                                                                        {!t.is_builtin && (
+                                                                            <button style={{ ...iconBtn }} title="Delete"
+                                                                                onClick={async () => {
+                                                                                    if (!window.confirm(`Delete “${t.label}”?`)) return;
+                                                                                    const r = await saveCertDocType({ id: t.id, delete: true }).catch(() => null);
+                                                                                    if (r?.ok) { showToast('Deleted'); loadDocTypes(); }
+                                                                                    else showToast(r?.error || 'Delete failed', true);
+                                                                                }}><Trash2 size={13} /></button>
+                                                                        )}
+                                                                    </div>
+                                                                ))}
+                                                                <div style={{ display: 'flex', gap: 6 }}>
+                                                                    <input value={newTypeLabel} onChange={e => setNewTypeLabel(e.target.value)}
+                                                                        placeholder="New document type, e.g. Completion Letter"
+                                                                        style={{ ...input, flex: 1, padding: '6px 8px' }}
+                                                                        onKeyDown={async (e) => { if (e.key === 'Enter') e.target.nextSibling?.click?.(); }} />
+                                                                    <button style={{ ...ghostBtn, padding: '4px 10px', fontSize: 12 }}
+                                                                        onClick={async () => {
+                                                                            const v = newTypeLabel.trim();
+                                                                            if (!v) return;
+                                                                            const r = await saveCertDocType({ label: v }).catch(() => null);
+                                                                            if (r?.ok) { setNewTypeLabel(''); showToast('Added'); loadDocTypes(); setCertDocType(r.key); }
+                                                                            else showToast(r?.error || 'Add failed', true);
+                                                                        }}><Plus size={13} style={{ verticalAlign: -2 }} /> Add</button>
+                                                                </div>
+                                                                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                                                    The four built-ins mirror the HR matrix columns — rename or hide them, but they cannot be deleted.
+                                                                </div>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                ) : (
+                                                    <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+                                                        Off: the PDF is attached as-is — no ID, no QR, and scanning nothing means nothing to verify.
+                                                    </div>
+                                                )}
                                             </div>
 
                                             {recipients.length > 60 && (

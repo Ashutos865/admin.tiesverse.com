@@ -3,15 +3,18 @@ import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft, Eye, EyeOff, Save, GripVertical, Copy, Trash2, Plus, X,
   Palette, Settings2, Globe, Lock, Link2, Check, Image as ImageIcon, Loader2,
-  Layers, ChevronDown,
+  Layers, ChevronDown, ArrowUp, ArrowDown,
 } from 'lucide-react';
-import { getForm, updateForm, uploadImage, getFormSenders } from '../../apiClient';
+import { getForm, updateForm, uploadImage, getFormSenders, getEmailTemplates } from '../../apiClient';
 import {
   FIELD_TYPES, FIELD_META, newField, newPage, hasOptions, isStatic,
   mergeTheme, mergeSettings, FONT_OPTIONS, pageCount, fieldPage, PUBLIC_FORMS_ORIGIN,
 } from './formConfig';
 import FormRenderer from './FormRenderer';
+import ReceiptEmailPanel from './ReceiptEmailPanel';
 import { useMe } from '../../context/MeContext';
+import useIsMobile from '../../hooks/useIsMobile';
+import { changeFieldType, moveField, moveFieldByOne } from './fieldEditing';
 
 const GRADIENTS = [
   'linear-gradient(135deg,#fff7ed,#ffedd5)',
@@ -22,10 +25,19 @@ const GRADIENTS = [
   'linear-gradient(160deg,#1e293b,#0f172a)',
 ];
 
-export default function FormBuilder() {
+export default function FormBuilder({ api } = {}) {
+  // The form-portal (form.tiesverse.com) reuses this whole builder by
+  // injecting its own data layer; the admin panel passes nothing and gets
+  // the original behaviour.
+  const A = { getForm, updateForm, uploadImage, getFormSenders, getEmailTemplates,
+              exitPath: '/hr/forms', portal: false, ...(api || {}) };
   const { id } = useParams();
   const navigate = useNavigate();
-  const { scope } = useMe();
+  const { scope } = useMe() || {};   // portal renders outside MeContext
+  // Below 860px the three columns stop fitting, so they become tabs in
+  // one column instead of a layout nobody can use.
+  const isMobile = useIsMobile();
+  const [mTab, setMTab] = useState('build');   // 'add' | 'build' | 'setup'
 
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -36,16 +48,18 @@ export default function FormBuilder() {
   const [activeField, setActiveField] = useState(null);
   const [activePage, setActivePage] = useState(0);
   const [copied, setCopied] = useState(false);
-  const dragIndex = useRef(null);
+  const dragSource = useRef(null);
+  const dragTarget = useRef(null);
+  const [dropTarget, setDropTarget] = useState(null);
 
   useEffect(() => {
     (async () => {
-      const res = await getForm(id).catch(() => ({ error: 'Failed' }));
+      const res = await A.getForm(id).catch(() => ({ error: 'Failed' }));
       if (res?.id) {
         setForm({ ...res, theme: mergeTheme(res.theme), settings: mergeSettings(res.settings), schema: res.schema || [] });
       } else {
         alert(res?.error || 'Form not found.');
-        navigate('/hr/forms');
+        navigate(A.exitPath);
       }
       setLoading(false);
     })();
@@ -64,6 +78,9 @@ export default function FormBuilder() {
 
   // ---- field ops --------------------------------------------------------
   const addField = (type) => {
+    // On a phone the new field appears in a pane the user is not looking at,
+    // so the tap reads as having done nothing. Show them the canvas.
+    if (isMobile) setMTab('build');
     const nf = { ...newField(type), page: multiPage ? Math.min(activePage, total - 1) : 0 };
     patch({ schema: [...form.schema, nf] });
     setActiveField(nf.id);
@@ -83,14 +100,36 @@ export default function FormBuilder() {
   const deleteField = (fid) =>
     patch({ schema: form.schema.filter(f => f.id !== fid) });
 
-  const onDrop = (targetIdx) => {
-    const from = dragIndex.current;
-    dragIndex.current = null;
-    if (from === null || from === targetIdx) return;
-    const next = [...form.schema];
-    const [moved] = next.splice(from, 1);
-    next.splice(targetIdx, 0, moved);
-    patch({ schema: next });
+  const reorder = (sourceId, targetId) => {
+    const next = moveField(form.schema, sourceId, targetId, total);
+    if (next !== form.schema) patch({ schema: next });
+  };
+  const moveOne = (fieldId, direction) => {
+    const next = moveFieldByOne(form.schema, fieldId, direction, total);
+    if (next !== form.schema) patch({ schema: next });
+  };
+  const changeType = (field, type) => {
+    if (type === field.type) return;
+    if (form.response_count > 0 && !window.confirm(
+      'This form has responses. Changing the field type keeps old answers, but they may not match the new input. Continue?'
+    )) return;
+    patch({ schema: form.schema.map(f => f.id === field.id ? changeFieldType(f, type) : f) });
+  };
+  const handleDragMove = (event) => {
+    if (!dragSource.current) return;
+    const card = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-form-field-id]');
+    const targetId = card?.dataset.formFieldId;
+    dragTarget.current = targetId && targetId !== dragSource.current ? targetId : null;
+    setDropTarget(dragTarget.current);
+  };
+  const cancelDrag = () => {
+    dragSource.current = null;
+    dragTarget.current = null;
+    setDropTarget(null);
+  };
+  const handleDragEnd = () => {
+    if (dragSource.current && dragTarget.current) reorder(dragSource.current, dragTarget.current);
+    cancelDrag();
   };
 
   // ---- page ops ---------------------------------------------------------
@@ -127,7 +166,7 @@ export default function FormBuilder() {
       theme: form.theme, settings: form.settings, visibility: form.visibility,
       is_published: form.is_published, ...extra,
     };
-    const res = await updateForm(id, payload).catch(() => ({ error: 'Failed' }));
+    const res = await A.updateForm(id, payload).catch(() => ({ error: 'Failed' }));
     setSaving(false);
     if (res?.id) { setForm(f => ({ ...f, ...res, theme: mergeTheme(res.theme), settings: mergeSettings(res.settings) })); setDirty(false); return true; }
     alert(res?.error || 'Could not save.');
@@ -135,6 +174,18 @@ export default function FormBuilder() {
   };
   const togglePublish = async () => {
     const next = !form.is_published;
+    // Unpublishing is a big red switch wearing a status badge's clothes: the
+    // green "Published" pill reads as a label, and one accidental click took
+    // the live Scriptwriter form offline mid-recruitment — an applicant lost
+    // a completed submission to "This form is not available." Publishing
+    // stays one click; UNpublishing states its consequences and asks.
+    if (!next) {
+      const sure = window.confirm(
+        'Unpublish this form?\n\n'
+        + 'Its public link stops working immediately, and anyone filling it '
+        + 'right now will fail when they submit.');
+      if (!sure) return;
+    }
     patch({ is_published: next });
     await save({ is_published: next });
   };
@@ -144,26 +195,34 @@ export default function FormBuilder() {
     : `${window.location.origin}/forms/${form.id}`);
   const copyLink = () => { navigator.clipboard?.writeText(shareLink); setCopied(true); setTimeout(() => setCopied(false), 1600); };
 
-  if (scope !== 'all') return <div style={{ padding: 40, textAlign: 'center', color: '#9ca3af' }}>Only HR &amp; Advisory can build forms.</div>;
+  if (!A.portal && scope !== 'all') return <div style={{ padding: 40, textAlign: 'center', color: '#9ca3af' }}>Only HR &amp; Advisory can build forms.</div>;
   if (loading || !form) return <div style={{ padding: 40, color: '#9ca3af' }}>Loading…</div>;
 
-  // Fields tagged with their true schema index (for drag + grouping).
-  const indexed = form.schema.map((f, idx) => ({ f, idx }));
+  const indexed = form.schema.map((f) => ({ f }));
   const fieldsOnPage = (p) => indexed.filter(x => fieldPage(x.f, total) === p);
 
-  const renderFieldCard = ({ f, idx }) => (
+  const renderFieldCard = ({ f }) => (
     <FieldEditor
       key={f.id}
       field={f}
       active={activeField === f.id}
+      isMobile={isMobile}
       multiPage={multiPage}
       total={total}
       onActivate={() => setActiveField(f.id)}
       onChange={(c) => updateField(f.id, c)}
+      onTypeChange={(type) => changeType(f, type)}
       onDuplicate={() => duplicateField(f.id)}
       onDelete={() => deleteField(f.id)}
-      onDragStart={() => { dragIndex.current = idx; }}
-      onDropHere={() => onDrop(idx)}
+      onMoveUp={() => moveOne(f.id, -1)}
+      onMoveDown={() => moveOne(f.id, 1)}
+      canMoveUp={fieldsOnPage(fieldPage(f, total))[0]?.f.id !== f.id}
+      canMoveDown={fieldsOnPage(fieldPage(f, total)).at(-1)?.f.id !== f.id}
+      dropTarget={dropTarget === f.id}
+      onDragStart={(event) => { dragSource.current = f.id; event.currentTarget.setPointerCapture(event.pointerId); }}
+      onDragMove={handleDragMove}
+      onDragEnd={handleDragEnd}
+      onDragCancel={cancelDrag}
     />
   );
 
@@ -171,7 +230,7 @@ export default function FormBuilder() {
     <div style={S.page}>
       {/* Top bar */}
       <div style={S.topbar}>
-        <button style={S.iconBtn} onClick={() => (dirty ? window.confirm('Discard unsaved changes?') : true) && navigate('/hr/forms')}>
+        <button style={S.iconBtn} onClick={() => (dirty ? window.confirm('Discard unsaved changes?') : true) && navigate(A.exitPath)}>
           <ArrowLeft size={18} />
         </button>
         <input style={S.titleInput} value={form.title} onChange={e => patch({ title: e.target.value })} placeholder="Form title" />
@@ -193,9 +252,24 @@ export default function FormBuilder() {
           <FormRenderer form={form} values={{}} onChange={() => {}} preview />
         </div>
       ) : (
-        <div style={S.body}>
+        <div style={isMobile ? S.bodyMobile : S.body}>
+          {/* One column on a phone: pick which of the three panes is showing.
+              Build is the default because that is what the screen is for. */}
+          {isMobile && (
+            <div style={S.mTabs}>
+              {[['add', 'Add field'], ['build', 'Build'], ['setup', 'Setup']].map(([k, label]) => (
+                <button key={k} type="button" onClick={() => setMTab(k)}
+                        style={{ ...S.mTab, ...(mTab === k ? S.mTabOn : {}) }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Left palette */}
-          <div style={S.palette}>
+          <div style={isMobile
+            ? { ...S.palette, ...(mTab === 'add' ? S.paneOn : S.paneOff) }
+            : S.palette}>
             <div style={S.paletteLabel}>
               Add field{multiPage ? <span style={{ color: '#fe7a00' }}> → Page {activePage + 1}</span> : ''}
             </div>
@@ -210,7 +284,9 @@ export default function FormBuilder() {
           </div>
 
           {/* Center canvas */}
-          <div style={S.canvas}>
+          <div style={isMobile
+            ? { ...S.canvas, ...(mTab === 'build' ? S.paneOn : S.paneOff) }
+            : S.canvas}>
             <div style={S.formHeaderCard}>
               <input style={S.canvasTitle} value={form.title} onChange={e => patch({ title: e.target.value })} placeholder="Form title" />
               <textarea style={S.canvasDesc} value={form.description} onChange={e => patch({ description: e.target.value })} placeholder="Form description (optional)" rows={2} />
@@ -256,23 +332,26 @@ export default function FormBuilder() {
           </div>
 
           {/* Right inspector */}
-          <div style={S.inspector}>
+          <div style={isMobile
+            ? { ...S.inspector, ...(mTab === 'setup' ? S.paneOn : S.paneOff) }
+            : S.inspector}>
             <div style={S.tabs}>
               <button style={{ ...S.tab, ...(tab === 'design' ? S.tabOn : {}) }} onClick={() => setTab('design')}><Palette size={14} />Design</button>
               <button style={{ ...S.tab, ...(tab === 'pages' ? S.tabOn : {}) }} onClick={() => setTab('pages')}><Layers size={14} />Pages</button>
               <button style={{ ...S.tab, ...(tab === 'settings' ? S.tabOn : {}) }} onClick={() => setTab('settings')}><Settings2 size={14} />Settings</button>
             </div>
 
-            {tab === 'design' && <DesignPanel theme={form.theme} onChange={patchTheme} />}
+            {tab === 'design' && <DesignPanel theme={form.theme} onChange={patchTheme} api={A} />}
             {tab === 'pages' && (
               <PagesPanel
+                api={A}
                 multiPage={multiPage} pages={pages} activePage={activePage}
                 onToggle={setMultiPage} onAdd={addPage} onUpdate={updatePage} onRemove={removePage}
                 onFocus={setActivePage} globalBanner={form.theme.header_image}
               />
             )}
             {tab === 'settings' && (
-              <SettingsPanel form={form} onChange={patch} onSettings={patchSettings} shareLink={shareLink} copied={copied} copyLink={copyLink} />
+              <SettingsPanel form={form} onChange={patch} onSettings={patchSettings} shareLink={shareLink} copied={copied} copyLink={copyLink} api={A} />
             )}
           </div>
         </div>
@@ -285,7 +364,7 @@ export default function FormBuilder() {
 /* ------------------------------------------------------------------ */
 /* Field editor card                                                   */
 /* ------------------------------------------------------------------ */
-function FieldEditor({ field, active, multiPage, total, onActivate, onChange, onDuplicate, onDelete, onDragStart, onDropHere }) {
+function FieldEditor({ field, active, isMobile, multiPage, total, onActivate, onChange, onTypeChange, onDuplicate, onDelete, onMoveUp, onMoveDown, canMoveUp, canMoveDown, dropTarget, onDragStart, onDragMove, onDragEnd, onDragCancel }) {
   const meta = FIELD_META[field.type] || {};
   const Icon = meta.icon;
   const staticField = isStatic(field.type);
@@ -293,22 +372,31 @@ function FieldEditor({ field, active, multiPage, total, onActivate, onChange, on
   return (
     <div
       id={`fld-${field.id}`}
-      style={{ ...FS.card, ...(active ? FS.cardActive : {}) }}
+      data-form-field-id={field.id}
+      style={{ ...FS.card, ...(active ? FS.cardActive : {}), ...(dropTarget ? FS.cardDrop : {}) }}
       onClick={onActivate}
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={onDropHere}
     >
       <div style={FS.cardHead}>
-        <span draggable onDragStart={onDragStart} style={FS.grip} title="Drag to reorder"><GripVertical size={16} /></span>
-        <span style={FS.typeTag}>{Icon ? <Icon size={13} /> : null}{meta.label || field.type}</span>
-        <div style={{ flex: 1 }} />
-        {multiPage && total > 1 && (
-          <select style={FS.pageSel} value={fieldPage(field, total)} onClick={e => e.stopPropagation()} onChange={e => onChange({ page: Number(e.target.value) })} title="Move to page">
-            {Array.from({ length: total }, (_, i) => <option key={i} value={i}>P{i + 1}</option>)}
-          </select>
-        )}
-        <button style={FS.miniBtn} title="Duplicate" onClick={(e) => { e.stopPropagation(); onDuplicate(); }}><Copy size={14} /></button>
-        <button style={{ ...FS.miniBtn, color: '#ef4444' }} title="Delete" onClick={(e) => { e.stopPropagation(); onDelete(); }}><Trash2 size={14} /></button>
+        <button type="button" style={FS.grip} aria-label={`Drag ${field.label || 'question'} to reorder`} title="Drag to reorder"
+          onPointerDown={onDragStart} onPointerMove={onDragMove} onPointerUp={onDragEnd} onPointerCancel={onDragCancel}>
+          <GripVertical size={16} />
+        </button>
+        <span style={FS.typeTag}>{Icon ? <Icon size={13} /> : null}</span>
+        <select style={{ ...FS.typeSelect, ...(isMobile ? { flex: 1, maxWidth: 'none' } : {}) }} aria-label={`Field type for ${field.label || 'question'}`} value={field.type}
+          onClick={e => e.stopPropagation()} onChange={e => onTypeChange(e.target.value)}>
+          {FIELD_TYPES.map(ft => <option key={ft.type} value={ft.type}>{ft.label}</option>)}
+        </select>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto', ...(isMobile ? { width: '100%', justifyContent: 'flex-end' } : {}) }}>
+          <button type="button" style={FS.miniBtn} aria-label="Move question up" title="Move up" disabled={!canMoveUp} onClick={e => { e.stopPropagation(); onMoveUp(); }}><ArrowUp size={14} /></button>
+          <button type="button" style={FS.miniBtn} aria-label="Move question down" title="Move down" disabled={!canMoveDown} onClick={e => { e.stopPropagation(); onMoveDown(); }}><ArrowDown size={14} /></button>
+          {multiPage && total > 1 && (
+            <select style={FS.pageSel} value={fieldPage(field, total)} onClick={e => e.stopPropagation()} onChange={e => onChange({ page: Number(e.target.value) })} title="Move to page">
+              {Array.from({ length: total }, (_, i) => <option key={i} value={i}>P{i + 1}</option>)}
+            </select>
+          )}
+          <button style={FS.miniBtn} title="Duplicate" onClick={(e) => { e.stopPropagation(); onDuplicate(); }}><Copy size={14} /></button>
+          <button style={{ ...FS.miniBtn, color: '#ef4444' }} title="Delete" onClick={(e) => { e.stopPropagation(); onDelete(); }}><Trash2 size={14} /></button>
+        </div>
       </div>
 
       <input
@@ -338,6 +426,16 @@ function FieldEditor({ field, active, multiPage, total, onActivate, onChange, on
             <input type="checkbox" checked={!!field.required} onChange={e => onChange({ required: e.target.checked })} />
             Required
           </label>
+          {/* An email question is sometimes a contact address and sometimes
+              just data. Asking here means the receipt follows the question
+              that collects the address, not a setting somewhere else. */}
+          {field.type === 'email' && (
+            <label style={FS.reqToggle} title="When off, this address is stored but never emailed.">
+              <input type="checkbox" checked={field.send_receipt !== false}
+                onChange={e => onChange({ send_receipt: e.target.checked })} />
+              Send the receipt to this address
+            </label>
+          )}
         </div>
       )}
     </div>
@@ -366,7 +464,8 @@ function OptionsEditor({ field, onChange }) {
 /* ------------------------------------------------------------------ */
 /* Pages panel                                                         */
 /* ------------------------------------------------------------------ */
-function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, onRemove, onFocus, globalBanner }) {
+function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, onRemove, onFocus, globalBanner, api }) {
+  const A = api || {};
   const [busy, setBusy] = useState(null);
   const uploadBanner = async (idx) => {
     const input = document.createElement('input');
@@ -375,7 +474,7 @@ function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, o
       const file = input.files?.[0];
       if (!file) return;
       setBusy(idx);
-      const res = await uploadImage(file).catch(() => ({ error: 'Failed' }));
+      const res = await A.uploadImage(file).catch(() => ({ error: 'Failed' }));
       setBusy(null);
       const url = res?.url || res?.secure_url || res?.location;
       if (url) onUpdate(idx, { banner: url });
@@ -449,7 +548,9 @@ function PagesPanel({ multiPage, pages, activePage, onToggle, onAdd, onUpdate, o
 /* ------------------------------------------------------------------ */
 /* Design (theme) panel                                                */
 /* ------------------------------------------------------------------ */
-function DesignPanel({ theme, onChange }) {
+function DesignPanel({ theme, onChange, api }) {
+  // `api` comes from FormBuilder; the portal swaps in its own uploader.
+  const A = api || {};
   const [busy, setBusy] = useState('');
   const upload = async (kind) => {
     const input = document.createElement('input');
@@ -458,7 +559,7 @@ function DesignPanel({ theme, onChange }) {
       const file = input.files?.[0];
       if (!file) return;
       setBusy(kind);
-      const res = await uploadImage(file).catch(() => ({ error: 'Failed' }));
+      const res = await A.uploadImage(file).catch(() => ({ error: 'Failed' }));
       setBusy('');
       const url = res?.url || res?.secure_url || res?.location;
       if (url) onChange(kind === 'bg' ? { bg_type: 'image', bg_image: url } : { header_image: url });
@@ -549,12 +650,39 @@ function DesignPanel({ theme, onChange }) {
 /* ------------------------------------------------------------------ */
 /* Settings panel                                                      */
 /* ------------------------------------------------------------------ */
-function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink }) {
+function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink, api }) {
+  const A = api || {};
   const s = form.settings;
   const [senders, setSenders] = useState({ emails: [], domains: [], default: '' });
-  useEffect(() => { getFormSenders().then(r => setSenders(r || {})); }, []);
+  // Every template in the designer, for the per-form mail mapping below.
+  // Absent on the portal (its scoped token cannot read the designer), so the
+  // whole section simply does not render there.
+  const [tmpls, setTmpls] = useState(null);
+  useEffect(() => {
+    if (typeof A.getEmailTemplates !== 'function') return;
+    A.getEmailTemplates()
+      .then(r => setTmpls(Array.isArray(r) ? r : (Array.isArray(r?.results) ? r.results : [])))
+      .catch(() => setTmpls([]));
+  }, []);
+  useEffect(() => {
+    if (typeof A.getFormSenders !== 'function') return;
+    A.getFormSenders()
+      .then(r => setSenders({ emails: [], domains: [], default: '',
+                              ...((r && !r.error) ? r : {}) }))
+      .catch(() => {});
+  }, []);
   return (
     <div style={P.wrap}>
+      <div style={P.group}>Form purpose</div>
+      <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 16, cursor: 'pointer' }}>
+        <input type="checkbox" checked={s.is_career === true}
+          onChange={event => onSettings({ is_career: event.target.checked })}
+          style={{ marginTop: 3, accentColor: '#fe7a00' }} />
+        <span>
+          <span style={{ display: 'block', fontSize: 13, fontWeight: 600 }}>Is this career-related?</span>
+          <span style={{ ...P.hint, display: 'block', color: 'var(--text-muted,#6b7280)' }}>Use a random Ties career banner on this form and its confirmation emails.</span>
+        </span>
+      </label>
       <div style={P.group}>Who can access</div>
       {[
         { v: 'internal', icon: Lock, label: 'Internal', desc: 'Only logged-in members can open & fill.' },
@@ -585,7 +713,8 @@ function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink
       <Toggle label="Accepting responses" checked={s.accepting !== false} onChange={v => onSettings({ accepting: v })} />
       <Toggle label="Require login to submit" checked={!!s.require_login} onChange={v => onSettings({ require_login: v })} />
       <Toggle label="One response per person" checked={!!s.one_response} onChange={v => onSettings({ one_response: v })} hint="Only enforceable for logged-in members." />
-      <Toggle label="Email a confirmation receipt" checked={s.send_confirmation !== false} onChange={v => onSettings({ send_confirmation: v })} hint="Sent to the email the person provides (or their account email)." />
+      <Toggle label="Email a confirmation receipt" checked={s.send_confirmation !== false} onChange={v => onSettings({ send_confirmation: v })} hint="A short receipt confirming what was received and when. It never repeats their answers." />
+      <Toggle label="Let people edit their response afterwards" checked={!!s.allow_edit} onChange={v => onSettings({ allow_edit: v })} hint="Adds a private edit link to the receipt. It stops working when the form stops accepting responses." />
 
       {s.send_confirmation !== false && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 4, borderLeft: '2px solid #fe7a0033', marginTop: 2 }}>
@@ -613,6 +742,53 @@ function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink
         </div>
       )}
 
+      {/* Per-form mail templates. An interview form and an event form should
+          not share one wording: each form picks which designer template its
+          sends use. Only the interview invite is mapped so far; the shape
+          (settings.email_templates.<purpose>) is ready for more. Hidden on
+          the portal — its scoped token cannot read the designer. */}
+      {Array.isArray(tmpls) && (
+        <>
+          <div style={P.group}>Mail templates (this form)</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted,#6b7280)' }}>
+              Interview invite
+            </label>
+            <select
+              style={P.select}
+              value={(s.email_templates || {}).interview || ''}
+              onChange={e => onSettings({
+                email_templates: { ...(s.email_templates || {}), interview: e.target.value },
+              })}
+            >
+              <option value="">Default — Interview shortlisted</option>
+              {tmpls.map(t => (
+                <option key={t.key} value={t.key}>{t.name || t.key}</option>
+              ))}
+            </select>
+            <div style={P.senderHint}>
+              Used when an interview is booked from this form&rsquo;s responses.{' '}
+              <a
+                href={`/accounts/email-templates?key=${(s.email_templates || {}).interview || 'interview_shortlisted'}`}
+                target="_blank" rel="noreferrer"
+                style={{ color: '#fe7a00', fontWeight: 600 }}
+              >
+                Edit this template
+              </a>
+              {' · '}
+              <a href="/accounts/email-templates" target="_blank" rel="noreferrer"
+                 style={{ color: '#fe7a00', fontWeight: 600 }}>
+                Create a new one
+              </a>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* The receipt this form sends. Beside the thank-you settings because
+          both answer "what happens after they submit". */}
+      <ReceiptEmailPanel form={form} onSettings={onSettings} S={P} />
+
       <div style={P.group}>Close date (optional)</div>
       <input type="date" style={P.select} value={s.close_date || ''} onChange={e => onSettings({ close_date: e.target.value })} />
 
@@ -628,7 +804,7 @@ function SettingsPanel({ form, onChange, onSettings, shareLink, copied, copyLink
       </div>
 
       <div style={{ marginTop: 12 }}>
-        <Toggle label={'Show “Made with ❤ by Tech · Tiesverse” footer'} checked={s.show_footer !== false} onChange={v => onSettings({ show_footer: v })} />
+        <Toggle label={'Show “Made with 🧡 by Tech@TIES” footer'} checked={s.show_footer !== false} onChange={v => onSettings({ show_footer: v })} />
       </div>
     </div>
   );
@@ -659,7 +835,17 @@ const S = {
   publishToggle: { borderRadius: 999, padding: '7px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', userSelect: 'none' },
   saveBtn: { display: 'inline-flex', alignItems: 'center', gap: 6, border: 'none', background: 'linear-gradient(180deg,#ff9a3d,#fe7a00 58%,#ef6f00)', color: '#fff', borderRadius: 9, padding: '8px 15px', fontSize: 13, fontWeight: 700, cursor: 'pointer' },
   body: { display: 'grid', gridTemplateColumns: '210px 1fr 310px', gap: 0, flex: 1, minHeight: 0, overflow: 'hidden' },
+  // Phone: one column, and the tab bar decides which pane is visible.
+  // display:none rather than unmounting, so a half-typed field is not lost
+  // when someone flicks to Setup and back.
+  bodyMobile: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' },
+  paneOn: { display: 'flex', flex: 1, minHeight: 0, borderRight: 'none', width: '100%' },
+  paneOff: { display: 'none' },
+  mTabs: { display: 'flex', gap: 6, padding: '10px 12px', borderBottom: '1px solid var(--border,#e5e7eb)', background: 'var(--surface,#fff)', flex: 'none' },
+  mTab: { flex: 1, padding: '9px 8px', borderRadius: 9, border: '1px solid var(--border,#e5e7eb)', background: 'transparent', color: 'var(--text-main,#374151)', fontSize: 13, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' },
+  mTabOn: { background: '#0d0d0d', color: '#fff', borderColor: '#0d0d0d' },
   palette: { borderRight: '1px solid var(--border,#e5e7eb)', padding: 12, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4, background: 'var(--surface,#fff)' },
+  inspector2: {},
   paletteLabel: { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.05em', color: 'var(--text-muted,#9ca3af)', margin: '2px 4px 8px' },
   palItem: { display: 'flex', alignItems: 'center', gap: 9, padding: '9px 10px', border: '1px solid transparent', borderRadius: 9, background: 'transparent', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--text-main,#374151)', textAlign: 'left' },
   canvas: { overflowY: 'auto', padding: '24px 20px 80px', display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--canvas,#f6f7f9)' },
@@ -686,9 +872,11 @@ const S = {
 const FS = {
   card: { background: 'var(--surface,#fff)', border: '1px solid var(--border,#e5e7eb)', borderRadius: 14, padding: 16, maxWidth: 640, width: '100%', margin: '0 auto', cursor: 'pointer' },
   cardActive: { borderColor: '#fe7a00', boxShadow: '0 0 0 3px #fe7a0018' },
-  cardHead: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 },
-  grip: { cursor: 'grab', color: '#c7cad0', display: 'inline-flex' },
+  cardDrop: { borderColor: '#fe7a00', borderTopWidth: 3 },
+  cardHead: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+  grip: { cursor: 'grab', color: 'var(--text-muted,#6b7280)', display: 'inline-flex', border: 'none', background: 'transparent', padding: 4, touchAction: 'none' },
   typeTag: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--text-muted,#6b7280)', background: 'var(--surface-hover,#f3f4f6)', padding: '3px 8px', borderRadius: 6 },
+  typeSelect: { maxWidth: 155, minWidth: 0, border: '1px solid var(--border,#e5e7eb)', borderRadius: 7, padding: '4px 5px', fontSize: 12, color: 'var(--text-main,#374151)', background: 'var(--surface,#fff)' },
   pageSel: { border: '1px solid var(--border,#e5e7eb)', borderRadius: 7, padding: '3px 5px', fontSize: 11.5, fontWeight: 700, color: 'var(--text-main,#374151)', background: 'var(--surface,#fff)', cursor: 'pointer' },
   miniBtn: { border: 'none', background: 'transparent', color: 'var(--text-muted,#6b7280)', cursor: 'pointer', padding: 4, borderRadius: 6, display: 'inline-flex' },
   qInput: { width: '100%', boxSizing: 'border-box', border: 'none', borderBottom: '1.5px solid var(--border,#e5e7eb)', background: 'transparent', fontSize: 15, fontWeight: 600, color: 'var(--text-main,#111827)', outline: 'none', padding: '6px 2px' },

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import Navbar from './Navbar';
 import Sidebar, { portals } from './Sidebar';
+import MailFab from './MailFab';
 import CommandPalette from '../CommandPalette';
 import { usePermissions } from '../../context/PermissionContext';
 import { useMe } from '../../context/MeContext';
@@ -18,7 +19,11 @@ const AdminLayout = () => {
   // Mirror the Sidebar's role gating so the palette only surfaces reachable pages.
   const commands = useMemo(() => {
     const portalVisible = (p) => {
-      if (p.everyone) return true;   // open to every authenticated member (Learn Portal, TIES Docs)
+      // Hidden portals stay out of the palette too, so a page that is not in
+      // the nav does not resurface in search. Their routes still resolve for
+      // anyone with a direct link.
+      if (p.hidden) return false;
+      if (p.everyone) return true;   // open to every authenticated member
       if (p.developerOnly) return isDeveloper;
       if (p.memberOnly) return isMember;
       if (p.advisoryOnly) return isSuperuser || isAdvisory;
@@ -81,6 +86,8 @@ const AdminLayout = () => {
       ? 'career'
       : location.pathname.startsWith('/webinar')
         ? 'webinar'
+        : location.pathname.startsWith('/workshop')
+          ? 'workshop'
         : location.pathname.startsWith('/certificates')
           ? 'certificates'
           : location.pathname.startsWith('/technical')
@@ -95,17 +102,15 @@ const AdminLayout = () => {
         activePortal={activePortal}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
+        onOpenPalette={() => setPaletteOpen(true)}
       />
       <div className="admin-main">
-        <Navbar
-          activePortal={activePortal}
-          setIsSidebarOpen={setIsSidebarOpen}
-          onOpenPalette={() => setPaletteOpen(true)}
-        />
+        <Navbar setIsSidebarOpen={setIsSidebarOpen} />
         <main className="admin-page custom-scrollbar">
           <Outlet />
         </main>
       </div>
+      <MailFab />
       {paletteOpen && (
         <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />
       )}

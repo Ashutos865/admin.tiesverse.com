@@ -19,5 +19,20 @@ class CareerAppConfig(AppConfig):
                     cursor.execute('PRAGMA foreign_keys = OFF;')
 
         connection_created.connect(_disable_fk_for_turso, dispatch_uid='turso_disable_fk')
+
+        # Department leadership links (see dept_links.py): typed names resolve
+        # to member links on save, and a member rename follows the links back.
+        from . import dept_links
+        dept_links.connect_signals()
+
+        # form.tiesverse.com grant caches: a revoked key must die on the
+        # holder's next request (see form_portal.py).
+        from . import form_portal
+        form_portal.connect_signals()
+
+        # The cached members list must die the moment anyone edits a member,
+        # their account or their avatar (see list_cache.py).
+        from . import list_cache
+        list_cache.connect_signals()
         # CORS for the standalone Data API is handled by
         # career_app.middleware.DataApiCorsMiddleware (see settings.MIDDLEWARE).

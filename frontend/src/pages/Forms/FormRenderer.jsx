@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { chooseCareerHeader } from './careerBranding';
 import { Star, ArrowLeft, ArrowRight } from 'lucide-react';
 import { mergeTheme, mergeSettings, fontStack, isStatic, pageCount, fieldPage } from './formConfig';
 
@@ -27,6 +28,7 @@ export default function FormRenderer({
   const pages = settings.pages || [];
 
   const [page, setPage] = useState(0);
+  const [careerHeader] = useState(chooseCareerHeader);
   useEffect(() => { if (page > total - 1) setPage(Math.max(0, total - 1)); }, [total, page]);
 
   // When `embedded`, the parent (FormFill) already paints the page background once,
@@ -50,7 +52,8 @@ export default function FormRenderer({
   // What shows in the heading card for this page.
   const headTitle = page === 0 ? (pageCfg.title || form.title || 'Untitled form') : (pageCfg.title || '');
   const headDesc = page === 0 ? (pageCfg.description || form.description || '') : (pageCfg.description || '');
-  const banner = (total > 1 && pageCfg.banner) ? pageCfg.banner : theme.header_image;
+  const careerRelated = settings.is_career === true;
+  const banner = careerRelated ? careerHeader : ((total > 1 && pageCfg.banner) ? pageCfg.banner : theme.header_image);
 
   const pageFields = (form.schema || []).filter(f => fieldPage(f, total) === page);
 
@@ -68,7 +71,7 @@ export default function FormRenderer({
     <div style={{ ...pageBg, minHeight: '100%', padding: '40px 16px', fontFamily: font }}>
       <div style={{ maxWidth: 680, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
         {banner ? (
-          <img src={banner} alt="" style={{ width: '100%', maxHeight: 200, objectFit: 'cover', borderRadius: 16 }} />
+          <img src={banner} alt={careerRelated ? "Ties career banner" : ""} style={careerRelated ? { display: 'block', width: '100%', height: 'auto', borderRadius: 16 } : { width: '100%', maxHeight: 200, objectFit: 'cover', borderRadius: 16 }} />
         ) : null}
 
         {total > 1 && (
@@ -142,7 +145,19 @@ export function TiesFooter({ show = true }) {
   return (
     <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 10 }}>
       <span style={{ background: 'rgba(255,255,255,.9)', border: '1px solid rgba(0,0,0,.06)', borderRadius: 999, padding: '6px 15px', fontSize: 12.5, color: '#555', boxShadow: '0 6px 18px -10px rgba(0,0,0,.3)', backdropFilter: 'blur(4px)' }}>
-        Made with <span style={{ color: '#e0245e' }}>❤</span> by Tech&nbsp;·&nbsp;<strong style={{ color: '#161616', fontWeight: 800 }}>Tiesverse</strong>
+        {/* An image, not the 🧡 character: every platform draws its own orange
+            heart, so on Windows and Android the mark would not match the one
+            used everywhere else. The alt text keeps it readable if the image
+            ever fails to load. */}
+        Made with{' '}
+        <img
+          src="/emoji/orange-heart.png"
+          alt="love"
+          width={14}
+          height={14}
+          style={{ display: 'inline-block', verticalAlign: '-2px', margin: '0 1px' }}
+        />{' '}
+        by <strong style={{ color: '#161616', fontWeight: 800 }}>Tech@TIES</strong>
       </span>
     </div>
   );

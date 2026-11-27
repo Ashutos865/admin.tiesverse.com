@@ -48,6 +48,7 @@ export default function LeavePage() {
 
     // Review modal
     const [reviewModal, setReviewModal] = useState(null);
+    const [reasonModal, setReasonModal] = useState(null);
     const [reviewNote, setReviewNote] = useState('');
 
     const showToast = (msg, err = false) => {
@@ -225,9 +226,11 @@ export default function LeavePage() {
                                                 <td style={{ padding: '10px 12px', color: 'var(--text-muted)' }}>{fmtDate(r.to_date)}</td>
                                                 <td style={{ padding: '10px 12px', color: 'var(--text-muted)' }}>{r.duration_days}</td>
                                                 <td style={{ padding: '10px 12px', color: 'var(--text-muted)', maxWidth: 180 }}>
-                                                    <span title={r.reason} style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                        {r.reason || '—'}
-                                                    </span>
+                                                    {r.reason ? <button type="button" onClick={() => setReasonModal(r)}
+                                                        aria-label={`Read full leave reason from ${r.member_name}`}
+                                                        style={{ display: 'block', maxWidth: 180, padding: 0, border: 0, background: 'none', color: 'var(--primary)', font: 'inherit', textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer' }}>
+                                                        {r.reason}
+                                                    </button> : '—'}
                                                 </td>
                                                 <td style={{ padding: '10px 12px' }}>
                                                     <span style={{ padding: '2px 8px', borderRadius: 20, fontSize: 11, fontWeight: 600, background: st.bg, color: st.color }}>
@@ -312,6 +315,19 @@ export default function LeavePage() {
             )}
 
             {/* Review Modal — HR only */}
+            {reasonModal && (
+                <Modal title={`Leave reason — ${reasonModal.member_name}`} onClose={() => setReasonModal(null)}>
+                    <p style={{ color: 'var(--text-muted)', fontSize: 13, margin: '0 0 12px' }}>
+                        {fmtDate(reasonModal.from_date)} – {fmtDate(reasonModal.to_date)}
+                    </p>
+                    <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '50vh', overflowY: 'auto', lineHeight: 1.6, color: 'var(--text-main)' }}>
+                        {reasonModal.reason}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
+                        <button onClick={() => setReasonModal(null)} style={ghostBtn}>Close</button>
+                    </div>
+                </Modal>
+            )}
             {reviewModal && canReview && (
                 <Modal title={`Review Leave — ${reviewModal.member_name}`} onClose={() => setReviewModal(null)}>
                     <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>

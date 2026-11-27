@@ -32,15 +32,71 @@ SECRET_KEY = (
     or _INSECURE_SECRET
 )
 
-DEBUG = os.environ.get('DJANGO_DEBUG', 'True').lower() != 'false'
+# Opt in, not opt out. This defaulted to True, so a deploy that simply forgot
+# DJANGO_DEBUG ran in production serving Django's debug pages - full
+# tracebacks, local variables and settings to anyone who could trigger a
+# 500 - and silently skipped the secure-cookie and HSTS block below.
+DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() == 'true'
 
 # Cloudflare Turnstile — when set, the login endpoint requires a valid token.
 # Empty = disabled (login unchanged), so it's safe to deploy before configuring.
 TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '')
+# Origins whose logins skip the Turnstile widget, comma-separated. Read by
+# config/turnstile.py, which has always documented this setting but never had
+# it defined here — so the list was stuck at its two built-in domains. Adding
+# it changes nothing by default (empty), and lets a client with no widget of
+# its own (the phone app) be allowed in deliberately.
+TURNSTILE_EXEMPT_ORIGINS = os.environ.get('TURNSTILE_EXEMPT_ORIGINS', '')
+# The Android app cannot show a Turnstile widget and sends no Origin header
+# (a native HTTP call is not a web page), so it identifies itself with this
+# shared secret. Empty means no app exemption at all — fail closed.
+APP_CLIENT_SECRET = os.environ.get('APP_CLIENT_SECRET', '')
 
-# Never run in production signing JWTs/sessions with the public fallback key.
-if not DEBUG and SECRET_KEY == _INSECURE_SECRET:
-    raise RuntimeError('SECRET_KEY (or JWT_SECRET) must be set in production.')
+# ── Phone notifications (content_app/push.py) ────────────────────────────
+# Sending is free: Firebase Cloud Messaging charges nothing at any volume.
+# OFF unless switched on AND a key is present, so it cannot send anything by
+# accident. Nothing about the website changes either way.
+PUSH_ENABLED = os.environ.get('PUSH_ENABLED', '').lower() in ('1', 'true', 'yes', 'on')
+# The Firebase service-account file, which signs each send. Kept outside the
+# repo and readable only by root — it is a credential, not configuration.
+FCM_KEY_FILE = os.environ.get('FCM_KEY_FILE', '')
+
+# The phone app, offered to signed-in crew from the panel. Empty means "not
+# published yet", which the page says plainly rather than erroring.
+APP_APK_PATH = os.environ.get('APP_APK_PATH', '')
+APP_APK_MANIFEST_PATH = os.environ.get(
+    'APP_APK_MANIFEST_PATH',
+    f'{APP_APK_PATH}.json' if APP_APK_PATH else '',
+)
+APP_APK_VERSION = os.environ.get('APP_APK_VERSION', '1.0.0')
+# Android compares the integer version code, not the display version. Keep this
+# in the release manifest beside the APK so upgrades never depend on parsing a
+# human-facing version such as "1.2.0-beta".
+APP_APK_VERSION_CODE = int(os.environ.get('APP_APK_VERSION_CODE', '0') or 0)
+APP_APK_MIN_SUPPORTED_VERSION_CODE = int(
+    os.environ.get('APP_APK_MIN_SUPPORTED_VERSION_CODE', '0') or 0
+)
+APP_APK_MANDATORY = os.environ.get('APP_APK_MANDATORY', '').lower() in (
+    '1', 'true', 'yes', 'on',
+)
+APP_APK_RELEASE_NOTES = os.environ.get('APP_APK_RELEASE_NOTES', '')
+# Google sign-in on forms.tiesverse.com (its own OAuth client, 29 Aug 2026)
+FORM_PORTAL_GOOGLE_CLIENT_ID = os.environ.get('FORM_PORTAL_GOOGLE_CLIENT_ID', '')
+
+# Never sign JWTs, sessions, password-reset links, SSO tickets or OTP HMACs
+# with the fallback key. This used to be skipped whenever DEBUG was on, so the
+# one misconfiguration that turned DEBUG on also disabled the check that would
+# have caught it. Anything that looks like a real deployment now fails loudly
+# instead, whatever DEBUG says.
+_LOOKS_LIVE = any(os.environ.get(name) for name in (
+    'TURSO_DATABASE_URL', 'RAZORPAY_KEY_ID', 'AWS_SES_ACCESS_KEY_ID', 'SES_FROM_EMAIL',
+))
+if SECRET_KEY == _INSECURE_SECRET and (not DEBUG or _LOOKS_LIVE):
+    raise RuntimeError(
+        'SECRET_KEY (or JWT_SECRET) must be set - refusing to start with the '
+        'public fallback key, which would let anyone forge password-reset '
+        'links, SSO tickets and OTP tokens.'
+    )
 
 CERTIFICATE_GENERATOR_API_URL = os.environ.get(
     'CERTIFICATE_GENERATOR_API_URL',
@@ -48,6 +104,11 @@ CERTIFICATE_GENERATOR_API_URL = os.environ.get(
 ).rstrip('/')
 
 _allowed = os.environ.get('ALLOWED_HOSTS', '')
+# Every hostname nginx proxies to this app must be listed, not just the one
+# people log in at. Django answers a bare 'Bad Request (400)' for anything
+# else - which is what unsubscribe links on mail.tiesverse.com returned for
+# a day, silently, because the static page loaded fine and only the API path
+# reached Django. Currently proxied: admin, mail, forms, docs.
 ALLOWED_HOSTS = [h.strip() for h in _allowed.split(',') if h.strip()] or ['localhost', '127.0.0.1']
 
 # ── Security headers ──────────────────────────────────────────────────────
@@ -72,8 +133,18 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:5174",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:4400",
+    "http://127.0.0.1:4400",
     "https://tiesverse.com",
     "https://www.tiesverse.com",
+    "https://ties.tiesverse.com",  # WordPress newsroom newsletter form
+    "https://docs.tiesverse.com",
+    "https://mail.tiesverse.com",     # TIES Mail webmail (standalone frontend)
+    "http://localhost:5176",          # …its dev server
+    "http://127.0.0.1:5176",
+    "https://iwt.tiesverse.com",      # IWT Summit registration (email OTP)
+    "https://iwtdialogue.tiesverse.com",
+    "https://brics2026.tiesverse.com",
 ] + _cors_extra
 
 # Allow the landing site to POST to the public registration endpoint
@@ -91,6 +162,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'rest_framework',
     'rest_framework_simplejwt',
+    'oauth2_provider',
     'corsheaders',
     'tiesverse_app',
     'career_app',
@@ -98,27 +170,40 @@ INSTALLED_APPS = [
     'accounts_app',
     'learn_app',
     'docs_app',
+    'nimble_app',
+    'mail_app',
+    'content_app',
+    'article_ai_app',
+    'finance_app',
+    'analytics_app',
 ]
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'accounts_app.authentication.RevocableJWTAuthentication',
     ),
+    'NUM_PROXIES': 1,
     # Scoped rate limits — applied only to the sensitive public/auth endpoints
     # (see throttle_scope on those views), so normal admin usage and the public
     # website feeds are untouched. Keyed by client IP.
     'DEFAULT_THROTTLE_RATES': {
         'login': '10/min',
+        'mobile_login': '5/min',
         'signup': '8/min',
         'otp': '12/min',
         'password_reset': '5/min',
+        'email_change_request': '10/hour',
+        'email_change_confirm': '20/min',
         'public_form': '20/min',
         'verify': '30/min',
+        'join': '30/min',
+        'birth_date': '8/min',
     },
 }
 
 from datetime import timedelta
 SIMPLE_JWT = {
+    'CHECK_REVOKE_TOKEN': True,
     'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
 }
@@ -127,10 +212,40 @@ SIMPLE_JWT = {
 # login field). The default ModelBackend stays as a fallback.
 AUTHENTICATION_BACKENDS = [
     'accounts_app.auth_backends.EmailOrUsernameBackend',
-    'django.contrib.auth.backends.ModelBackend',
+    # Same behaviour as the stock ModelBackend, but permission sets are served
+    # from Redis (accounts_app/cached_perms.py) instead of being re-queried on
+    # every request. Signal-invalidated, so admin changes apply instantly.
+    'accounts_app.cached_perms.CachedModelBackend',
 ]
 
+TURNSTILE_SITE_KEY = os.environ.get('TURNSTILE_SITE_KEY', os.environ.get('VITE_TURNSTILE_SITE_KEY', ''))
+OAUTH2_PROVIDER = {
+    'SCOPES': {
+        'mail:read': 'Read permitted TIES Mail mailboxes and bulk-job status',
+        'mail:draft': 'Create drafts in permitted TIES Mail mailboxes',
+        'mail:send': 'Queue one email from an explicitly approved TIES Mail mailbox',
+    },
+    'DEFAULT_SCOPES': ['mail:read'],
+    'ACCESS_TOKEN_EXPIRE_SECONDS': 900,
+    'REFRESH_TOKEN_EXPIRE_SECONDS': 604800,
+    'PKCE_REQUIRED': True,
+    'ALLOWED_REDIRECT_URI_SCHEMES': ['http', 'https'] if DEBUG else ['https'],
+    'OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED': [
+        'none', 'client_secret_post', 'client_secret_basic',
+    ],
+    'OIDC_ISS_ENDPOINT': os.environ.get('MAIL_MCP_OAUTH_ISSUER', 'https://admin.tiesverse.com/o'),
+    'REFRESH_TOKEN_REUSE_PROTECTION': True,
+    'COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT': True,
+    'COMPLIANT_BCP_RFC9700_PASSWORD_GRANT': True,
+    'COMPLIANT_BCP_RFC9700_PKCE_METHOD': True,
+    'COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT': True,
+    'COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS': True,
+    'COMPLIANT_BCP_RFC9700_TOKEN_STORAGE': True,
+}
+MAIL_MCP_SEND_ENABLED = os.environ.get('MAIL_MCP_SEND_ENABLED', '').lower() in ('1', 'true', 'yes')
+
 MIDDLEWARE = [
+    'analytics_app.middleware.AnalyticsCorsMiddleware',
     'career_app.middleware.DataApiCorsMiddleware',   # opens CORS for /api/data/v1/ (before CorsMiddleware)
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
@@ -167,11 +282,23 @@ DATABASES = {
         'NAME': BASE_DIR / 'supabase_db.sqlite3',
         # Wait up to 30s for a write lock instead of erroring instantly — the
         # campaign worker process and the web workers both write here.
-        'OPTIONS': {'timeout': 30},
+        #
+        # transaction_mode IMMEDIATE is what makes that timeout real. Without
+        # it SQLite opens a DEFERRED transaction, taking no lock until the
+        # first write, and the upgrade-to-write step is NOT covered by the
+        # timeout: it fails instantly with "database is locked". Measured on
+        # this box — deferred failed after 0.0 ms, IMMEDIATE waited 3,634 ms
+        # and succeeded.
+        'OPTIONS': {'timeout': 30, 'transaction_mode': 'IMMEDIATE'},
     },
     'turso_db': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'turso_db.sqlite3',
+        # Wait for a write lock rather than erroring instantly — the Crew ID
+        # counter reservation and concurrent member provisioning both write
+        # here. IMMEDIATE for the same reason as above: it is what makes the
+        # timeout apply to the write itself.
+        'OPTIONS': {'timeout': 30, 'transaction_mode': 'IMMEDIATE'},
     }
 }
 
@@ -233,6 +360,13 @@ cloudinary.config(
 )
 CLOUDINARY_UPLOAD_FOLDER = os.environ.get('CLOUDINARY_UPLOAD_FOLDER', 'tiesverse_admin')
 
+# Event galleries keep two WebP variants per image. Local development writes
+# beside the Django project; production uses the existing Cloudinary account.
+EVENT_GALLERY_STORAGE = os.environ.get(
+    'EVENT_GALLERY_STORAGE', 'local' if DEBUG else 'cloudinary').lower()
+EVENT_GALLERY_LOCAL_ROOT = Path(os.environ.get(
+    'EVENT_GALLERY_LOCAL_ROOT', str(BASE_DIR / '.local-gallery')))
+
 # ---------------------------------------------------------
 # Turso (event / webinar registrations)
 # TURSO_DATABASE_URL  — e.g. https://dbname-org.turso.io
@@ -258,6 +392,16 @@ CAMPAIGN_CONCURRENCY = int(os.environ.get('CAMPAIGN_CONCURRENCY', '8'))
 # before attaching, so a heavy source never goes out as a multi-MB email.
 CERT_MAX_KB = int(os.environ.get('CERT_MAX_KB', '500'))
 
+# ── Internship terms ─────────────────────────────────────────────────────
+# When an internship term passes with no decision, end the engagement and
+# issue the completion certificate automatically. OFF by default: it closes
+# somebody's access without a human pressing anything, so it is switched on
+# deliberately. Nobody is ever ended unless the evening-before warning was
+# actually delivered (career_app/internship_end.py).
+INTERNSHIP_AUTO_END = os.environ.get('INTERNSHIP_AUTO_END', '').lower() in ('1', 'true', 'yes', 'on')
+# The certificate design used for that automatic issue.
+INTERNSHIP_CERT_TEMPLATE_ID = os.environ.get('INTERNSHIP_CERT_TEMPLATE_ID', '')
+
 # ---------------------------------------------------------
 # AWS SES (registration confirmation emails)
 # ---------------------------------------------------------
@@ -265,11 +409,61 @@ CERT_MAX_KB = int(os.environ.get('CERT_MAX_KB', '500'))
 WORDPRESS_URL = os.environ.get('WORDPRESS_URL', '')
 WORDPRESS_USER = os.environ.get('WORDPRESS_USER', '')
 WORDPRESS_APP_PASSWORD = os.environ.get('WORDPRESS_APP_PASSWORD', '')
+SARVAM_API_KEY = os.environ.get('SARVAM_API_KEY', '')
 
 AWS_SES_ACCESS_KEY_ID = os.environ.get('AWS_SES_ACCESS_KEY_ID', '')
 AWS_SES_SECRET_ACCESS_KEY = os.environ.get('AWS_SES_SECRET_ACCESS_KEY', '')
 AWS_SES_REGION = os.environ.get('AWS_SES_REGION', 'ap-south-1')
-SES_FROM_EMAIL = os.environ.get('SES_FROM_EMAIL', 'noreply@tiesverse.com')
+SES_FROM_EMAIL = os.environ.get('SES_FROM_EMAIL', 'noreply-hq@mail.tiesverse.com')
+
+# TIES Mail (mail.tiesverse.com). Person-to-person portal mail is tagged with its
+# own SES configuration set so its reputation/metrics stay separate from
+# transactional mail (offer letters, certificates). Optional — blank = unset.
+SES_PORTAL_MAIL_CONFIG_SET = os.environ.get('SES_PORTAL_MAIL_CONFIG_SET', '')
+
+# ── One-time codes (OTP) ─────────────────────────────────────────────────────
+# Email codes are sent from the mail subdomain, which is already a verified SES
+# identity, so no extra AWS setup is needed.
+OTP_FROM_EMAIL = os.environ.get('OTP_FROM_EMAIL', 'noreply-hq@mail.tiesverse.com')
+OTP_PAID_DAILY_CAP = int(os.environ.get('OTP_PAID_DAILY_CAP', '200'))
+# WhatsApp authentication template used for codes (see WHATSAPP_* below).
+WHATSAPP_TEMPLATE_OTP = os.environ.get('WHATSAPP_TEMPLATE_OTP', 'otp_verification')
+# MSG91 for SMS. Dormant until filled in — and SMS to Indian numbers ALSO needs
+# DLT registration with TRAI, without which carriers block the message.
+MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '')
+MSG91_OTP_TEMPLATE_ID = os.environ.get('MSG91_OTP_TEMPLATE_ID', '')
+# 'msg91' (cheap, needs DLT) or 'fast2sms' (dearer, but sends without DLT, so
+# it can be switched on the same day). Indian numbers only on Fast2SMS.
+# 'msg91' | 'fast2sms' | '2factor'
+SMS_PROVIDER = os.environ.get('SMS_PROVIDER', 'msg91')
+FAST2SMS_API_KEY = os.environ.get('FAST2SMS_API_KEY', '')
+# 2Factor bills per DELIVERED OTP and refunds anything undelivered in 15s.
+# Leave the template name blank to use its no-DLT route.
+TWOFACTOR_API_KEY = os.environ.get('TWOFACTOR_API_KEY', '')
+TWOFACTOR_TEMPLATE_NAME = os.environ.get('TWOFACTOR_TEMPLATE_NAME', '')
+
+# ── WhatsApp (official Meta WhatsApp Cloud API) ──────────────────────────────
+# Dormant until these are filled in: with no token/phone id the sender records
+# every notification as 'skipped (not configured)' and nothing is sent, so the
+# feature can ship and be exercised long before the Meta account exists.
+# To go live, set these in .env and restart — no code change:
+#   WHATSAPP_ACCESS_TOKEN   permanent System User token (whatsapp_business_messaging)
+#   WHATSAPP_PHONE_NUMBER_ID  from WhatsApp Manager → API Setup
+#   WHATSAPP_ENABLED=True
+WHATSAPP_ACCESS_TOKEN = os.environ.get('WHATSAPP_ACCESS_TOKEN', '')
+WHATSAPP_PHONE_NUMBER_ID = os.environ.get('WHATSAPP_PHONE_NUMBER_ID', '')
+WHATSAPP_BUSINESS_ACCOUNT_ID = os.environ.get('WHATSAPP_BUSINESS_ACCOUNT_ID', '')
+WHATSAPP_API_VERSION = os.environ.get('WHATSAPP_API_VERSION', 'v21.0')
+WHATSAPP_ENABLED = os.environ.get('WHATSAPP_ENABLED', 'False').lower() == 'true'
+# Meta charges per message, so cap the blast radius of a bug or a bad loop.
+WHATSAPP_DAILY_CAP = int(os.environ.get('WHATSAPP_DAILY_CAP', '200'))
+# Approved template used for "you've been assigned content" (Utility category).
+WHATSAPP_TEMPLATE_ASSIGNED = os.environ.get('WHATSAPP_TEMPLATE_ASSIGNED', 'content_assigned')
+WHATSAPP_TEMPLATE_LANG = os.environ.get('WHATSAPP_TEMPLATE_LANG', 'en')
+# Inbound: SES writes received mail here; `ingest_portal_mail` drains it into the
+# portal and deletes each object (the bucket is a staging area, not storage).
+SES_INBOUND_BUCKET = os.environ.get('SES_INBOUND_BUCKET', 'tiesverse-portal-mail')
+SES_INBOUND_PREFIX = os.environ.get('SES_INBOUND_PREFIX', 'inbox/')
 
 # Developer/infra dashboard — only these emails (plus superusers) can see /technical
 DEVELOPER_EMAILS = [
@@ -281,22 +475,45 @@ DEVELOPER_EMAILS = [
 # Offer letters are emailed from the no-reply careers address. Sending stays
 # DISABLED until careers@tiesverse.com is verified in SES — flip
 # OFFER_EMAIL_ENABLED=True in env to go live.
-SES_CAREERS_FROM_EMAIL = os.environ.get('SES_CAREERS_FROM_EMAIL', 'careers@tiesverse.com')
+SES_CAREERS_FROM_EMAIL = os.environ.get('SES_CAREERS_FROM_EMAIL', 'noreply-career@mail.tiesverse.com')
 OFFER_EMAIL_ENABLED = os.environ.get('OFFER_EMAIL_ENABLED', 'False').lower() == 'true'
 
 WEBSITE_URL = os.environ.get('WEBSITE_URL', 'https://tiesverse.com')
+FORMS_BASE_URL = os.environ.get('FORMS_BASE_URL', 'https://forms.tiesverse.com')
 # Base URL of THIS admin portal frontend — used to build password-reset links.
 ADMIN_PORTAL_URL = os.environ.get('ADMIN_PORTAL_URL', 'http://localhost:5173')
+# Who is asked when a lead does not decide on a probation / internship.
+FOUNDER_EMAILS = [e.strip() for e in os.environ.get('FOUNDER_EMAILS', 'ashutosp865@gmail.com,hello@tiesverse.com').split(',') if e.strip()]
+# Departments whose members the Content Calendar's assignee pickers offer.
+CONTENT_PICKER_DEPARTMENTS = [d.strip() for d in os.environ.get('CONTENT_PICKER_DEPARTMENTS', 'Content,Graphic,Graphics,Social Media').split(',') if d.strip()]
 ONBOARDING_EMAIL_ENABLED = os.environ.get('ONBOARDING_EMAIL_ENABLED', 'False').lower() == 'true'
+DOB_REQUEST_EMAIL_ENABLED = os.environ.get('DOB_REQUEST_EMAIL_ENABLED', 'False').lower() == 'true'
+DOB_REQUEST_URL_ORIGIN = os.environ.get('DOB_REQUEST_URL_ORIGIN', 'https://www.tiesverse.com')
 
 # Additional per-purpose email switches. All default OFF (emails are stubbed to
 # the console) until the SES sender addresses are verified in production.
 CERT_EMAIL_ENABLED = os.environ.get('CERT_EMAIL_ENABLED', 'False').lower() == 'true'
 PASSWORD_RESET_EMAIL_ENABLED = os.environ.get('PASSWORD_RESET_EMAIL_ENABLED', 'False').lower() == 'true'
 
+# ── Watchdog / Nimble Monitor ───────────────────────────────────────────────
+# Which platforms the poller and UI act on (comma separated). YouTube uses
+# official RSS; X scrapes the public profile (verified working, but scraping, so
+# it is health-tracked). Instagram is built but OFF because the public endpoint
+# currently answers HTTP 429 for everyone — add 'instagram' here to switch it on
+# without a code change. Set to just 'youtube' to instantly revert.
+NIMBLE_ENABLED_SOURCES = os.environ.get('NIMBLE_ENABLED_SOURCES', 'youtube,x')
+
 RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '')
 RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
 RAZORPAY_WEBHOOK_SECRET = os.environ.get('RAZORPAY_WEBHOOK_SECRET', '')
+
+# Public base for links that go out in email. Deliberately NOT the admin
+# domain: an unsubscribe link is seen by every recipient, and publishing
+# admin.tiesverse.com to a thousand inboxes advertises the panel to anyone
+# who reads a footer. mail.tiesverse.com proxies only /api/mail/ to the same
+# backend, so the links work while revealing nothing about the admin app.
+MAIL_PUBLIC_URL = os.environ.get(
+    'MAIL_PUBLIC_URL', 'https://mail.tiesverse.com').rstrip('/')
 
 # ── Google Calendar (interview scheduling — OAuth 2.0 user credentials) ──
 # We use OAuth (not a service-account key) because Workspace "secure by default"
@@ -305,6 +522,14 @@ GOOGLE_OAUTH_CLIENT_ID = os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')
 GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')
 GOOGLE_OAUTH_REFRESH_TOKEN = os.environ.get('GOOGLE_OAUTH_REFRESH_TOKEN', '')
 GOOGLE_CAL_TIMEZONE = os.environ.get('GOOGLE_CAL_TIMEZONE', 'Asia/Kolkata')
+
+# Where uploaded invoices land in that account's Drive. The folder is created on
+# first use and its id cached here for the life of the process; setting the id
+# in the environment pins it to a particular folder instead. The token carries
+# only `drive.file`, so this code can reach the files it created and nothing
+# else in that Drive.
+FINANCE_DRIVE_FOLDER_NAME = os.environ.get('FINANCE_DRIVE_FOLDER_NAME', 'Tiesverse Finance Invoices')
+FINANCE_DRIVE_FOLDER_ID = os.environ.get('FINANCE_DRIVE_FOLDER_ID', '')
 
 # ── Self-service signup: the one shared hashed link's secret ──────────────────
 # The public signup URL is /signup/<SIGNUP_LINK_HASH>. Share it with interns/members.

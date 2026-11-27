@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { getTasks } from '../apiClient';
 import { useMe } from '../context/MeContext';
 
@@ -73,6 +73,25 @@ export default function MyTasksNotes() {
                   <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em', color: '#6b6b6b' }}>{t.priority}</span>
                 </div>
                 <div style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.3 }}>{t.title}</div>
+                {t.source_mail_subject && (
+                  <div title={`From the email "${t.source_mail_subject}"${t.source_mail_from ? ` — ${t.source_mail_from}` : ''}`}
+                    style={{ fontSize: 10.5, color: '#6b6b6b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    ✉ {t.source_mail_from || t.source_mail_subject}
+                  </div>
+                )}
+                {/* Content work says where it came from, and goes back there in
+                    one click — the same courtesy the mail line above gets. */}
+                {t.content_item && (
+                  <Link to={`/content/calendar?item=${t.content_item.id}`}
+                    title={`On the content calendar · ${t.content_item.status}`}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      fontSize: 10.5, color: '#6b4a1f', textDecoration: 'none', fontWeight: 600,
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>
+                    📅 {t.content_item.status} · open calendar →
+                  </Link>
+                )}
                 {(t.progress > 0 || t.estimated_hours) && (
                   <div>
                     <div style={{ height: 5, borderRadius: 999, background: 'rgba(0,0,0,.12)', overflow: 'hidden' }}>

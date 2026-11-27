@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Mail, Save, Send, Eye, LayoutTemplate, Code, Paperclip, Plus, Trash2, X, Pencil } from 'lucide-react';
+import useIsMobile from '../../hooks/useIsMobile';
 import {
     getEmailTemplates, createEmailTemplate, updateEmailTemplate, deleteEmailTemplate, testEmailTemplate,
 } from '../../apiClient';
@@ -56,6 +57,7 @@ const EMPTY_CONTENT = { heading: '', body: '', table: [], closing: '', button: {
 const normalize = (t) => ({ ...t, variables: normVars(t.variables), content_json: { ...EMPTY_CONTENT, ...(t.content_json || {}), button: { ...EMPTY_CONTENT.button, ...((t.content_json || {}).button || {}) } } });
 
 export default function EmailTemplates() {
+    const isMobile = useIsMobile();
     const [templates, setTemplates] = useState([]);
     const [selectedId, setSelectedId] = useState(null);
     const [draft, setDraft] = useState(null);
@@ -73,7 +75,15 @@ export default function EmailTemplates() {
         const list = await getEmailTemplates();
         const arr = Array.isArray(list) ? list : [];
         setTemplates(arr);
-        setSelectedId(prev => selectId ?? prev ?? (arr[0]?.id ?? null));
+        // ?key=<template key> opens that template directly. It is how the
+        // interview panel sends someone here to change the wording — landing
+        // on the list and making them hunt for it would defeat the link.
+        let wanted = null;
+        try {
+            const key = new URLSearchParams(window.location.search).get('key');
+            if (key) wanted = arr.find(t => t.key === key)?.id ?? null;
+        } catch { /* no URL API, or an odd query string */ }
+        setSelectedId(prev => selectId ?? wanted ?? prev ?? (arr[0]?.id ?? null));
         setLoading(false);
     }, []);
     useEffect(() => { load(); }, [load]);
@@ -202,7 +212,9 @@ export default function EmailTemplates() {
                 </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '250px 1fr', gap: 20, alignItems: 'start' }}>
+            {/* The template list is a 250px rail on desktop; on a phone it stacks
+                above the editor rather than squeezing both into 390px. */}
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '250px 1fr', gap: isMobile ? 14 : 20, alignItems: 'start' }}>
                 {/* List */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <button onClick={createNew} style={{ ...primaryBtn, justifyContent: 'center', display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 6 }}><Plus size={15} /> New Template</button>
@@ -344,7 +356,7 @@ function SettingsRow({ draft, setDraft, track }) {
         <>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <Field label="Sender name (alias)"><input value={draft.from_name} {...track(v => setDraft(d => ({ ...d, from_name: v })))} onChange={e => setDraft(d => ({ ...d, from_name: e.target.value }))} placeholder="Tiesverse" style={input} /></Field>
-                <Field label="From email (blank = default)"><input value={draft.from_email} onChange={e => setDraft(d => ({ ...d, from_email: e.target.value }))} placeholder="mail@tiesverse.com" style={input} /></Field>
+                <Field label="Service sender"><input value={draft.from_email || 'Assigned automatically'} readOnly style={input} /></Field>
             </div>
             <Field label="Subject line"><input value={draft.subject} {...track(v => setDraft(d => ({ ...d, subject: v })))} onChange={e => setDraft(d => ({ ...d, subject: e.target.value }))} style={input} /></Field>
         </>

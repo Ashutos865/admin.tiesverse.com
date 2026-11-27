@@ -4,6 +4,28 @@
   margin: 0 auto;
 }
 
+.events-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 520px;
+  margin-bottom: 24px;
+  padding: 11px 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  color: var(--text-muted);
+  background: var(--surface);
+}
+
+.events-search input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+}
+
 .events-page-header {
   display: flex;
   align-items: flex-end;
@@ -16,7 +38,7 @@
   display: block;
   margin-bottom: 6px;
   color: var(--primary);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -25,7 +47,7 @@
 
 .events-page-header h1 {
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 34px;
   letter-spacing: -0.035em;
 }
@@ -123,7 +145,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--primary) 10%, transparent);
   color: var(--primary);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.07em;
@@ -159,7 +181,7 @@
   display: -webkit-box;
   overflow: hidden;
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 20px;
   letter-spacing: -0.025em;
   line-height: 1.25;
@@ -233,7 +255,7 @@
 
 .event-status-price strong {
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 18px;
 }
 
@@ -387,7 +409,7 @@
 
 .event-modal-header h2,
 .event-delete-modal h2 {
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 21px;
 }
 
@@ -432,7 +454,7 @@
 .event-modal form > label:not(.event-field),
 .event-modal form > div > label {
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -578,4 +600,11 @@
   .event-modal {
     padding: 22px;
   }
+}
+
+/* The registration-form builder needs more room than the event form: it holds
+   a list of questions with their type, placement and controls, and at 600px
+   every row wrapped onto three lines. */
+.event-modal.event-form-modal {
+  max-width: 860px;
 }

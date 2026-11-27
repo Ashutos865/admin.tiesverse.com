@@ -1,0 +1,130 @@
+.mcp-setup {
+  min-height: 100%;
+  overflow-y: auto;
+  background: var(--page);
+}
+.mcp-setup-header {
+  min-height: 72px;
+  padding: 16px max(24px, calc((100% - 880px) / 2));
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.mcp-setup-back, .mcp-setup-admin {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.mcp-setup-main {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 48px 24px 64px;
+}
+.mcp-setup-title { display: flex; align-items: center; gap: 16px; }
+.mcp-setup-symbol {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+}
+.mcp-setup-title .eyebrow { margin: 0 0 2px; }
+.mcp-setup h1 { margin: 0; font-size: 27px; line-height: 1.2; }
+.mcp-setup-intro { margin: 18px 0 32px; color: var(--muted); font-size: 15px; }
+.mcp-setup-alert {
+  padding: 12px 15px;
+  margin: -12px 0 18px;
+  border-left: 3px solid var(--accent);
+  background: var(--card);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.mcp-setup-alert strong { color: var(--ink); margin-right: 4px; }
+.mcp-setup-jump { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 20px; }
+.mcp-setup-jump a { color: var(--info); font-size: 13px; font-weight: 600; text-decoration: underline; }
+.mcp-setup-section { padding: 25px 0; border-top: 1px solid var(--line); }
+.mcp-setup-section[id] { scroll-margin-top: 20px; }
+.mcp-setup-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mcp-setup h2 { margin: 0 0 16px; font-size: 16px; }
+.mcp-setup h3 { margin: 26px 0 14px; font-size: 14px; }
+.mcp-setup-kicker {
+  margin: 0 0 5px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.mcp-setup-section-head h2 { margin-bottom: 0; }
+.mcp-setup-status { font-size: 12px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.mcp-setup-status-available { color: var(--ok); }
+.mcp-setup-status-unavailable { color: var(--warn); }
+.mcp-setup-url {
+  margin-top: 18px;
+  padding: 8px 9px 8px 14px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+}
+.mcp-setup-url code { font-size: 13px; overflow-wrap: anywhere; }
+.mcp-setup-url button {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+.mcp-setup-url button:hover { background: var(--hover); }
+.mcp-setup-note, .mcp-setup-footnote { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.mcp-setup-note { margin: 12px 0 0; }
+.mcp-setup-note a { color: var(--info); text-decoration: underline; }
+.mcp-setup-steps { display: grid; gap: 20px; padding: 0; list-style: none; }
+.mcp-setup-steps li { display: flex; align-items: flex-start; gap: 14px; }
+.mcp-setup-steps li > span {
+  width: 25px;
+  height: 25px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+}
+.mcp-setup-steps strong { font-size: 14px; }
+.mcp-setup-steps p { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.mcp-setup-steps b { color: var(--ink-2); font-weight: 600; }
+.mcp-setup-steps a { color: var(--info); text-decoration: underline; }
+.mcp-setup-steps code, .mcp-setup-note code { overflow-wrap: anywhere; }
+.mcp-setup-help { margin: 0; display: grid; }
+.mcp-setup-help div { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.mcp-setup-help dt { font-weight: 600; font-size: 13px; }
+.mcp-setup-help dd { margin: 3px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.mcp-setup-footnote { margin: 8px 0 18px; }
+.mcp-setup-admin { color: var(--info); }
+@media (max-width: 600px) {
+  .mcp-setup-header { min-height: 64px; padding: 12px 18px; }
+  .mcp-setup-main { padding: 32px 18px 48px; }
+  .mcp-setup h1 { font-size: 22px; }
+  .mcp-setup-intro { margin-bottom: 24px; }
+  .mcp-setup-alert { margin-top: -8px; }
+  .mcp-setup-section-head { align-items: flex-start; }
+  .mcp-setup-status { white-space: normal; text-align: right; }
+}

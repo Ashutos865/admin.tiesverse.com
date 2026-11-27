@@ -81,14 +81,20 @@ export default function ProjectChat({ projectId, participants, teams = [], canMa
     if (mode === 'dm' && dmWith) { setDms([]); lastDmId.current = 0; pollDm(); }
   }, [mode, dmWith, pollDm]);
 
-  // poll every 4s while open
+  // Poll every 4s while open — but only while the tab is actually visible.
+  // A chat left open in a background tab used to keep asking all day
+  // (900 requests/hour); now it goes quiet and catches up the moment the
+  // person comes back.
   useEffect(() => {
-    const t = setInterval(() => {
+    const ask = () => {
+      if (document.hidden) return;
       if (mode === 'group') pollMessages(null);
       else if (mode === 'team') pollMessages(teamChan);
       else pollDm();
-    }, 4000);
-    return () => clearInterval(t);
+    };
+    const t = setInterval(ask, 4000);
+    document.addEventListener('visibilitychange', ask);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', ask); };
   }, [mode, teamChan, pollMessages, pollDm]);
 
   // ── @mention handling ──

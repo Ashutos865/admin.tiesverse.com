@@ -3,8 +3,9 @@ import { getEvents, getEventRegistrations, getWebinarRegistrations, getWebinarRe
 import { Video, Users, CheckSquare, RefreshCw, IndianRupee } from 'lucide-react';
 import { useMe } from '../../context/MeContext';
 
-const WebinarDashboard = () => {
-  const { isAdvisory } = useMe();
+const WebinarDashboard = ({ portalKind = 'webinar' }) => {
+  const { isAdvisory, webinarAccess, workshopAccess, eventAccess } = useMe();
+  const mayViewRegistrations = ({ workshop: workshopAccess, event: eventAccess, webinar: webinarAccess }[portalKind])?.includes('manage_registrations');
   const [events, setEvents] = useState([]);
   const [listings, setListings] = useState([]);
   const [registrations, setRegistrations] = useState([]);
@@ -18,19 +19,19 @@ const WebinarDashboard = () => {
     setError('');
     try {
       const [evts, content, regs] = await Promise.all([
-        getEvents(),
-        getEventRegistrations(),
-        getWebinarRegistrations(),
+        portalKind === 'event' ? getEvents() : Promise.resolve([]),
+        portalKind === 'event' ? Promise.resolve([]) : getEventRegistrations(),
+        mayViewRegistrations ? getWebinarRegistrations(portalKind) : Promise.resolve([]),
       ]);
       setEvents(Array.isArray(evts) ? evts : []);
-      setListings(Array.isArray(content) ? content : []);
+      setListings((Array.isArray(content) ? content : []).filter(item => item.kind === portalKind));
       if (regs && regs.error) {
         setError(regs.error);
         setRegistrations([]);
       } else {
         setRegistrations(Array.isArray(regs) ? regs : []);
       }
-      if (isAdvisory) {
+      if (isAdvisory && portalKind === 'webinar') {
         const rev = await getWebinarRevenue().catch(() => null);
         setRevenue(rev && !rev.detail ? rev : null);
       }
@@ -41,10 +42,10 @@ const WebinarDashboard = () => {
     }
   };
 
-  useEffect(() => { fetchData(); }, []);
+  useEffect(() => { fetchData(); }, [portalKind]);
 
   const webinarRegs = registrations.filter(r => r.event_type === 'webinar');
-  const eventRegs = registrations.filter(r => r.event_type !== 'webinar');
+  const eventRegs = registrations.filter(r => r.event_type === 'event');
   const shown = filterType === 'webinar' ? webinarRegs
     : filterType === 'event' ? eventRegs
     : registrations;
@@ -52,7 +53,7 @@ const WebinarDashboard = () => {
   return (
     <div className="dashboard-container">
       <div className="dashboard-title-section">
-        <h1 className="dashboard-title">Webinar & Events Portal</h1>
+        <h1 className="dashboard-title">{portalKind === 'workshop' ? 'Workshop Portal' : portalKind === 'event' ? 'Event Portal' : 'Webinar Portal'}</h1>
         <p className="dashboard-subtitle">Registrations from Turso</p>
         <button className="action-btn-small" onClick={fetchData} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <RefreshCw size={14} /> Refresh
@@ -63,10 +64,8 @@ const WebinarDashboard = () => {
       <div className="dashboard-grid" style={{ marginBottom: 24 }}>
         {[
           ...(isAdvisory && revenue ? [{ label: 'Revenue (paid)', value: `₹${Number(revenue.total_revenue || 0).toLocaleString('en-IN')}`, icon: <IndianRupee size={20} />, color: '#16A34A' }] : []),
-          { label: 'Webinars & Workshops', value: listings.length, icon: <Video size={20} />, color: '#FE7A00' },
-          { label: 'Total Registrations', value: registrations.length, icon: <Users size={20} />, color: '#3B82F6' },
-          { label: 'Webinar Signups', value: webinarRegs.length, icon: <CheckSquare size={20} />, color: '#A855F7' },
-          { label: `Event Signups / ${events.length} Events`, value: eventRegs.length, icon: <CheckSquare size={20} />, color: '#22C55E' },
+          { label: portalKind === 'workshop' ? 'Workshops' : portalKind === 'event' ? 'Events' : 'Webinars', value: portalKind === 'event' ? events.length : listings.length, icon: <Video size={20} />, color: '#FE7A00' },
+          ...(mayViewRegistrations ? [{ label: 'Total Registrations', value: registrations.length, icon: <Users size={20} />, color: '#3B82F6' }] : []),
         ].map(s => (
           <div className="metric-card" key={s.label}>
             <div className="metric-content">
@@ -81,20 +80,6 @@ const WebinarDashboard = () => {
       </div>
 
       {/* Filter */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-        {[['All', 'All'], ['webinar', 'Webinars'], ['event', 'Events']].map(([val, label]) => (
-          <button key={val} onClick={() => setFilterType(val)}
-            style={{
-              padding: '6px 14px', borderRadius: 20, border: '1px solid',
-              borderColor: filterType === val ? '#FE7A00' : '#334155',
-              background: filterType === val ? '#FE7A00' : 'transparent',
-              color: filterType === val ? '#fff' : '#94a3b8',
-              cursor: 'pointer', fontSize: 13,
-            }}>
-            {label}
-          </button>
-        ))}
-      </div>
 
       {/* Turso not configured banner */}
       {error && (

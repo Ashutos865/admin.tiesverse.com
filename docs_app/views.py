@@ -7,6 +7,7 @@ from .serializers import DocSpaceSerializer, DocPageSerializer, DocPageTreeSeria
 
 
 ENCRYPTED_VISIBILITY = 'encrypted'
+PROTECTED_VISIBILITY = 'protected'
 
 
 def _team_keys_for_user(user):
@@ -15,12 +16,16 @@ def _team_keys_for_user(user):
     Doc pages store HRDepartment ids in allowed_teams. Member records store
     assigned department names, so we resolve names -> ids here and also keep the
     names as a defensive fallback for any hand-edited JSON rows.
+
+    An anonymous (not-logged-in) user gets an empty set → only public pages.
     """
     from career_app import access
     from career_app.models import HRDepartment
 
     if getattr(user, 'is_superuser', False):
         return None
+    if not (user and getattr(user, 'is_authenticated', False)):
+        return set()   # anonymous: no team keys → only public pages are visible
 
     scope, member = access.get_access_scope(user)
     if scope == 'all':
@@ -51,36 +56,59 @@ def _allowed_team_keys(page):
     }
 
 
-def _page_visible_to_team_keys(page, team_keys):
-    if (page.visibility or 'public') != ENCRYPTED_VISIBILITY:
+def _page_visible_to_team_keys(page, team_keys, is_authenticated=True):
+    vis = page.visibility or 'public'
+    if vis == 'public':
         return True
+    if vis == PROTECTED_VISIBILITY:
+        # Any signed-in employee may read; anonymous visitors may not.
+        return bool(is_authenticated)
+    # Encrypted: unrestricted readers (team_keys None) or a team match.
     if team_keys is None:
         return True
     return bool(_allowed_team_keys(page) & team_keys)
 
 
+class _PageVis:
+    """Lightweight holder so _page_visible_to_team_keys can read visibility/
+    allowed_teams without loading full model instances (which would clash with
+    the queryset's select_related('space') when using .only())."""
+    __slots__ = ('visibility', 'allowed_teams')
+
+    def __init__(self, visibility, allowed_teams):
+        self.visibility = visibility
+        self.allowed_teams = allowed_teams
+
+
 def _scope_pages_for_user(qs, user):
     team_keys = _team_keys_for_user(user)
+    is_auth = bool(user and getattr(user, 'is_authenticated', False))
     if team_keys is None:
-        return qs
+        return qs   # superuser / org-wide: everything (already authenticated)
 
+    # Pull only the three columns we need via values() — avoids the
+    # "cannot be both deferred and traversed" FieldError that .only() causes on
+    # a select_related('space') queryset.
     visible_ids = [
-        page.id
-        for page in qs.only('id', 'visibility', 'allowed_teams')
-        if _page_visible_to_team_keys(page, team_keys)
+        row['id']
+        for row in qs.values('id', 'visibility', 'allowed_teams')
+        if _page_visible_to_team_keys(
+            _PageVis(row['visibility'], row['allowed_teams']), team_keys, is_auth)
     ]
     return qs.filter(id__in=visible_ids) if visible_ids else qs.none()
 
 
 class DocPermission(permissions.BasePermission):
-    """Everyone authenticated can read. Writing needs the docs_app change perms
-    (or superuser). Uses the standard Django model permissions the app generates."""
+    """Reading is open to EVERYONE (even anonymous) — but the queryset scoping
+    only ever returns public pages to anonymous/unentitled users, so encrypted
+    pages stay protected. Writing needs the docs_app change perms (or superuser)."""
 
     def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return True   # anonymous reads allowed; _scope_pages_for_user filters to public
+        # Writes require an authenticated editor.
         if not (request.user and request.user.is_authenticated):
             return False
-        if request.method in permissions.SAFE_METHODS:
-            return True
         return request.user.is_superuser or request.user.has_perm('docs_app.change_docpage')
 
 
@@ -119,6 +147,7 @@ class DocPageViewSet(viewsets.ModelViewSet):
             'visibility',
             getattr(serializer.instance, 'visibility', 'public'),
         )
+        # Only encrypted pages carry team restrictions; public/protected clear them.
         if visibility != ENCRYPTED_VISIBILITY:
             serializer.save(updated_by=self.request.user, allowed_teams=[])
             return

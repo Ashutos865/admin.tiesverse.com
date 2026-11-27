@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import SeoCoach from '../../components/SeoCoach';
+import EventEditorialFields from '../../components/EventEditorialFields';
 import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   Edit2,
+  ListChecks,
   MapPin,
   Plus,
+  Search,
   Sparkles,
   Star,
   Trash2,
@@ -14,7 +18,14 @@ import {
 } from 'lucide-react';
 import { createEvent, deleteEvent, getEvents, updateEvent, uploadImage } from '../../apiClient';
 import ImageUploadField from '../../components/ImageUploadField';
+import FormQuestionsTab from '../../components/FormQuestionsTab';
+import { useMe } from '../../context/MeContext';
 import './EventsManagement.css';
+
+/* The public address of an event, built the same way the website builds it
+   (src/data/site.js slugify), so what is shown here is what a visitor opens. */
+const toSlug = (str) =>
+  String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 
 const EMPTY_EVENT = {
   title: '',
@@ -32,6 +43,28 @@ const EMPTY_EVENT = {
   note: '',
   flagship: false,
   past: false,
+  public_faqs: [],
+  interesting_facts: [],
+};
+
+const dateInputValue = text => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text || '')) return text;
+  const date = new Date(text);
+  return Number.isNaN(date.getTime()) ? '' : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
+const dateLabel = iso => iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : '';
+const timeInputValue = text => {
+  const match = String(text || '').match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return '';
+  let hours = Number(match[1]);
+  if (match[3]?.toUpperCase() === 'PM' && hours < 12) hours += 12;
+  if (match[3]?.toUpperCase() === 'AM' && hours === 12) hours = 0;
+  return `${String(hours).padStart(2, '0')}:${match[2]}`;
+};
+const timeLabel = value => {
+  if (!value) return '';
+  const [hours, minutes] = value.split(':').map(Number);
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${hours < 12 ? 'AM' : 'PM'} IST`;
 };
 
 const PAGE_SIZE = 6;
@@ -45,14 +78,21 @@ const firstValidationError = (response) => {
 };
 
 const EventsManagement = () => {
+  const { eventAccess } = useMe();
+  const mayEdit = eventAccess?.includes('edit_event');
   const [events, setEvents] = useState([]);
+  const [query, setQuery] = useState('');
   const [formData, setFormData] = useState({ ...EMPTY_EVENT });
   const [editingId, setEditingId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState({ message: '', type: '' });
   const [deleteModal, setDeleteModal] = useState({ open: false, id: null, title: '' });
   const [formModalOpen, setFormModalOpen] = useState(false);
+  // Which event's registration form is open, if any.
+  const [formEvent, setFormEvent] = useState(null);
   const [uploadingImage, setUploadingImage] = useState(false);
+  // Internal form vs a link to somebody else's registration page.
+  const [regMode, setRegMode] = useState('internal');
   const [page, setPage] = useState(1);
 
   const showToast = useCallback((message, type = 'success') => {
@@ -65,9 +105,9 @@ const EventsManagement = () => {
     try {
       const response = await getEvents();
       if (Array.isArray(response)) {
-        setEvents(response);
+        setEvents([...response].sort((a, b) => Number(b.id) - Number(a.id)));
       } else if (response && !response.error) {
-        setEvents(response.results || []);
+        setEvents([...(response.results || [])].sort((a, b) => Number(b.id) - Number(a.id)));
       } else {
         showToast(response?.error || 'Failed to load events', 'error');
       }
@@ -83,11 +123,18 @@ const EventsManagement = () => {
     return () => window.clearTimeout(timer);
   }, [fetchEvents]);
 
-  const totalPages = Math.max(1, Math.ceil(events.length / PAGE_SIZE));
+  const filteredEvents = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return needle ? events.filter((event) =>
+      [event.title, event.category, event.city, event.venue, event.host]
+        .some((value) => String(value || '').toLowerCase().includes(needle))) : events;
+  }, [events, query]);
+  const totalPages = Math.max(1, Math.ceil(filteredEvents.length / PAGE_SIZE));
   const activePage = Math.min(page, totalPages);
   const visibleEvents = useMemo(
-    () => events.slice((activePage - 1) * PAGE_SIZE, activePage * PAGE_SIZE),
-    [activePage, events],
+    () => [...filteredEvents].sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0))
+      .slice((activePage - 1) * PAGE_SIZE, activePage * PAGE_SIZE),
+    [activePage, filteredEvents],
   );
 
   const handleChange = (event) => {
@@ -112,8 +159,8 @@ const EventsManagement = () => {
     category: formData.category.trim(),
     city: formData.city.trim(),
     venue: formData.venue.trim(),
-    date: formData.date.trim(),
-    time: formData.time.trim(),
+    date: dateLabel(formData.date),
+    time: timeLabel(formData.time),
     host: formData.host.trim(),
     price: Number(formData.price) || 0,
     orig_price: formData.orig_price === '' ? null : Number(formData.orig_price),
@@ -123,6 +170,8 @@ const EventsManagement = () => {
     note: formData.note.trim(),
     flagship: Boolean(formData.flagship),
     past: Boolean(formData.past),
+    public_faqs: formData.public_faqs,
+    interesting_facts: formData.interesting_facts,
   });
 
   const closeFormModal = () => {
@@ -134,6 +183,7 @@ const EventsManagement = () => {
   const openCreateModal = () => {
     setEditingId(null);
     setFormData({ ...EMPTY_EVENT });
+    setRegMode('internal');
     setFormModalOpen(true);
   };
 
@@ -144,8 +194,8 @@ const EventsManagement = () => {
       category: event.category || '',
       city: event.city || '',
       venue: event.venue || '',
-      date: event.date || '',
-      time: event.time || '',
+      date: dateInputValue(event.date),
+      time: timeInputValue(event.time),
       host: event.host || '',
       price: event.price ?? '',
       orig_price: event.orig_price ?? '',
@@ -155,7 +205,11 @@ const EventsManagement = () => {
       note: event.note || '',
       flagship: Boolean(event.flagship),
       past: Boolean(event.past),
+      public_faqs: event.public_faqs || [],
+      interesting_facts: event.interesting_facts || [],
     });
+    // An event already pointing somewhere else opens on the external option.
+    setRegMode(/^https?:\/\//i.test((event.register_url || '').trim()) ? 'external' : 'internal');
     setFormModalOpen(true);
   };
 
@@ -207,24 +261,28 @@ const EventsManagement = () => {
     <div className="events-management-page">
       <header className="events-page-header">
         <div>
-          <span className="events-eyebrow">Webinar & event operations</span>
+          <span className="events-eyebrow">Event Portal</span>
           <h1>Events Management</h1>
-          <p>Create, update, and manage physical events, webinars, and digital gatherings from the Webinar Portal.</p>
+          <p>Create and manage public events and their registration forms.</p>
         </div>
-        <button type="button" className="events-create-button" onClick={openCreateModal}>
+        {mayEdit && <button type="button" className="events-create-button" onClick={openCreateModal}>
           <Plus size={18} /> Add New Event
-        </button>
+        </button>}
       </header>
+
+      <label className="events-search"><Search size={17} /><input type="search" value={query}
+        onChange={(event) => { setQuery(event.target.value); setPage(1); }}
+        placeholder="Search events by title, city, category or host" aria-label="Search events" /></label>
 
       {toast.message && <div className={`events-toast is-${toast.type || 'success'}`}>{toast.message}</div>}
 
       {loading && events.length === 0 ? (
         <div className="events-state">Loading events…</div>
-      ) : events.length === 0 ? (
+      ) : filteredEvents.length === 0 ? (
         <div className="events-state">
           <CalendarDays size={38} />
           <strong>No events yet</strong>
-          <span>Click “Add New Event” to create one.</span>
+          <span>{events.length ? 'Try another search.' : 'No events have been created.'}</span>
         </div>
       ) : (
         <>
@@ -255,8 +313,16 @@ const EventsManagement = () => {
                       <strong>{Number(event.price) > 0 ? `₹${Number(event.price).toLocaleString('en-IN')}` : 'Free'}</strong>
                     </div>
                     <div className="event-card-actions">
-                      <button type="button" onClick={() => openEditModal(event)} aria-label={`Edit ${event.title}`}><Edit2 size={17} /></button>
-                      <button type="button" className="is-danger" onClick={() => setDeleteModal({ open: true, id: event.id, title: event.title })} aria-label={`Delete ${event.title}`}><Trash2 size={17} /></button>
+                      {/* The registration form for this event. Offered only when
+                          registration is handled here: an event that sends people
+                          to a partner site has no form of ours to shape. */}
+                      {mayEdit && !/^https?:\/\//i.test((event.register_url || '').trim()) && (
+                        <button type="button" onClick={() => setFormEvent(event)}
+                          title="Registration form questions"
+                          aria-label={`Registration form for ${event.title}`}><ListChecks size={17} /></button>
+                      )}
+                      {mayEdit && <button type="button" onClick={() => openEditModal(event)} aria-label={`Edit ${event.title}`}><Edit2 size={17} /></button>}
+                      {mayEdit && <button type="button" className="is-danger" onClick={() => setDeleteModal({ open: true, id: event.id, title: event.title })} aria-label={`Delete ${event.title}`}><Trash2 size={17} /></button>}
                     </div>
                   </footer>
                 </article>
@@ -265,7 +331,7 @@ const EventsManagement = () => {
           </section>
 
           <nav className="events-pagination" aria-label="Events pagination">
-            <p>Showing <strong>{visibleEvents.length}</strong> of {events.length} events</p>
+            <p>Showing <strong>{visibleEvents.length}</strong> of {filteredEvents.length} events</p>
             <div>
               <button type="button" onClick={() => setPage((value) => value - 1)} disabled={activePage === 1} aria-label="Previous page"><ChevronLeft size={17} /></button>
               {Array.from({ length: totalPages }, (_, index) => index + 1).map((pageNumber) => (
@@ -290,8 +356,8 @@ const EventsManagement = () => {
             <form onSubmit={handleSubmit}>
               <FormField label="Event Title *" name="title" value={formData.title} onChange={handleChange} placeholder="Geopolitics Live: The Delhi Salon" required />
               <div className="event-form-grid two">
-                <FormField label="Date *" name="date" value={formData.date} onChange={handleChange} placeholder="Jul 05, 2026" required />
-                <FormField label="Time" name="time" value={formData.time} onChange={handleChange} placeholder="6:30 PM" />
+                <FormField label="Date *" name="date" type="date" value={formData.date} onChange={handleChange} required />
+                <FormField label="Time (IST)" name="time" type="time" value={formData.time} onChange={handleChange} />
               </div>
               <div className="event-form-grid two">
                 <FormField label="Category" name="category" value={formData.category} onChange={handleChange} placeholder="Summit / Salon / Meetup" />
@@ -301,17 +367,70 @@ const EventsManagement = () => {
                 <FormField label="City" name="city" value={formData.city} onChange={handleChange} placeholder="New Delhi" />
                 <FormField label="Venue" name="venue" value={formData.venue} onChange={handleChange} placeholder="India Habitat Centre" />
               </div>
+              <EventEditorialFields form={formData} setForm={setFormData} />
               <div className="event-form-grid three">
                 <FormField label="Price (₹)" name="price" type="number" value={formData.price} onChange={handleChange} placeholder="0" />
                 <FormField label="Original price" name="orig_price" type="number" value={formData.orig_price} onChange={handleChange} placeholder="Optional" />
                 <FormField label="Capacity" name="capacity" type="number" value={formData.capacity} onChange={handleChange} placeholder="Optional" />
               </div>
               <ImageUploadField label="Cover Image URL" name="cover_url" value={formData.cover_url} onChange={handleChange} placeholder="https://…" onFile={handleCoverUpload} uploading={uploadingImage} />
-              <FormField label="Registration URL" name="register_url" value={formData.register_url} onChange={handleChange} placeholder="https://…" />
+              {/* Where "Register" goes on tiesverse.com. Internal keeps our own
+                  form (registrants land in this panel); external hands the
+                  visitor to a partner or ticketing site instead. */}
+              <label className="event-field">
+                <span>Registration handled by</span>
+                <select
+                  name="reg_mode"
+                  value={regMode}
+                  onChange={(e) => {
+                    const mode = e.target.value;
+                    setRegMode(mode);
+                    if (mode === 'internal') handleChange({ target: { name: 'register_url', value: '' } });
+                  }}
+                >
+                  <option value="internal">This website — use the built-in registration form</option>
+                  <option value="external">Another website — send visitors to a link</option>
+                </select>
+              </label>
+              {/* Where this event will live, and where its form will be filled
+                  in. Shown while the title is being typed, because the address
+                  comes from the title and is easier to get right now than to
+                  discover later. */}
+              {regMode === 'internal' && formData.title.trim() && (
+                <p style={{ margin: '-6px 0 12px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+                  Registrations are collected here, at{' '}
+                  <strong style={{ color: 'var(--text-main)' }}>
+                    tiesverse.com/events/{toSlug(formData.title)}
+                  </strong>
+                  . Save the event, then use the form button on its card to choose
+                  what the form asks.
+                </p>
+              )}
+              {regMode === 'external' && (
+                <>
+                  <FormField label="External registration URL" name="register_url" value={formData.register_url} onChange={handleChange} placeholder="https://partner-site.com/register" />
+                  <p style={{ margin: '-6px 0 12px', fontSize: 12.5, color: /^https?:\/\//i.test((formData.register_url || '').trim()) ? 'var(--text-muted)' : '#b45309' }}>
+                    {/^https?:\/\//i.test((formData.register_url || '').trim())
+                      ? 'The Register button will open this link in a new tab. No registrations are collected here.'
+                      : 'Enter a full link starting with https:// — without it the built-in form is used.'}
+                  </p>
+                </>
+              )}
               <label className="event-field">
                 <span>Description / Note</span>
                 <textarea name="note" value={formData.note} onChange={handleChange} placeholder="Short blurb shown on the event card." />
               </label>
+              {/* The note is what a search result and a share card will show,
+                  so it is worth seeing that while writing it. */}
+              <SeoCoach
+                kind="event"
+                title={formData.title}
+                description={formData.note}
+                extras={[
+                  { label: 'The date', value: formData.date },
+                  { label: 'The city', value: formData.city },
+                ]}
+              />
               <div className="event-checkboxes">
                 <label><input type="checkbox" name="flagship" checked={formData.flagship} onChange={handleChange} /> Flagship event</label>
                 <label><input type="checkbox" name="past" checked={formData.past} onChange={handleChange} /> Past event</label>
@@ -321,6 +440,38 @@ const EventsManagement = () => {
                 <button type="submit" disabled={loading}>{loading ? 'Saving…' : editingId ? 'Update Event' : 'Publish Event'}</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* The registration form for one event. The same builder the Webinars
+          screen uses — a city event's form is the same thing, filed under
+          event_type 'event' so the two never share questions. */}
+      {formEvent && (
+        <div className="event-modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setFormEvent(null); }}>
+          <div className="event-modal event-form-modal">
+            <header className="event-modal-header">
+              <div>
+                <h2>Registration form</h2>
+                <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-muted)' }}>
+                  {formEvent.title}
+                </p>
+              </div>
+              <button type="button" onClick={() => setFormEvent(null)} aria-label="Close"><X size={20} /></button>
+            </header>
+            <div className="event-modal-body">
+              {/* Where this form is actually filled in, so it can be opened and
+                  checked rather than guessed at. */}
+              <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+                People register at{' '}
+                <a href={`https://tiesverse.com/events/${toSlug(formEvent.title)}`}
+                   target="_blank" rel="noreferrer"
+                   style={{ color: 'var(--primary)', fontWeight: 600 }}>
+                  tiesverse.com/events/{toSlug(formEvent.title)}
+                </a>
+              </p>
+              <FormQuestionsTab item={{ ...formEvent, kind: 'event' }} />
+            </div>
           </div>
         </div>
       )}

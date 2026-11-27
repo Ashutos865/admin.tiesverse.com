@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getOnboardingList, verifyOnboarding, getHRDepartments, getOnboardingDocUrl, initiateOnboarding } from '../../apiClient';
+import { getOnboardingList, verifyOnboarding, getHRDepartments, getOnboardingDocUrl, initiateOnboarding, viewDoc } from '../../apiClient';
 import { ClipboardCheck, CheckCircle, XCircle, Clock, Copy, Eye, Building2, X, UserCheck, RefreshCw } from 'lucide-react';
 
 const STATUS_META = {
@@ -23,6 +23,30 @@ const DocBadge = ({ label, uploaded }) => (
 
 const WEBSITE_URL = (import.meta.env.VITE_WEBSITE_URL || 'https://tiesverse.com');
 
+/* The joining decision, made on this screen. Intern first: everyone starts as
+   one unless HR says otherwise. */
+const ROLE_OPTIONS = [
+    ['intern', 'Intern'],
+    ['member', 'Member'],
+    ['team_lead', 'Team Lead'],
+    ['advisory', 'Advisory'],
+    ['hr', 'HR'],
+    ['contractual', 'Contractual'],
+];
+const ROLE_LABELS = Object.fromEntries(ROLE_OPTIONS);
+const EMPLOYMENT_OPTIONS = ['Intern', 'Full-Time', 'Part-Time', 'Freelance', 'Volunteer'];
+const TERM_OPTIONS = [['1m', '1 month'], ['3m', '3 months'], ['6m', '6 months']];
+
+/* Does the role HR is assigning match what the person applied for? Compared
+   loosely on words, because "Content Writer" is not a portal role — the point
+   is only to notice when HR is assigning something clearly different. */
+const roleLooksDifferent = (appliedFor, employment) => {
+    const a = String(appliedFor || '').toLowerCase();
+    if (!a.trim()) return false;
+    if (employment === 'Intern') return false;      // interning at whatever they applied for
+    return !a.includes(String(employment || '').toLowerCase());
+};
+
 export default function OnboardingManagement() {
     const [submissions, setSubmissions] = useState([]);
     const [departments, setDepartments] = useState([]);
@@ -34,6 +58,13 @@ export default function OnboardingManagement() {
     const [draftDepts, setDraftDepts] = useState([]);
     const [draftNotes, setDraftNotes] = useState('');
     const [copied, setCopied] = useState(false);
+    // The joining decision, made here rather than on a second screen. Everyone
+    // starts as an intern unless HR says otherwise; leaving the access level
+    // blank is what used to drop people into the wrong group silently.
+    const [draftRole, setDraftRole] = useState('intern');
+    const [draftEmployment, setDraftEmployment] = useState('Intern');
+    const [draftTerm, setDraftTerm] = useState('3m');
+    const [roleTouched, setRoleTouched] = useState(false);
 
     const showNotice = (msg, type = 'success') => {
         setNotification({ msg, type });
@@ -86,6 +117,10 @@ export default function OnboardingManagement() {
         setDraftDepts(sub.assigned_departments || []);
         setDraftNotes(sub.hr_notes || '');
         setCopied(false);
+        setDraftRole(sub.portal_role || 'intern');
+        setDraftEmployment(sub.employment_type || (sub.portal_role && sub.portal_role !== 'intern' ? 'Full-Time' : 'Intern'));
+        setDraftTerm(sub.internship_term_days ? String(sub.internship_term_days) : '3m');
+        setRoleTouched(false);
     };
 
     const closeProfile = () => setProfileModal(null);
@@ -109,12 +144,25 @@ export default function OnboardingManagement() {
     const handleVerify = async () => {
         if (!profileModal) return;
         setSaving(true);
-        const res = await verifyOnboarding(profileModal.id, { status: 'verified', assigned_departments: draftDepts, hr_notes: draftNotes });
+        // The access level goes with the verification, so nobody is ever
+        // created without one. Interns also get their term here, which is what
+        // starts the countdown.
+        const payload = {
+            status: 'verified',
+            assigned_departments: draftDepts,
+            hr_notes: draftNotes,
+            portal_role: draftRole,
+            employment_type: draftEmployment,
+        };
+        if (draftRole === 'intern') payload.internship_days = draftTerm;
+        const res = await verifyOnboarding(profileModal.id, payload);
         if (res?.id) {
             setSubmissions(prev => prev.map(s => s.id === res.id ? res : s));
             setProfileModal(res);
-            showNotice('Documents verified and departments assigned!');
-        } else showNotice('Verification failed.', 'error');
+            showNotice(draftRole === 'intern'
+                ? 'Verified. Joining as an intern — the term countdown has started.'
+                : `Verified and joined as ${ROLE_LABELS[draftRole] || draftRole}.`);
+        } else showNotice(res?.error || 'Verification failed.', 'error');
         setSaving(false);
     };
 
@@ -147,7 +195,9 @@ export default function OnboardingManagement() {
     const TABS = ['all', 'pending', 'submitted', 'verified', 'rejected'];
     const TAB_LABELS = { all: 'All', pending: 'Awaiting Docs', submitted: 'Docs Received', verified: 'Verified', rejected: 'Rejected' };
 
-    const allDocsUploaded = profileModal?.has_aadhaar && profileModal?.has_college_id && profileModal?.has_photo;
+    // The college / institute ID is optional, so it does not gate verification:
+    // requiring it would strand anyone who is not currently studying.
+    const allDocsUploaded = profileModal?.has_aadhaar && profileModal?.has_photo;
 
     return (
         <div style={{ padding: '32px 28px', minHeight: '100%' }}>
@@ -202,19 +252,19 @@ export default function OnboardingManagement() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 }}>
                     {filtered.map(sub => {
                         const sm = STATUS_META[sub.status] || STATUS_META.pending;
-                        const docsCount = [sub.has_aadhaar, sub.has_college_id, sub.has_photo].filter(Boolean).length;
+                        const docsCount = [sub.has_aadhaar, sub.has_photo].filter(Boolean).length;
                         return (
                             <button key={sub.id} onClick={() => openProfile(sub)} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 18px', borderRadius: 13, cursor: 'pointer', textAlign: 'left', background: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant)', transition: 'border-color 150ms ease, transform 150ms ease', ':hover': { borderColor: 'var(--primary)' } }}>
                                 {/* Card top */}
                                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
                                     {sub.avatar_url
                                         ? <img src={sub.avatar_url} alt={sub.candidate_name} style={{ width: 44, height: 44, borderRadius: '50%', objectFit: 'cover', flexShrink: 0, border: '1px solid var(--outline-variant)' }} />
-                                        : <div style={{ width: 44, height: 44, borderRadius: '50%', background: 'var(--primary-fixed)', display: 'grid', placeItems: 'center', fontSize: '1rem', fontWeight: 800, color: 'var(--primary)', fontFamily: 'Hanken Grotesk, sans-serif', flexShrink: 0 }}>
+                                        : <div style={{ width: 44, height: 44, borderRadius: '50%', background: 'var(--primary-fixed)', display: 'grid', placeItems: 'center', fontSize: '1rem', fontWeight: 800, color: 'var(--primary)', fontFamily: "'Google Sans', sans-serif", flexShrink: 0 }}>
                                             {sub.candidate_name?.split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase()}
                                         </div>}
                                     <div style={{ flex: 1, minWidth: 0 }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
-                                            <span style={{ color: 'var(--text-main)', fontWeight: 700, fontSize: '0.9375rem', fontFamily: 'Hanken Grotesk, sans-serif', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub.candidate_name}</span>
+                                            <span style={{ color: 'var(--text-main)', fontWeight: 700, fontSize: '0.9375rem', fontFamily: "'Google Sans', sans-serif", overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub.candidate_name}</span>
                                             <span style={{ fontSize: '0.625rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4, background: sm.bg, color: sm.color, textTransform: 'uppercase', letterSpacing: '0.05em', flexShrink: 0 }}>{sm.label}</span>
                                         </div>
                                         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub.candidate_email}</div>
@@ -229,13 +279,13 @@ export default function OnboardingManagement() {
                                 {/* Doc badges */}
                                 <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                                     <DocBadge label="Aadhaar" uploaded={sub.has_aadhaar} />
-                                    <DocBadge label="College ID" uploaded={sub.has_college_id} />
+                                    <DocBadge label="College ID (opt)" uploaded={sub.has_college_id} />
                                     <DocBadge label="Photo" uploaded={sub.has_photo} />
                                 </div>
 
                                 {/* Footer */}
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--outline-variant)', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                    <span>{docsCount}/3 docs {docsCount === 3 ? '✓' : 'received'}</span>
+                                    <span>{docsCount}/2 required docs {docsCount === 2 ? '✓' : 'received'}</span>
                                     <span style={{ color: 'var(--primary)', fontWeight: 700 }}>Open Profile →</span>
                                 </div>
                             </button>
@@ -253,12 +303,12 @@ export default function OnboardingManagement() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '18px 24px', borderBottom: '1px solid var(--outline-variant)', background: 'var(--surface-container-low)', borderRadius: '16px 16px 0 0', flexShrink: 0 }}>
                             {profileModal.avatar_url
                                 ? <img src={profileModal.avatar_url} alt={profileModal.candidate_name} style={{ width: 50, height: 50, borderRadius: '50%', objectFit: 'cover', flexShrink: 0, border: '1px solid var(--outline-variant)' }} />
-                                : <div style={{ width: 50, height: 50, borderRadius: '50%', background: 'var(--primary-fixed)', display: 'grid', placeItems: 'center', fontSize: '1.125rem', fontWeight: 800, color: 'var(--primary)', fontFamily: 'Hanken Grotesk, sans-serif', flexShrink: 0 }}>
+                                : <div style={{ width: 50, height: 50, borderRadius: '50%', background: 'var(--primary-fixed)', display: 'grid', placeItems: 'center', fontSize: '1.125rem', fontWeight: 800, color: 'var(--primary)', fontFamily: "'Google Sans', sans-serif", flexShrink: 0 }}>
                                     {profileModal.candidate_name?.split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase()}
                                 </div>}
                             <div style={{ flex: 1 }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                    <strong style={{ fontSize: '1.0625rem', color: 'var(--text-main)', fontFamily: 'Hanken Grotesk, sans-serif' }}>{profileModal.candidate_name}</strong>
+                                    <strong style={{ fontSize: '1.0625rem', color: 'var(--text-main)', fontFamily: "'Google Sans', sans-serif" }}>{profileModal.candidate_name}</strong>
                                     {(() => { const sm = STATUS_META[profileModal.status] || STATUS_META.pending; return <span style={{ fontSize: '0.625rem', fontWeight: 800, padding: '2px 9px', borderRadius: 4, background: sm.bg, color: sm.color, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{sm.label}</span>; })()}
                                 </div>
                                 <div style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginTop: 2 }}>{profileModal.candidate_email}</div>
@@ -285,7 +335,7 @@ export default function OnboardingManagement() {
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
                                     {[
                                         { key: 'aadhaar',    label: 'Aadhaar Card',  uploaded: profileModal.has_aadhaar },
-                                        { key: 'college_id', label: 'College ID',    uploaded: profileModal.has_college_id },
+                                        { key: 'college_id', label: 'College ID (optional)', uploaded: profileModal.has_college_id },
                                         { key: 'photo',      label: 'Profile Photo', uploaded: profileModal.has_photo },
                                     ].map(({ key, label, uploaded }) => (
                                         <div key={key} style={{ padding: '14px 14px', background: uploaded ? 'color-mix(in srgb, #067a50 5%, var(--surface-container-low))' : 'var(--surface-container-low)', border: `1px solid ${uploaded ? 'color-mix(in srgb, #067a50 18%, transparent)' : 'var(--outline-variant)'}`, borderRadius: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -294,9 +344,19 @@ export default function OnboardingManagement() {
                                                 <span style={{ fontSize: '0.8125rem', fontWeight: 700, color: uploaded ? 'var(--text-main)' : 'var(--text-muted)' }}>{label}</span>
                                             </div>
                                             {uploaded ? (
-                                                <a href={getOnboardingDocUrl(profileModal.id, key)} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)', textDecoration: 'none', padding: '4px 0' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={async () => {
+                                                        // A plain link navigates without the JWT, so the API 401s and
+                                                        // the browser lands on the raw DRF page. Fetch with the token
+                                                        // and open the file itself.
+                                                        const res = await viewDoc(getOnboardingDocUrl(profileModal.id, key));
+                                                        if (res?.error) showNotice(res.error, 'error');
+                                                    }}
+                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)', background: 'none', border: 'none', padding: '4px 0', cursor: 'pointer' }}
+                                                >
                                                     <Eye size={12} /> View Document
-                                                </a>
+                                                </button>
                                             ) : (
                                                 <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Not yet uploaded</span>
                                             )}
@@ -321,6 +381,61 @@ export default function OnboardingManagement() {
                                     <div style={{ padding: '14px', background: 'var(--surface-container-low)', borderRadius: 9, border: '1px solid var(--outline-variant)', color: 'var(--text-muted)', fontSize: '0.875rem' }}>Not yet provided by candidate.</div>
                                 )}
                             </div>
+
+                            {/* Joining as — the decision that used to be made on a
+                                different screen, or not at all. */}
+                            {profileModal.status !== 'verified' && (
+                                <div style={{ border: '1px solid var(--outline-variant)', borderRadius: 10, padding: 14, background: 'var(--surface-container-lowest)' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+                                        <UserCheck size={12} style={{ color: 'var(--text-muted)' }} />
+                                        <div style={{ fontSize: '0.6875rem', color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em' }}>Joining as</div>
+                                    </div>
+
+                                    {profileModal.role_offered && (
+                                        <div style={{ fontSize: '0.8125rem', color: 'var(--text-main)', marginBottom: 10 }}>
+                                            Applied for <strong>{profileModal.role_offered}</strong>
+                                        </div>
+                                    )}
+
+                                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                                        <label style={{ flex: '1 1 150px', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                            Access level
+                                            <select value={draftRole} onChange={(e) => { setDraftRole(e.target.value); setRoleTouched(true); if (e.target.value === 'intern') setDraftEmployment('Intern'); else if (draftEmployment === 'Intern') setDraftEmployment('Full-Time'); }}
+                                                style={{ width: '100%', marginTop: 4, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--outline-variant)', background: 'var(--surface)', color: 'var(--text-main)', font: 'inherit', fontSize: '0.8125rem' }}>
+                                                {ROLE_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                                            </select>
+                                        </label>
+                                        <label style={{ flex: '1 1 150px', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                            Employment type
+                                            <select value={draftEmployment} onChange={(e) => setDraftEmployment(e.target.value)}
+                                                style={{ width: '100%', marginTop: 4, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--outline-variant)', background: 'var(--surface)', color: 'var(--text-main)', font: 'inherit', fontSize: '0.8125rem' }}>
+                                                {EMPLOYMENT_OPTIONS.map((v) => <option key={v} value={v}>{v}</option>)}
+                                            </select>
+                                        </label>
+                                        {draftRole === 'intern' && (
+                                            <label style={{ flex: '1 1 130px', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                                Internship length
+                                                <select value={draftTerm} onChange={(e) => setDraftTerm(e.target.value)}
+                                                    style={{ width: '100%', marginTop: 4, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--outline-variant)', background: 'var(--surface)', color: 'var(--text-main)', font: 'inherit', fontSize: '0.8125rem' }}>
+                                                    {TERM_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                                                </select>
+                                            </label>
+                                        )}
+                                    </div>
+
+                                    {draftRole === 'intern' ? (
+                                        <div style={{ marginTop: 10, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                            Joins as an intern for {TERM_OPTIONS.find(([v]) => v === draftTerm)?.[1] || draftTerm}. The countdown starts today and appears in the Team Directory.
+                                        </div>
+                                    ) : (
+                                        <div style={{ marginTop: 10, fontSize: '0.75rem', fontWeight: 600, color: '#b45309', background: 'rgba(217,119,6,.10)', border: '1px solid rgba(217,119,6,.25)', borderRadius: 8, padding: '8px 10px' }}>
+                                            Not joining as an intern. They will be created as {ROLE_LABELS[draftRole]} ({draftEmployment}) with no internship countdown.
+                                            {roleLooksDifferent(profileModal.role_offered, draftEmployment) && profileModal.role_offered
+                                                ? ` They applied for “${profileModal.role_offered}”.` : ''}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
 
                             {/* Assign Departments */}
                             <div>
@@ -373,7 +488,7 @@ export default function OnboardingManagement() {
                             )}
                             {profileModal.status !== 'verified' && (
                                 <button onClick={handleVerify} disabled={saving || !allDocsUploaded} style={{ flex: 2, minHeight: 40, minWidth: 120, background: allDocsUploaded ? 'color-mix(in srgb, #067a50 12%, transparent)' : 'var(--surface-container)', border: `1px solid ${allDocsUploaded ? 'color-mix(in srgb, #067a50 25%, transparent)' : 'var(--outline-variant)'}`, borderRadius: 8, color: allDocsUploaded ? '#067a50' : 'var(--text-muted)', fontWeight: 700, fontSize: '0.875rem', cursor: (saving || !allDocsUploaded) ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, opacity: !allDocsUploaded ? 0.6 : 1 }}>
-                                    <CheckCircle size={13} /> {allDocsUploaded ? 'Verify & Assign Departments' : 'All 3 docs needed to verify'}
+                                    <CheckCircle size={13} /> {allDocsUploaded ? 'Verify & Assign Departments' : 'Aadhaar + photo needed to verify'}
                                 </button>
                             )}
                             {profileModal.status === 'verified' && (

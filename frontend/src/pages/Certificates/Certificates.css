@@ -13,7 +13,7 @@
   border-radius: 0;
   background: #f8f9ff;
   color: #0b1c30;
-  font-family: 'Hanken Grotesk', Inter, system-ui, sans-serif;
+  font-family: 'Google Sans', Inter, system-ui, sans-serif;
 }
 
 .certificate-editor-toolbar {
@@ -53,7 +53,7 @@
   border: 0;
   background: transparent;
   color: #0b1c30;
-  font-family: 'Hanken Grotesk', Inter, system-ui, sans-serif;
+  font-family: 'Google Sans', Inter, system-ui, sans-serif;
   font-size: 18px;
   font-weight: 800;
   letter-spacing: -0.02em;
@@ -121,7 +121,7 @@
   padding: 16px;
   border-bottom: 1px solid #c7c4d8;
   color: #0b1c30;
-  font-family: 'Hanken Grotesk', Inter, system-ui, sans-serif;
+  font-family: 'Google Sans', Inter, system-ui, sans-serif;
   font-size: 12px;
   font-weight: 900;
   letter-spacing: 0.08em;
@@ -345,7 +345,7 @@
 
 .certificate-properties-heading strong,
 .certificate-variable-list header strong {
-  font-family: 'Hanken Grotesk', Inter, system-ui, sans-serif;
+  font-family: 'Google Sans', Inter, system-ui, sans-serif;
   font-size: 18px;
   letter-spacing: -0.02em;
   text-transform: capitalize;
@@ -366,7 +366,7 @@
   border-radius: 10px;
   background: #f8f9ff;
   color: #0b1c30;
-  font-family: 'Hanken Grotesk', Inter, system-ui, sans-serif;
+  font-family: 'Google Sans', Inter, system-ui, sans-serif;
 }
 
 .certificate-format-buttons button {
@@ -401,7 +401,7 @@
   display: block;
   margin-bottom: 5px;
   color: var(--primary);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -411,7 +411,7 @@
 .certificate-page-header h1 {
   margin: 0;
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 34px;
   letter-spacing: -0.035em;
 }
@@ -433,7 +433,7 @@
   border-radius: 999px;
   background: rgba(6, 122, 80, 0.06);
   color: #067a50;
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   font-weight: 700;
   text-transform: uppercase;
@@ -478,7 +478,7 @@
 
 .certificate-upload-zone strong {
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 17px;
 }
 
@@ -515,7 +515,7 @@
 .certificate-section-heading h2 {
   margin: 0;
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 21px;
 }
 
@@ -589,7 +589,7 @@
   overflow: hidden;
   margin: 0;
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 17px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -608,7 +608,7 @@
 
 .certificate-template-main small {
   margin-top: 13px;
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
 }
 
@@ -684,7 +684,7 @@
 .certificate-backend-note {
   margin: 22px 0 0;
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   text-align: right;
 }
@@ -875,7 +875,7 @@
 .certificate-page-sidebar h2 {
   margin: 0 4px 11px;
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1110,7 +1110,7 @@
 .certificate-field > span,
 .certificate-color-fields label span {
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -1138,7 +1138,7 @@
 
 .certificate-field textarea.is-code {
   min-height: 260px;
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 9px;
 }
 
@@ -1329,7 +1329,7 @@
 .certificate-generator-title h2 {
   margin: 0;
   color: var(--text-main);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 17px;
 }
 
@@ -1462,7 +1462,7 @@
 
 .certificate-email-preview > span {
   color: var(--text-muted);
-  font-family: 'Hanken Grotesk', sans-serif;
+  font-family: 'Google Sans', sans-serif;
   font-size: 8px;
   font-weight: 700;
   text-transform: uppercase;
@@ -1734,7 +1734,7 @@
   border: 0;
   background: transparent;
   color: #0b1c30;
-  font-family: 'Hanken Grotesk', Inter, system-ui, sans-serif;
+  font-family: 'Google Sans', Inter, system-ui, sans-serif;
   font-size: 18px;
   font-weight: 800;
   letter-spacing: -0.02em;
@@ -1760,7 +1760,7 @@
   padding: 16px;
   border-bottom: 1px solid #c7c4d8;
   color: #0b1c30;
-  font-family: 'Hanken Grotesk', Inter, system-ui, sans-serif;
+  font-family: 'Google Sans', Inter, system-ui, sans-serif;
   font-size: 12px;
   font-weight: 900;
   letter-spacing: 0.08em;
@@ -1871,4 +1871,387 @@
   margin: 16px;
   border-radius: 10px;
   background: #e5eeff;
+}
+
+
+/* ── Text objects (Slides model): the text is the thing, not a box ─────────── */
+.certificate-overlay.is-text-object {
+  white-space: pre;
+  overflow: visible;
+  align-items: flex-start;
+}
+
+.certificate-overlay.is-text-object.is-selected {
+  outline: 1px dashed #fe7a00;
+  outline-offset: 0;
+  background-color: transparent !important;
+  box-shadow: none;
+}
+
+/* The old single corner square is replaced by real handles. */
+.certificate-overlay.is-selected::after {
+  content: none;
+}
+
+.certificate-overlay.is-editing {
+  cursor: text;
+  outline: 1px solid #fe7a00;
+  caret-color: #fe7a00;
+}
+
+.certificate-overlay.is-editing:focus {
+  outline: 1px solid #fe7a00;
+}
+
+.certificate-overlay.is-locked {
+  cursor: default;
+}
+
+.cert-handle {
+  position: absolute;
+  z-index: 5;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid #fe7a00;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(11, 28, 48, 0.25);
+}
+
+.cert-handle.nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.cert-handle.ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.cert-handle.sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.cert-handle.se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.cert-handle.w { left: -5px; top: 50%; margin-top: -5px; cursor: ew-resize; border-radius: 999px; }
+.cert-handle.e { right: -5px; top: 50%; margin-top: -5px; cursor: ew-resize; border-radius: 999px; }
+
+.cert-guide {
+  position: absolute;
+  z-index: 40;
+  background: #fe7a00;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.cert-guide.v { top: 0; bottom: 0; width: 1px; }
+.cert-guide.h { left: 0; right: 0; height: 1px; }
+
+.cert-fit-badge {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  top: 100%;
+  transform: translate(-50%, 6px);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #0b1c30;
+  color: #ffffff;
+  font: 700 10px/1 system-ui, sans-serif;
+  letter-spacing: 0;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.cert-fit-badge.is-bad {
+  background: #b91c1c;
+}
+
+.certificate-overlay.is-qr {
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed #6b7280;
+  background: rgba(255, 255, 255, 0.6) !important;
+  color: #374151;
+}
+
+.certificate-overlay.is-qr svg {
+  width: 60%;
+  height: 60%;
+}
+
+.certificate-pdf-canvas.is-placing,
+.certificate-pdf-canvas.is-placing .certificate-overlay {
+  cursor: crosshair;
+}
+
+.cert-placing-hint {
+  position: sticky;
+  z-index: 24;
+  top: 66px;
+  justify-self: center;
+  margin: -8px 0 14px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #0b1c30;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 8px 20px rgba(11, 28, 48, 0.2);
+}
+
+.certificate-floating-tools button.is-active {
+  color: #fe7a00;
+  background: rgba(254, 122, 0, 0.1);
+}
+
+.certificate-floating-tools button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.certificate-position-buttons {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.cert-meta-line {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-muted, #6b7280);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.cert-stepper {
+  display: grid;
+  grid-template-columns: 28px 1fr 28px;
+  align-items: stretch;
+}
+
+.cert-stepper button {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--outline-variant, #c7c4d8);
+  background: transparent;
+  color: var(--text-muted, #6b7280);
+  cursor: pointer;
+}
+
+.cert-stepper button:first-child { border-radius: 8px 0 0 8px; border-right: 0; }
+.cert-stepper button:last-child { border-radius: 0 8px 8px 0; border-left: 0; }
+.cert-stepper button svg { width: 12px; height: 12px; }
+.cert-stepper input { border-radius: 0 !important; text-align: center; }
+
+.cert-editable {
+  display: block;
+  min-width: 1ch;
+  width: 100%;
+  outline: none;
+  white-space: pre;
+}
+
+.cert-text-line {
+  display: block;
+  width: 100%;
+  text-align: inherit;
+}
+
+/* ── Batch fit report (Generate page): what the fit rule will do to each row ── */
+.certificate-fit-report {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid #c7c4d8;
+  border-radius: 12px;
+  background: #f8fafc;
+  font-size: 12.5px;
+}
+
+.certificate-fit-report.is-ok { border-color: #bbf7d0; background: #f0fdf4; }
+.certificate-fit-report.is-warn { border-color: #fde68a; background: #fffbeb; }
+.certificate-fit-report.is-bad { border-color: #fecaca; background: #fef2f2; }
+
+.certificate-fit-summary {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.certificate-fit-summary svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+.certificate-fit-report.is-ok .certificate-fit-summary svg { color: #16a34a; }
+.certificate-fit-report.is-warn .certificate-fit-summary svg { color: #d97706; }
+.certificate-fit-report.is-bad .certificate-fit-summary svg { color: #b91c1c; }
+.certificate-fit-summary strong { display: block; font-size: 13px; color: #0b1c30; }
+.certificate-fit-summary span { display: block; margin-top: 2px; color: #4b5563; line-height: 1.45; }
+
+.certificate-fit-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.certificate-fit-list li {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 2fr auto;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.7);
+  color: #374151;
+}
+
+.certificate-fit-list li.is-bad { color: #991b1b; background: rgba(254, 226, 226, 0.6); }
+.certificate-fit-list li.certificate-fit-more { display: block; color: #6b7280; background: transparent; }
+.certificate-fit-row { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.certificate-fit-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.certificate-fit-size { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+
+/* ── Import review: what a design PDF's placeholders became ─────────────── */
+.certificate-import-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(11, 28, 48, 0.45);
+  backdrop-filter: blur(4px);
+}
+
+.certificate-import-review {
+  width: min(640px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  display: grid;
+  gap: 14px;
+  padding: 22px 24px;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 30px 80px rgba(11, 28, 48, 0.3);
+}
+
+.certificate-import-review header strong { display: block; font-size: 16px; color: #0b1c30; }
+.certificate-import-review header span { display: block; margin-top: 4px; font-size: 12.5px; line-height: 1.5; color: #4b5563; }
+
+.certificate-import-fields {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.certificate-import-fields li {
+  display: grid;
+  grid-template-columns: minmax(120px, auto) 1fr;
+  gap: 2px 12px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+.certificate-import-fields code { font-weight: 700; color: #fe7a00; }
+.certificate-import-fields span { color: #374151; }
+.certificate-import-fields em { grid-column: 1 / -1; font-style: normal; color: #6b7280; font-size: 11.5px; }
+.certificate-import-fields b.is-missing { grid-column: 1 / -1; font-weight: 700; color: #b45309; font-size: 11.5px; }
+
+.certificate-import-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #78350f;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.certificate-import-review footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Import review: choose fields from the design's own text lines */
+.certificate-import-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  max-height: 42vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.certificate-import-lines li {
+  display: grid;
+  grid-template-columns: 22px 1fr minmax(130px, auto);
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 12px;
+}
+
+.certificate-import-lines li.is-field { border-color: #fed7aa; background: #fff7ed; }
+.certificate-import-lines li input[type="checkbox"] { width: 16px; height: 16px; margin: 0; }
+.certificate-import-lines .certificate-import-line-text { display: grid; gap: 1px; min-width: 0; }
+.certificate-import-lines .certificate-import-line-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #0b1c30; font-weight: 600; }
+.certificate-import-lines .certificate-import-line-text small { color: #6b7280; font-size: 10.5px; }
+.certificate-import-lines select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid #c7c4d8;
+  border-radius: 8px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 12px;
+}
+.certificate-import-lines select:disabled { opacity: 0.45; }
+.certificate-import-hint { margin: 0; font-size: 12px; color: #4b5563; line-height: 1.5; }
+
+.certificate-import-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.certificate-import-tools small {
+  flex: 1 1 100%;
+  color: #6b7280;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.certificate-import-note.is-ok {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #14532d;
+}
+
+.certificate-import-standin {
+  display: grid;
+  grid-template-columns: 1fr minmax(180px, auto);
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.certificate-import-standin select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 12px;
+}
+
+.cert-text-row {
+  display: block;
+  white-space: pre;
+  min-height: 1em;
+}
+
+.cert-fit-badge.is-info {
+  background: #1d4ed8;
 }

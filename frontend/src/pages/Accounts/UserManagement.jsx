@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useContext } from 'react';
 import axios from 'axios';
+import { Link } from 'react-router-dom';
 import { AuthContext } from '../../context/AuthContext';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
@@ -124,10 +125,13 @@ const UserManagement = () => {
     <div>
       <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h1 className="page-title">User & Staff Management</h1>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <Link className="btn" to="/wordpress/users"><UserIcon size={18} /> Authors</Link>
         <button className="btn btn-primary" onClick={() => handleOpenModal()}>
           <Plus size={18} />
           Add User
         </button>
+        </div>
       </div>
 
       <div className="card">

@@ -54,7 +54,7 @@ class Command(BaseCommand):
                 if send_email and not dry and m.candidate_email:
                     try:
                         send_email(
-                            to=m.candidate_email,
+                            to=m.candidate_email, career_related=True,
                             subject=f'[Project] "{p.title}" is due {when}',
                             html_body=(f"<p>Hi {m.candidate_name},</p>"
                                        f"<p>The project <strong>{p.title}</strong> is due {when} ({p.deadline}).</p>"

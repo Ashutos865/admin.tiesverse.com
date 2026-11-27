@@ -587,6 +587,21 @@ class ProjectNotificationViewSet(viewsets.ModelViewSet):
             return ProjectNotification.objects.none()
         return ProjectNotification.objects.filter(recipient=me).exclude(text='')
 
+    def list(self, request, *args, **kwargs):
+        # The bell polls this endpoint all day and the answer is usually
+        # unchanged. Two cheap aggregates make a fingerprint: a new
+        # notification changes the max id, a read changes the unread count.
+        # Matching fingerprint -> empty 304, no serialization, no list query.
+        from django.db.models import Count, Max, Q
+        agg = self.get_queryset().aggregate(
+            m=Max('id'), u=Count('id', filter=Q(is_read=False)))
+        etag = f'"{agg["m"] or 0}-{agg["u"] or 0}"'
+        if request.headers.get('If-None-Match') == etag:
+            return Response(status=304, headers={'ETag': etag})
+        resp = super().list(request, *args, **kwargs)
+        resp['ETag'] = etag
+        return resp
+
     @action(detail=False, methods=['post'], url_path='mark-read')
     def mark_read(self, request):
         me = _current_member(request.user)

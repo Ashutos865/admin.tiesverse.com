@@ -1,0 +1,113 @@
+.wp-article-editor-layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.wp-article-editor-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.wp-article-editor-layout--expanded .wp-article-editor-form {
+  flex-basis: 50%;
+}
+
+.wp-article-preview-pane {
+  display: flex;
+  flex: 1 1 50%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--outline-variant);
+  background: var(--surface-container-low);
+}
+
+.wp-article-preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 16px;
+  color: var(--text-main);
+  border-bottom: 1px solid var(--outline-variant);
+  font-size: 13px;
+}
+
+.wp-article-preview-modes {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 6px;
+}
+
+.wp-article-preview-modes button {
+  display: grid;
+  width: 32px;
+  height: 28px;
+  place-items: center;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.wp-article-preview-modes button[aria-pressed="true"] {
+  color: var(--text-main);
+  background: var(--surface);
+}
+
+.wp-article-preview-stage {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  align-items: flex-start;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.wp-article-preview-frame-holder {
+  position: relative;
+  flex: none;
+}
+
+.wp-article-preview-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+  border: 1px solid var(--outline-variant);
+  background: #fff;
+}
+
+@media (max-width: 1100px) {
+  .wp-article-editor-layout--expanded .wp-article-editor-form {
+    flex-basis: 100%;
+  }
+
+  .wp-article-editor-layout--expanded .wp-article-preview-pane {
+    display: none;
+  }
+
+  .wp-article-editor-layout--mobile-preview .wp-article-editor-form {
+    display: none;
+  }
+
+  .wp-article-editor-layout--mobile-preview .wp-article-preview-pane {
+    display: flex;
+  }
+
+  .wp-article-preview-stage {
+    padding: 8px;
+  }
+}
