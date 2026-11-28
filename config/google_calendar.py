@@ -158,7 +158,7 @@ def create_event(*, summary, description, start_iso, duration_min, attendees,
 
 
 def create_interview_event(*, summary, description, start_iso, duration_min, attendees,
-                           send_updates='all'):
+                           send_updates='all', meet_uri=None):
     """Interview scheduling — guests (candidate/interviewer) may see each other.
 
     `send_updates='none'` keeps Google quiet so the candidate can be told by us
@@ -171,11 +171,11 @@ def create_interview_event(*, summary, description, start_iso, duration_min, att
         summary=summary, description=description, start_iso=start_iso,
         duration_min=duration_min, attendees=attendees,
         guests_can_see_other_guests=True, request_id_prefix='ties-int',
-        send_updates=send_updates,
+        send_updates=send_updates, meet_uri=meet_uri,
     )
 
 
-def reschedule_event(*, event_id, start_iso, duration_min=None, send_updates='none'):
+def reschedule_event(*, event_id, start_iso, duration_min=None, send_updates='none', meet_uri=None, attendees=None):
     """Move an existing interview to a new time, keeping the SAME Meet link.
 
     Patching the event rather than recreating it is the point: the joining link
@@ -208,14 +208,19 @@ def reschedule_event(*, event_id, start_iso, duration_min=None, send_updates='no
             minutes = 30
     end = start + datetime.timedelta(minutes=minutes)
 
+    changes = {'start': {'dateTime': start.isoformat(), 'timeZone': tz},
+               'end': {'dateTime': end.isoformat(), 'timeZone': tz}}
+    if meet_uri:
+        changes['location'] = meet_uri
+    if attendees is not None:
+        changes['attendees'] = [{'email': email} for email in attendees if email]
     updated = svc.events().patch(
         calendarId='primary', eventId=event_id,
-        body={'start': {'dateTime': start.isoformat(), 'timeZone': tz},
-              'end': {'dateTime': end.isoformat(), 'timeZone': tz}},
+        body=changes,
         sendUpdates=send_updates,
     ).execute()
 
-    meet = ''
+    meet = meet_uri or ''
     for ep in (updated.get('conferenceData', {}).get('entryPoints') or []):
         if ep.get('entryPointType') == 'video':
             meet = ep.get('uri', '')

@@ -5,7 +5,7 @@ from .cert_slot_views import (
     CertificateSlotCheckView, CertificateSlotListView, CertificateSlotUpdateView,
 )
 from .views import (
-    form_response_stage, form_response_interview,
+    form_response_stage, form_response_interview, form_response_interview_host,
     panel_portal_access, panel_portal_access_detail,
                     panel_form_shares)
 from rest_framework.routers import DefaultRouter
@@ -77,6 +77,8 @@ urlpatterns = [
          name='form-response-stage'),
     path('form-responses/<int:pk>/interview/', form_response_interview,
          name='form-response-interview'),
+    path('form-responses/<int:pk>/interview/host/', form_response_interview_host,
+         name='form-response-interview-host'),
     path('forms/public/<str:token>/', public_form_view, name='public-form'),
     path('forms/public/<str:token>/submit/', public_form_submit, name='public-form-submit'),
     path('forms/public/<str:token>/edit/<str:edit_token>/', public_form_response_edit, name='public-form-edit'),

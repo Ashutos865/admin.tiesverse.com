@@ -3,7 +3,7 @@ import { jsPDF } from 'jspdf';
 import { Plus, Edit2, Trash2, ToggleLeft, ToggleRight, ChevronRight } from 'lucide-react';
 import {
   getPositions, createPosition, updatePosition, deletePosition,
-  getCandidates, updateCandidateStatus, scheduleInterview, sendOffer,
+  getCandidates, updateCandidateStatus, scheduleInterview, rescheduleInterview, joinInterviewAsHost, sendOffer,
   getFormGates, updateFormGates,
 } from '../../apiClient';
 
@@ -187,7 +187,8 @@ export function ApplicationTracker() {
   const saveSchedule = async () => {
     if (!schedForm.interview_at) { setSchedMsg('Pick a date and time.'); return; }
     setSchedBusy(true); setSchedMsg('');
-    const res = await scheduleInterview(sched.id, {
+    const existing = Boolean(sched.calendar_event_id && sched.meeting_link);
+    const res = await (existing ? rescheduleInterview : scheduleInterview)(sched.id, {
       interview_at: schedForm.interview_at,
       interviewer: schedForm.interviewer,
       interviewer_email: schedForm.interviewer_email,
@@ -195,7 +196,7 @@ export function ApplicationTracker() {
       interview_status: 'Interview Scheduled',
     });
     setSchedBusy(false);
-    if (res?.status === 'scheduled') {
+    if (res?.status === 'scheduled' || res?.status === 'rescheduled') {
       setCandidates((prev) => prev.map((x) => (x.id === sched.id ? {
         ...x, interview_status: 'Interview Scheduled', interview_at: res.interview_at,
         meeting_link: res.meet_link, interviewer: schedForm.interviewer, interviewer_email: schedForm.interviewer_email,
@@ -242,7 +243,12 @@ export function ApplicationTracker() {
                         <div style={{ fontSize: '12px' }}>
                           <div style={{ fontWeight: 600 }}>{fmtDateTime(c.interview_at)}</div>
                           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2 }}>
-                            {c.meeting_link && <a href={c.meeting_link} target="_blank" rel="noreferrer" style={{ color: 'var(--primary)', fontWeight: 600 }}>Meet ↗</a>}
+                            {c.meeting_link && <a href={c.meeting_link} target="_blank" rel="noreferrer" style={{ color: 'var(--primary)', fontWeight: 600 }}>Ties Meet ↗</a>}
+                            {c.meeting_link?.includes('/interview/') && <button type="button" onClick={async () => {
+                              const result = await joinInterviewAsHost(c.id);
+                              if (result?.launch_url) window.location.assign(result.launch_url);
+                              else window.alert(result?.error || 'Only listed interviewers can host.');
+                            }}>Host interview</button>}
                             <button onClick={() => openSched(c)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', textDecoration: 'underline', padding: 0 }}>Reschedule</button>
                           </div>
                         </div>

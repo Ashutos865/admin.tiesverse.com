@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CalendarClock, Check, Video, Copy, Pencil } from 'lucide-react';
-import { setFormResponseStage, scheduleFormResponseInterview } from '../../apiClient';
+import { setFormResponseStage, scheduleFormResponseInterview, joinFormResponseInterviewAsHost } from '../../apiClient';
 import useIsMobile from '../../hooks/useIsMobile';
 
 /* The decision column beside an application.
@@ -123,8 +123,13 @@ export default function ApplicantPanel({ response, onChanged, interviewTemplateK
             {response.interview_link && (
               <div style={S.linkRow}>
                 <a href={response.interview_link} target="_blank" rel="noreferrer" style={S.link}>
-                  <Video size={13} /> Join link
+                  <Video size={13} /> Ties Meet link
                 </a>
+                {response.interview_link.includes('/interview/') && <button type="button" style={S.copyBtn} title="Join as interviewer" onClick={async () => {
+                  const result = await joinFormResponseInterviewAsHost(response.id);
+                  if (result?.launch_url) window.location.assign(result.launch_url);
+                  else setErr(result?.error || 'Only listed interviewers can host.');
+                }}>Host</button>}
                 <button type="button" style={S.copyBtn} onClick={copyLink} title="Copy the link">
                   {copied ? <Check size={12} /> : <Copy size={12} />}
                 </button>

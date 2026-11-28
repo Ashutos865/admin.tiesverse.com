@@ -522,6 +522,8 @@ GOOGLE_OAUTH_CLIENT_ID = os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')
 GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')
 GOOGLE_OAUTH_REFRESH_TOKEN = os.environ.get('GOOGLE_OAUTH_REFRESH_TOKEN', '')
 GOOGLE_CAL_TIMEZONE = os.environ.get('GOOGLE_CAL_TIMEZONE', 'Asia/Kolkata')
+TIES_MEET_BASE_URL = os.environ.get('TIES_MEET_BASE_URL', 'https://meet.tiesverse.com')
+TIES_MEET_INTEGRATION_KEY = os.environ.get('TIES_MEET_INTEGRATION_KEY', '')
 
 # Where uploaded invoices land in that account's Drive. The folder is created on
 # first use and its id cached here for the life of the process; setting the id

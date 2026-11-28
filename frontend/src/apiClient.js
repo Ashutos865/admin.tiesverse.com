@@ -370,6 +370,7 @@ export const addCandidateRemark = (id, data) => adminFetch(`/api/career/enrollme
 export const updateCandidateRemark = (id, remarkId, data) => adminFetch(`/api/career/enrollments/${id}/remarks/${remarkId}`, 'PATCH', data);
 export const deleteCandidateRemark = (id, remarkId) => adminFetch(`/api/career/enrollments/${id}/remarks/${remarkId}`, 'DELETE');
 export const scheduleInterview = (id, data) => adminFetch(`/api/career/enrollments/${id}/schedule_interview`, 'POST', data);
+export const joinInterviewAsHost = (id) => adminFetch(`/api/career/enrollments/${id}/join-interview-as-host`, 'POST', {});
 /* Moves an interview KEEPING the same Meet link — the link a candidate already
    has stays valid. Scheduling again would mint a new one. */
 export const rescheduleInterview = (id, data) => adminFetch(`/api/career/enrollments/${id}/reschedule-interview`, 'POST', data);
@@ -766,6 +767,8 @@ export const setFormResponseStage = (id, data) =>
     adminFetch(`/api/career/form-responses/${id}/stage/`, 'POST', data);
 export const scheduleFormResponseInterview = (id, data) =>
     adminFetch(`/api/career/form-responses/${id}/interview/`, 'POST', data);
+export const joinFormResponseInterviewAsHost = (id) =>
+    adminFetch(`/api/career/form-responses/${id}/interview/host/`, 'POST', {});
 export const getFormPortalShares = (id) => adminFetch(`/api/career/forms/${id}/portal-shares/`);
 export const addFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'POST', { email });
 export const removeFormPortalShare = (id, email) => adminFetch(`/api/career/forms/${id}/portal-shares/`, 'DELETE', { email });

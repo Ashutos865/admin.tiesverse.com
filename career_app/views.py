@@ -2,6 +2,7 @@ import secrets
 import string
 
 from django.contrib.auth.models import User, Group
+from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpResponse, Http404
 from django.db import transaction
@@ -480,6 +481,29 @@ class InterviewMailMixin:
                     out.append(em)
         return out
 
+    @action(detail=True, methods=['post'], url_path='join-interview-as-host', permission_classes=[IsAuthenticated])
+    def join_interview_as_host(self, request, pk=None):
+        """Exchange the signed-in interviewer's email for a short-lived host ticket."""
+        from config import ties_meet_interviews
+
+        candidates = cloudflare_proxy.get_candidates()
+        if candidates is None:
+            return Response({'error': 'Candidate tracker unavailable.'}, status=503)
+        cand = next((c for c in candidates if str(c.get('id')) == str(pk)), None)
+        if not cand or not str(cand.get('meeting_link') or '').startswith(
+                settings.TIES_MEET_BASE_URL.rstrip('/') + '/interview/'):
+            return Response({'error': 'Ties Meet interview not found.'}, status=404)
+        email = (getattr(request.user, 'email', '') or '').strip().lower()
+        panel = [e.strip() for e in str(cand.get('interviewer_email') or '').split(',') if e.strip()]
+        if email not in {e.lower() for e in panel}:
+            return Response({'error': 'Only listed interviewers can host.'}, status=403)
+        try:
+            url = ties_meet_interviews.host_launch('candidate', pk, email,
+                request.user.get_full_name() or email, panel)
+        except Exception:
+            return Response({'error': 'Could not open the host session. Try again.'}, status=502)
+        return Response({'launch_url': url})
+
     @action(detail=True, methods=['post'], url_path='send-interview-link')
     def send_interview_link(self, request, pk=None):
         """Email the joining link, from Tiesverse rather than from Google."""
@@ -567,6 +591,15 @@ class InterviewMailMixin:
         previous_at = str(cand.get('interview_at') or '')
         meet_link = str(cand.get('meeting_link') or '')
         duration = int(request.data.get('duration_min') or 30)
+        from config import ties_meet_interviews
+        ties_link = meet_link.startswith(settings.TIES_MEET_BASE_URL.rstrip('/') + '/interview/')
+        if ties_link:
+            try:
+                ties_meet_interviews.reschedule_interview('candidate', pk,
+                    f"Tiesverse Interview — {cand.get('first_name', '')} {cand.get('last_name', '')}",
+                    new_at, duration, 'Career interview')
+            except (RuntimeError, ValueError) as exc:
+                return Response({'error': f'Could not move the Ties Meet interview: {exc}'}, status=502)
         notify = str(request.data.get('notify', 'true')).lower() not in ('false', '0', 'no')
 
         note = ''
@@ -577,11 +610,11 @@ class InterviewMailMixin:
                     duration_min=request.data.get('duration_min'),
                     # 'all': Google tells every attendee the time moved and
                     # updates the event already sitting on their calendars.
-                    send_updates='all')
+                    send_updates='all', meet_uri=meet_link if ties_link else None)
             except Exception as exc:  # noqa: BLE001
                 return Response({'error': f'Could not move the calendar event: {exc}'}, status=502)
             if res:
-                meet_link = res.get('meet_link') or meet_link
+                meet_link = meet_link if ties_link else (res.get('meet_link') or meet_link)
                 previous_at = res.get('previous_start') or previous_at
         else:
             note = ('No calendar event to move, so only the saved time changed. '
@@ -812,9 +845,7 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
 
     @action(detail=True, methods=['post'])
     def schedule_interview(self, request, pk=None):
-        """Create a Google Calendar event + Meet link for a candidate's interview,
-        email the invite, and save the details. Works without Google configured
-        (saves the date, skips the Meet link)."""
+        """Book a Calendar event with a Ties Meet interview link."""
         from config import google_calendar
 
         candidates = cloudflare_proxy.get_candidates()
@@ -844,14 +875,26 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
         cand_email = str(cand.get('email') or '').strip()
         role = cand.get('roles') or cand.get('department') or ''
 
-        meet_link, event_id, note = '', '', ''
+        from config import ties_meet_interviews
+        if cand.get('calendar_event_id'):
+            return Response({'error': 'This interview is already booked. Use Reschedule.'}, status=409)
+        if not google_calendar.is_configured():
+            return Response({'error': 'Google Calendar is not configured. Ask an administrator to connect it before scheduling.'}, status=503)
+        try:
+            meet_link = ties_meet_interviews.create_interview(
+                'candidate', pk, f'Tiesverse Interview — {cand_name or cand_email} ({role})',
+                interview_at, duration, f'Interview for {role}', interviewer_emails)
+        except (RuntimeError, ValueError) as exc:
+            return Response({'error': str(exc)}, status=502)
+        event_id, note = '', ''
         if google_calendar.is_configured():
             try:
                 res = google_calendar.create_interview_event(
                     summary=f"Tiesverse Interview — {cand_name or cand_email} ({role})",
-                    description=f"Interview for {role}.\nCandidate: {cand_name} <{cand_email}>",
+                    description=f"Interview for {role}.\nCandidate: {cand_name} <{cand_email}>\nInterviewers: open this interview from Tiesverse Admin to receive host controls.",
                     start_iso=interview_at,
                     duration_min=duration,
+                    meet_uri=meet_link,
                     attendees=[cand_email, *interviewer_emails,
                                *([_b] if (_b := (getattr(request.user, 'email', '') or '').strip())
                                  and _b.lower() not in {e.lower() for e in [cand_email, *interviewer_emails]}
@@ -864,12 +907,10 @@ class EnrollmentViewSet(InterviewMailMixin, viewsets.ViewSet):
                 meet_link, event_id = res['meet_link'], res['event_id']
             except Exception as exc:  # noqa: BLE001
                 return Response({'error': f'Could not create the calendar event: {exc}'}, status=502)
-        else:
-            note = 'Google Calendar is not configured, so no Meet link or invite was sent — the date was saved.'
 
         ok = cloudflare_proxy.set_interview(
             row_id=pk, interview_at=interview_at, meeting_link=meet_link,
-            calendar_event_id=event_id, interviewer_email=interviewer_email,
+            calendar_event_id=event_id, interviewer_email=','.join(interviewer_emails),
             interview_status=status_label, interviewer=interviewer,
         )
         if not ok:
@@ -5059,13 +5100,7 @@ def form_response_stage(request, pk):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def form_response_interview(request, pk):
-    """Book an interview for a form response: calendar event, Meet link, email.
-
-    Deliberately the SAME path the candidate pipeline already uses — one way
-    interviews get booked in this system, not two that drift apart. Works with
-    Google unconfigured too: the time is saved and the invite is skipped,
-    rather than the whole action failing.
-    """
+    """Book a form response interview in Calendar with a Ties Meet link."""
     from config import google_calendar
 
     denied = _perm_denied(request, 'add_onboardingsubmission')
@@ -5074,6 +5109,8 @@ def form_response_interview(request, pk):
     resp = FormResponse.objects.filter(pk=pk).select_related('form').first()
     if resp is None:
         return Response({'error': 'No such response.'}, status=404)
+    if not google_calendar.is_configured():
+        return Response({'error': 'Google Calendar is not configured. Ask an administrator to connect it before scheduling.'}, status=503)
 
     when = str(request.data.get('interview_at') or '').strip()   # YYYY-MM-DDTHH:MM
     if not when:
@@ -5082,9 +5119,18 @@ def form_response_interview(request, pk):
     interviewer = str(request.data.get('interviewer') or '').strip()[:255]
     emails = [e.strip() for e in str(request.data.get('interviewer_email') or '').split(',')
               if e.strip()]
-    # The person BOOKING joins the event automatically. Without this the event
-    # existed only on the connected service calendar (plus the candidate's),
-    # and HR reported interviews "not sitting in the calendar" — theirs.
+    host_emails = list(dict.fromkeys(e.lower() for e in emails))
+    if not host_emails:
+        return Response({'error': 'Add at least one interviewer email to host the meeting.'}, status=400)
+    from django.core.exceptions import ValidationError
+    from django.core.validators import validate_email
+    try:
+        for email in host_emails:
+            validate_email(email)
+    except ValidationError:
+        return Response({'error': 'Enter a valid email for every interviewer.'}, status=400)
+    # The booker receives a calendar event, but host access is reserved for
+    # the interviewer email list even when HR booked for someone else.
     booker = (getattr(request.user, 'email', '') or '').strip()
     if booker and booker.lower() not in {e.lower() for e in emails}:
         emails.append(booker)
@@ -5096,15 +5142,36 @@ def form_response_interview(request, pk):
     if not to_email:
         return Response({'error': 'This response has no email address to invite.'}, status=400)
 
-    link, event_id, note = '', '', ''
+    from config import ties_meet_interviews
+    title = f'Tiesverse Interview — {name} ({resp.form.title[:60]})'
+    description = f'Interview for {resp.form.title}. Candidate: {name}'
+    existing_ties = (resp.interview_link or '').startswith(
+        settings.TIES_MEET_BASE_URL.rstrip('/') + '/interview/')
+    try:
+        if existing_ties:
+            ties_meet_interviews.revoke_removed_hosts('form', pk,
+                (resp.interviewer_email or '').split(','), host_emails)
+            ties_meet_interviews.reschedule_interview('form', pk, title, when, duration, description)
+            link = resp.interview_link
+        else:
+            link = ties_meet_interviews.create_interview(
+                'form', pk, title, when, duration, description, host_emails)
+    except (RuntimeError, ValueError) as exc:
+        return Response({'error': str(exc)}, status=502)
+    event_id, note = resp.interview_event_id or '', ''
     if google_calendar.is_configured():
         try:
-            res = google_calendar.create_interview_event(
-                summary=f'Tiesverse Interview — {name} ({resp.form.title[:60]})',
-                description=f'Interview for {resp.form.title}.\nCandidate: {name} <{to_email}>',
+            if event_id and existing_ties:
+                res = google_calendar.reschedule_event(
+                    event_id=event_id, start_iso=when, duration_min=duration,
+                    meet_uri=link, attendees=[to_email, *emails], send_updates='all')
+            else:
+                res = google_calendar.create_interview_event(
+                summary=title,
+                description=f'Interview for {resp.form.title}.\nCandidate: {name} <{to_email}>\nInterviewers: open this interview from Tiesverse Admin to receive host controls.',
                 start_iso=when,
                 duration_min=duration,
-                attendees=[to_email, *emails],
+                attendees=[to_email, *emails], meet_uri=link,
                 # 'all': Google sends every attendee its own invitation with the
                 # Yes / No / Maybe buttons and puts the event on their calendars.
                 # This was 'none' ("the candidate hears from Tiesverse instead")
@@ -5113,20 +5180,17 @@ def form_response_interview(request, pk):
                 # branded Tiesverse mail still goes out alongside; Google's
                 # invite is what carries the RSVP.
                 send_updates='all',
-            )
+                )
             link, event_id = res['meet_link'], res['event_id']
         except Exception as exc:  # noqa: BLE001
             return Response({'error': f'Could not create the calendar event: {exc}'}, status=502)
-    else:
-        note = ('Google Calendar is not configured, so no Meet link or invite was created '
-                '— the time was saved.')
 
     resp.interview_at = _parse_dt(when)
     resp.interview_duration_min = duration
     resp.interview_link = link
     resp.interview_event_id = event_id
     resp.interviewer_name = interviewer
-    resp.interviewer_email = ','.join(emails)[:500]
+    resp.interviewer_email = ','.join(host_emails)[:500]
     resp.stage = FormResponse.STAGE_INTERVIEW
     resp.stage_changed_at = timezone.now()
     resp.save(update_fields=[
@@ -5165,6 +5229,28 @@ def form_response_interview(request, pk):
                      'interview_at': when, 'emailed': mailed, 'note': note,
                      'template_used': (tpl_key if mailed else ''),
                      'attendees': [to_email, *emails]})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def form_response_interview_host(request, pk):
+    """Host access follows the listed interviewer emails, not the booker."""
+    from config import ties_meet_interviews
+
+    resp = FormResponse.objects.filter(pk=pk).first()
+    if not resp or not (resp.interview_link or '').startswith(
+            settings.TIES_MEET_BASE_URL.rstrip('/') + '/interview/'):
+        return Response({'error': 'Ties Meet interview not found.'}, status=404)
+    panel = [e.strip() for e in (resp.interviewer_email or '').split(',') if e.strip()]
+    email = (getattr(request.user, 'email', '') or '').strip().lower()
+    if email not in {e.lower() for e in panel}:
+        return Response({'error': 'Only listed interviewers can host.'}, status=403)
+    try:
+        url = ties_meet_interviews.host_launch('form', pk, email,
+            request.user.get_full_name() or email, panel)
+    except Exception:
+        return Response({'error': 'Could not open the host session. Try again.'}, status=502)
+    return Response({'launch_url': url})
 
 
 @api_view(['GET'])

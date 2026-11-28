@@ -1,0 +1,50 @@
+"""Calendar interview links and email-based host authorization."""
+
+import unittest
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from config import ties_meet_interviews as meet
+
+
+class InterviewIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        settings_patch = patch.object(meet, 'settings', SimpleNamespace(
+            TIES_MEET_BASE_URL='https://meet.example.test',
+            TIES_MEET_INTEGRATION_KEY='server-only-key',
+            GOOGLE_CAL_TIMEZONE='Asia/Kolkata'))
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
+
+    def test_create_uses_stable_guest_link_and_first_interviewer_as_owner(self):
+        start = (datetime.now(ZoneInfo('Asia/Kolkata')) + timedelta(days=1)).isoformat()
+        with patch.object(meet, '_request', return_value={'code': 'abc-defg-hij'}) as request:
+            link = meet.create_interview('candidate', 42, 'Interview', start, 30,
+                                         'Career interview', ['First@tiesverse.com', 'second@tiesverse.com'])
+        self.assertEqual(link, 'https://meet.example.test/interview/abc-defg-hij')
+        payload = request.call_args.args[2]
+        self.assertEqual(payload['externalRef'], 'admin-interview-candidate-42')
+        self.assertEqual(payload['owner']['userId'], 'first@tiesverse.com')
+        self.assertTrue(payload['allowGuestLink'])
+        self.assertEqual(payload['sessionKind'], 'interview')
+
+    def test_only_listed_email_receives_host_ticket(self):
+        with patch.object(meet, '_request', side_effect=[
+            {'owner': {'userId': 'first@tiesverse.com'}},
+            {'launchUrl': 'https://meet.example.test/external/enter?ticket=abc'},
+        ]) as request:
+            url = meet.host_launch('form', 17, 'second@tiesverse.com', 'Second',
+                                   ['first@tiesverse.com', 'second@tiesverse.com'])
+        self.assertIn('/external/enter?', url)
+        self.assertEqual(request.call_args.args[2]['role'], 'host')
+        with patch.object(meet, '_request') as request:
+            with self.assertRaises(PermissionError):
+                meet.host_launch('form', 17, 'booker@tiesverse.com', 'Booker',
+                                 ['first@tiesverse.com'])
+            request.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

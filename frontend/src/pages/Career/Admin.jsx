@@ -3,7 +3,7 @@ import { AuthContext } from '../../context/AuthContext';
 import {
     getPositions, createPosition, updatePosition, deletePosition,
     getOfferLetters, createOfferLetter, updateOfferLetter, deleteOfferLetter,
-    getCandidates, updateCandidateStatus, scheduleInterview, rescheduleInterview,
+    getCandidates, updateCandidateStatus, scheduleInterview, rescheduleInterview, joinInterviewAsHost,
     addCandidateRemark, updateCandidateRemark, deleteCandidateRemark,
     sendInterviewLink, getFormGates, updateFormGates,
     getOnboardingList, getInterviewers, downloadFile, sendOffer, initiateOnboarding,
@@ -873,7 +873,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                 ? 'Interview moved — same joining link, and the candidate has been emailed the new time.'
                 : (res.meet_link
                     ? 'Scheduled — the candidate has been told they are shortlisted. Send the joining link nearer the time.'
-                    : (res.note || 'Interview date saved (Google Calendar not configured, so no Meet link).')));
+                    : (res.note || 'Interview date saved.')));
         } catch (error) {
             showNotice(`Could not schedule: ${error?.message || 'Unknown error'}`, 'error');
         } finally {
@@ -1581,9 +1581,13 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                 </div>
                                 {item.meeting_link && (
                                     <a href={item.meeting_link} target="_blank" rel="noreferrer" style={{ fontSize: 12, fontWeight: 700, color: 'var(--primary)' }}>
-                                        Google Meet ↗{item.interview_at ? ` · ${new Date(item.interview_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
+                                        Ties Meet ↗{item.interview_at ? ` · ${new Date(item.interview_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
                                     </a>
                                 )}
+                                {item.meeting_link?.includes('/interview/') && <button type="button" className="application-save-button" onClick={async () => {
+                                    try { const result = await joinInterviewAsHost(id); if (!result?.launch_url) throw new Error(result?.error || 'Could not open interview'); window.location.assign(result.launch_url); }
+                                    catch (error) { showNotice(error?.message || 'Only listed interviewers can host.', 'error'); }
+                                }}>Join as interviewer</button>}
                             </div>
                         )}
                         <fieldset>
