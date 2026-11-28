@@ -593,6 +593,24 @@ class InterviewMailMixin:
         duration = int(request.data.get('duration_min') or 30)
         from config import ties_meet_interviews
         ties_link = meet_link.startswith(settings.TIES_MEET_BASE_URL.rstrip('/') + '/interview/')
+        previous_panel = [e.strip().lower() for e in str(cand.get('interviewer_email') or '').split(',') if e.strip()]
+        interviewer = str(request.data.get('interviewer', cand.get('interviewer') or '')).strip()
+        panel = [e.strip().lower() for e in str(request.data.get('interviewer_email',
+                 cand.get('interviewer_email') or '')).split(',') if e.strip()]
+        for address in self._interviewer_emails_from_names(interviewer):
+            if address.lower() not in panel:
+                panel.append(address.lower())
+        panel = list(dict.fromkeys(panel))
+        if ties_link:
+            from django.core.exceptions import ValidationError
+            from django.core.validators import validate_email
+            if not panel:
+                return Response({'error': 'Add at least one interviewer email to host the meeting.'}, status=400)
+            try:
+                for address in panel:
+                    validate_email(address)
+            except ValidationError:
+                return Response({'error': 'Enter a valid email for every interviewer.'}, status=400)
         if ties_link:
             try:
                 ties_meet_interviews.reschedule_interview('candidate', pk,
@@ -610,7 +628,8 @@ class InterviewMailMixin:
                     duration_min=request.data.get('duration_min'),
                     # 'all': Google tells every attendee the time moved and
                     # updates the event already sitting on their calendars.
-                    send_updates='all', meet_uri=meet_link if ties_link else None)
+                    send_updates='all', meet_uri=meet_link if ties_link else None,
+                    attendees=[str(cand.get('email') or '').strip(), *panel] if ties_link else None)
             except Exception as exc:  # noqa: BLE001
                 return Response({'error': f'Could not move the calendar event: {exc}'}, status=502)
             if res:
@@ -620,13 +639,19 @@ class InterviewMailMixin:
             note = ('No calendar event to move, so only the saved time changed. '
                     'The candidate was still told.')
 
+        if ties_link:
+            try:
+                ties_meet_interviews.revoke_removed_hosts('candidate', pk, previous_panel, panel)
+            except RuntimeError as exc:
+                return Response({'error': f'Could not update interviewer access: {exc}'}, status=502)
+
         ok = cloudflare_proxy.set_interview(
             row_id=pk, interview_at=new_at, meeting_link=meet_link,
             calendar_event_id=event_id,
-            interviewer_email=cand.get('interviewer_email') or '',
+            interviewer_email=','.join(panel) if ties_link else cand.get('interviewer_email') or '',
             interview_status=str(request.data.get('interview_status')
                                  or cand.get('interview_status') or 'Interview Rescheduled'),
-            interviewer=cand.get('interviewer') or '')
+            interviewer=interviewer if ties_link else cand.get('interviewer') or '')
         if not ok:
             return Response({'error': 'Moved the event but could not update the record.'},
                             status=503)
@@ -642,6 +667,7 @@ class InterviewMailMixin:
         return Response({
             'status': 'rescheduled', 'interview_at': new_at, 'previous_at': previous_at,
             'meet_link': meet_link, 'link_unchanged': True, 'emailed': mailed, 'note': note,
+            'interviewer': interviewer, 'interviewer_email': ','.join(panel),
         })
 
 

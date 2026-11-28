@@ -843,6 +843,8 @@ const CareerAdmin = ({ tab = 'positions' }) => {
             const res = moving
                 ? await rescheduleInterview(id, {
                     interview_at: draft.interview_at,
+                    interviewer: draft.interviewer || '',
+                    interviewer_email: draft.interviewer_email || '',
                     duration_min: 30,
                     interview_status: 'Interview Rescheduled',
                 })
@@ -864,8 +866,8 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                         interview_at: res.interview_at,
                         meeting_link: res.meet_link || it.meeting_link,
                         calendar_event_id: it.calendar_event_id || res.event_id || '',
-                        interviewer: moving ? it.interviewer : draft.interviewer,
-                        interviewer_email: moving ? it.interviewer_email : draft.interviewer_email,
+                        interviewer: res.interviewer ?? draft.interviewer,
+                        interviewer_email: res.interviewer_email ?? draft.interviewer_email,
                     }
                     : it
             )));

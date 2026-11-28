@@ -45,6 +45,14 @@ class InterviewIntegrationTests(unittest.TestCase):
                                  ['first@tiesverse.com'])
             request.assert_not_called()
 
+    def test_removed_interviewer_is_revoked_when_panel_changes(self):
+        with patch.object(meet, '_request') as request:
+            meet.revoke_removed_hosts('candidate', 42,
+                ['first@tiesverse.com', 'second@tiesverse.com'],
+                ['second@tiesverse.com', 'third@tiesverse.com'])
+        request.assert_called_once_with('POST',
+            'admin-interview-candidate-42/revoke', {'userId': 'first@tiesverse.com'})
+
 
 if __name__ == '__main__':
     unittest.main()
