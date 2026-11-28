@@ -1,6 +1,7 @@
 """Calendar interview links and email-based host authorization."""
 
 import unittest
+import requests
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -68,6 +69,11 @@ class InterviewIntegrationTests(unittest.TestCase):
         self.assertIn('/interview/new-room-code?ref=admin-interview-candidate-42-r', result['link'])
         replacement_ref = request.call_args.args[2]['externalRef']
         self.assertEqual(meet.ref_for_link('candidate', 42, result['link']), replacement_ref)
+
+    def test_network_failure_has_actionable_admin_error(self):
+        with patch.object(meet.requests, 'request', side_effect=requests.Timeout()):
+            with self.assertRaisesRegex(meet.TiesMeetError, 'Could not reach Ties Meet'):
+                meet._request('GET', 'admin-interview-candidate-42')
 
 
 if __name__ == '__main__':

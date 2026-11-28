@@ -28,12 +28,21 @@ def _config():
 def _request(method, path, payload=None):
     base, headers = _config()
     suffix = f'/{path}' if path else ''
-    response = requests.request(method, f'{base}/api/integrations/v1/sessions{suffix}',
-                                headers=headers, json=payload, timeout=15)
+    try:
+        response = requests.request(method, f'{base}/api/integrations/v1/sessions{suffix}',
+                                    headers=headers, json=payload, timeout=15)
+    except requests.RequestException as exc:
+        raise TiesMeetError(502, 'Could not reach Ties Meet. Please try again.') from exc
     if not response.ok:
-        detail = response.json().get('error', '') if response.headers.get('content-type', '').startswith('application/json') else ''
+        try:
+            detail = response.json().get('error', '') if response.headers.get('content-type', '').startswith('application/json') else ''
+        except (ValueError, AttributeError):
+            detail = ''
         raise TiesMeetError(response.status_code, detail or 'interview request failed')
-    return response.json()
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise TiesMeetError(502, 'Ties Meet returned an unreadable response. Please try again.') from exc
 
 
 def external_ref(kind, row_id):
