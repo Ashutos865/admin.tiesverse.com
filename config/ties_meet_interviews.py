@@ -1,7 +1,8 @@
 """Server-only Ties Meet integration for Calendar-backed interviews."""
 
 from datetime import datetime, timedelta
-from urllib.parse import quote
+from hashlib import sha256
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import requests
@@ -39,6 +40,21 @@ def external_ref(kind, row_id):
     return f'admin-interview-{kind}-{row_id}'
 
 
+def ref_for_link(kind, row_id, meeting_link=None):
+    """An ended room's replacement ref travels with its public guest URL."""
+    base = external_ref(kind, row_id)
+    if meeting_link:
+        url = urlsplit(meeting_link)
+        expected = urlsplit(settings.TIES_MEET_BASE_URL)
+        value = parse_qs(url.query).get('ref', [''])[0]
+        if (url.scheme == expected.scheme and url.netloc == expected.netloc
+                and url.path.startswith('/interview/')
+                and value.startswith(base + '-r') and len(value) <= 100
+                and value[len(base) + 2:].isalnum()):
+            return value
+    return base
+
+
 def _schedule(title, starts_at, minutes, description):
     tz_name = settings.GOOGLE_CAL_TIMEZONE
     start = datetime.fromisoformat(str(starts_at))
@@ -53,7 +69,7 @@ def _schedule(title, starts_at, minutes, description):
             'timezone': tz_name, 'description': description[:500]}
 
 
-def create_interview(kind, row_id, title, starts_at, minutes, description, interviewer_emails):
+def create_interview(kind, row_id, title, starts_at, minutes, description, interviewer_emails, ref_override=None):
     emails = list(dict.fromkeys(e.strip().lower() for e in interviewer_emails if e.strip()))
     if not emails:
         raise ValueError('Add at least one interviewer email to host the meeting.')
@@ -62,8 +78,9 @@ def create_interview(kind, row_id, title, starts_at, minutes, description, inter
             validate_email(email)
     except ValidationError as exc:
         raise ValueError('Enter a valid email address for every interviewer.') from exc
-    ref = external_ref(kind, row_id)
+    ref = ref_override or external_ref(kind, row_id)
     payload = {'externalRef': ref, 'sessionKind': 'interview', 'allowGuestLink': True,
+               'interviewerEmails': emails,
                'owner': {'userId': emails[0], 'name': (emails[0].split('@')[0].replace('.', ' ').title() + ' Interviewer')[:60]},
                **_schedule(title, starts_at, minutes, description)}
     try:
@@ -78,28 +95,51 @@ def create_interview(kind, row_id, title, starts_at, minutes, description, inter
                 or existing.get('owner', {}).get('userId') != emails[0]):
             raise
         result = _request('PATCH', quote(ref, safe=''),
-                          {key: payload[key] for key in ('title', 'startsAt', 'endsAt', 'timezone', 'description')})
-    return f'{settings.TIES_MEET_BASE_URL.rstrip("/")}/interview/{result["code"]}'
+                          {key: payload[key] for key in ('title', 'startsAt', 'endsAt', 'timezone', 'description', 'interviewerEmails')})
+    link = f'{settings.TIES_MEET_BASE_URL.rstrip("/")}/interview/{result["code"]}'
+    return f'{link}?{urlencode({"ref": ref})}' if ref_override else link
 
 
-def reschedule_interview(kind, row_id, title, starts_at, minutes, description):
-    ref = quote(external_ref(kind, row_id), safe='')
-    return _request('PATCH', ref, _schedule(title, starts_at, minutes, description))
+def reschedule_interview(kind, row_id, title, starts_at, minutes, description,
+                         interviewer_emails=None, meeting_link=None):
+    ref = ref_for_link(kind, row_id, meeting_link)
+    schedule = _schedule(title, starts_at, minutes, description)
+    if interviewer_emails is not None:
+        schedule['interviewerEmails'] = list(dict.fromkeys(email.strip().lower() for email in interviewer_emails if email.strip()))
+    try:
+        result = _request('PATCH', quote(ref, safe=''), schedule)
+        return {'link': meeting_link or f'{settings.TIES_MEET_BASE_URL.rstrip("/")}/interview/{result["code"]}',
+                'link_unchanged': True}
+    except TiesMeetError as exc:
+        if exc.status_code != 409:
+            raise
+    session = _request('GET', quote(ref, safe=''))
+    if session.get('status') != 'ended':
+        raise TiesMeetError(409, 'The interview cannot be moved in its current state.')
+    if not interviewer_emails:
+        raise ValueError('Add an interviewer email before rescheduling an ended interview.')
+    # A finished call keeps its attendance, recording and feedback. The new
+    # occurrence gets a fresh room while Calendar updates the existing event.
+    digest = sha256(f'{ref}|{starts_at}|{",".join(interviewer_emails)}'.encode()).hexdigest()[:12]
+    replacement_ref = f'{external_ref(kind, row_id)}-r{digest}'
+    new_link = create_interview(kind, row_id, title, starts_at, minutes, description,
+                                interviewer_emails, ref_override=replacement_ref)
+    return {'link': new_link, 'link_unchanged': False}
 
 
-def revoke_removed_hosts(kind, row_id, previous_emails, current_emails):
+def revoke_removed_hosts(kind, row_id, previous_emails, current_emails, meeting_link=None):
     current = {e.strip().lower() for e in current_emails if e.strip()}
-    ref = quote(external_ref(kind, row_id), safe='')
+    ref = quote(ref_for_link(kind, row_id, meeting_link), safe='')
     for email in {e.strip().lower() for e in previous_emails if e.strip()} - current:
         _request('POST', f'{ref}/revoke', {'userId': email})
 
 
-def host_launch(kind, row_id, user_email, user_name, interviewer_emails):
+def host_launch(kind, row_id, user_email, user_name, interviewer_emails, meeting_link=None):
     emails = list(dict.fromkeys(e.strip().lower() for e in interviewer_emails if e.strip()))
     email = (user_email or '').strip().lower()
     if not email or email not in emails:
         raise PermissionError('Only listed interviewers can host this interview.')
-    ref = quote(external_ref(kind, row_id), safe='')
+    ref = quote(ref_for_link(kind, row_id, meeting_link), safe='')
     session = _request('GET', ref)
     role = 'owner' if email == session['owner']['userId'].lower() else 'host'
     result = _request('POST', f'{ref}/tickets',

@@ -27,6 +27,7 @@ class InterviewIntegrationTests(unittest.TestCase):
         payload = request.call_args.args[2]
         self.assertEqual(payload['externalRef'], 'admin-interview-candidate-42')
         self.assertEqual(payload['owner']['userId'], 'first@tiesverse.com')
+        self.assertEqual(payload['interviewerEmails'], ['first@tiesverse.com', 'second@tiesverse.com'])
         self.assertTrue(payload['allowGuestLink'])
         self.assertEqual(payload['sessionKind'], 'interview')
 
@@ -52,6 +53,21 @@ class InterviewIntegrationTests(unittest.TestCase):
                 ['second@tiesverse.com', 'third@tiesverse.com'])
         request.assert_called_once_with('POST',
             'admin-interview-candidate-42/revoke', {'userId': 'first@tiesverse.com'})
+
+    def test_ended_interview_gets_new_room_and_preserves_host_lookup(self):
+        start = (datetime.now(ZoneInfo('Asia/Kolkata')) + timedelta(days=1)).isoformat()
+        with patch.object(meet, '_request', side_effect=[
+            meet.TiesMeetError(409, 'Only a scheduled session can be updated.'),
+            {'status': 'ended'},
+            {'code': 'new-room-code'},
+        ]) as request:
+            result = meet.reschedule_interview('candidate', 42, 'Interview', start, 30,
+                'Career interview', ['first@tiesverse.com'],
+                'https://meet.example.test/interview/old-room-code')
+        self.assertFalse(result['link_unchanged'])
+        self.assertIn('/interview/new-room-code?ref=admin-interview-candidate-42-r', result['link'])
+        replacement_ref = request.call_args.args[2]['externalRef']
+        self.assertEqual(meet.ref_for_link('candidate', 42, result['link']), replacement_ref)
 
 
 if __name__ == '__main__':

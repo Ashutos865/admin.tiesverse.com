@@ -499,7 +499,7 @@ class InterviewMailMixin:
             return Response({'error': 'Only listed interviewers can host.'}, status=403)
         try:
             url = ties_meet_interviews.host_launch('candidate', pk, email,
-                request.user.get_full_name() or email, panel)
+                request.user.get_full_name() or email, panel, cand.get('meeting_link'))
         except Exception:
             return Response({'error': 'Could not open the host session. Try again.'}, status=502)
         return Response({'launch_url': url})
@@ -567,12 +567,7 @@ class InterviewMailMixin:
 
     @action(detail=True, methods=['post'], url_path='reschedule-interview')
     def reschedule_interview(self, request, pk=None):
-        """Move an interview to a new time, KEEPING the same joining link.
-
-        The event is patched rather than recreated, so a link the candidate has
-        already saved still works. They get a branded "time changed" email
-        showing the old and new times.
-        """
+        """Move an interview, replacing its room if the previous call ended."""
         from config import google_calendar
         from config.email_templates import send_template_email
 
@@ -593,6 +588,7 @@ class InterviewMailMixin:
         duration = int(request.data.get('duration_min') or 30)
         from config import ties_meet_interviews
         ties_link = meet_link.startswith(settings.TIES_MEET_BASE_URL.rstrip('/') + '/interview/')
+        link_unchanged = True
         previous_panel = [e.strip().lower() for e in str(cand.get('interviewer_email') or '').split(',') if e.strip()]
         interviewer = str(request.data.get('interviewer', cand.get('interviewer') or '')).strip()
         panel = [e.strip().lower() for e in str(request.data.get('interviewer_email',
@@ -613,9 +609,11 @@ class InterviewMailMixin:
                 return Response({'error': 'Enter a valid email for every interviewer.'}, status=400)
         if ties_link:
             try:
-                ties_meet_interviews.reschedule_interview('candidate', pk,
+                moved = ties_meet_interviews.reschedule_interview('candidate', pk,
                     f"Tiesverse Interview — {cand.get('first_name', '')} {cand.get('last_name', '')}",
-                    new_at, duration, 'Career interview')
+                    new_at, duration, 'Career interview', panel, meet_link)
+                meet_link = moved['link']
+                link_unchanged = moved['link_unchanged']
             except (RuntimeError, ValueError) as exc:
                 return Response({'error': f'Could not move the Ties Meet interview: {exc}'}, status=502)
         notify = str(request.data.get('notify', 'true')).lower() not in ('false', '0', 'no')
@@ -639,9 +637,9 @@ class InterviewMailMixin:
             note = ('No calendar event to move, so only the saved time changed. '
                     'The candidate was still told.')
 
-        if ties_link:
+        if ties_link and link_unchanged:
             try:
-                ties_meet_interviews.revoke_removed_hosts('candidate', pk, previous_panel, panel)
+                ties_meet_interviews.revoke_removed_hosts('candidate', pk, previous_panel, panel, meet_link)
             except RuntimeError as exc:
                 return Response({'error': f'Could not update interviewer access: {exc}'}, status=502)
 
@@ -666,7 +664,7 @@ class InterviewMailMixin:
 
         return Response({
             'status': 'rescheduled', 'interview_at': new_at, 'previous_at': previous_at,
-            'meet_link': meet_link, 'link_unchanged': True, 'emailed': mailed, 'note': note,
+            'meet_link': meet_link, 'link_unchanged': link_unchanged, 'emailed': mailed, 'note': note,
             'interviewer': interviewer, 'interviewer_email': ','.join(panel),
         })
 
@@ -5175,10 +5173,12 @@ def form_response_interview(request, pk):
         settings.TIES_MEET_BASE_URL.rstrip('/') + '/interview/')
     try:
         if existing_ties:
-            ties_meet_interviews.revoke_removed_hosts('form', pk,
-                (resp.interviewer_email or '').split(','), host_emails)
-            ties_meet_interviews.reschedule_interview('form', pk, title, when, duration, description)
-            link = resp.interview_link
+            moved = ties_meet_interviews.reschedule_interview(
+                'form', pk, title, when, duration, description, host_emails, resp.interview_link)
+            link = moved['link']
+            if moved['link_unchanged']:
+                ties_meet_interviews.revoke_removed_hosts('form', pk,
+                    (resp.interviewer_email or '').split(','), host_emails, link)
         else:
             link = ties_meet_interviews.create_interview(
                 'form', pk, title, when, duration, description, host_emails)
@@ -5273,7 +5273,7 @@ def form_response_interview_host(request, pk):
         return Response({'error': 'Only listed interviewers can host.'}, status=403)
     try:
         url = ties_meet_interviews.host_launch('form', pk, email,
-            request.user.get_full_name() or email, panel)
+            request.user.get_full_name() or email, panel, resp.interview_link)
     except Exception:
         return Response({'error': 'Could not open the host session. Try again.'}, status=502)
     return Response({'launch_url': url})

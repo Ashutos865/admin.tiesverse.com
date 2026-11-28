@@ -20,6 +20,7 @@ Setup (one-time, on the Google side):
 Events are created on the organiser's calendar; attendees get real Meet invites.
 """
 import datetime
+import re
 
 from django.conf import settings
 
@@ -176,13 +177,7 @@ def create_interview_event(*, summary, description, start_iso, duration_min, att
 
 
 def reschedule_event(*, event_id, start_iso, duration_min=None, send_updates='none', meet_uri=None, attendees=None):
-    """Move an existing interview to a new time, keeping the SAME Meet link.
-
-    Patching the event rather than recreating it is the point: the joining link
-    the candidate already has stays valid, so a reschedule never invalidates a
-    link someone has already saved. Returns
-    {meet_link, event_id, html_link, previous_start} or None.
-    """
+    """Move an interview event and update its Ties Meet link when necessary."""
     creds = _credentials()
     if creds is None or not (event_id and start_iso):
         return None
@@ -212,6 +207,12 @@ def reschedule_event(*, event_id, start_iso, duration_min=None, send_updates='no
                'end': {'dateTime': end.isoformat(), 'timeZone': tz}}
     if meet_uri:
         changes['location'] = meet_uri
+        description = current.get('description') or ''
+        if re.search(r'(?m)^Join:\s*\S+', description):
+            description = re.sub(r'(?m)^Join:\s*\S+', f'Join: {meet_uri}', description, count=1)
+        else:
+            description = f'{description.rstrip()}\n\nJoin: {meet_uri}'.strip()
+        changes['description'] = description
     if attendees is not None:
         changes['attendees'] = [{'email': email} for email in attendees if email]
     updated = svc.events().patch(
@@ -221,10 +222,11 @@ def reschedule_event(*, event_id, start_iso, duration_min=None, send_updates='no
     ).execute()
 
     meet = meet_uri or ''
-    for ep in (updated.get('conferenceData', {}).get('entryPoints') or []):
-        if ep.get('entryPointType') == 'video':
-            meet = ep.get('uri', '')
-            break
+    if not meet_uri:
+        for ep in (updated.get('conferenceData', {}).get('entryPoints') or []):
+            if ep.get('entryPointType') == 'video':
+                meet = ep.get('uri', '')
+                break
     meet = meet or updated.get('hangoutLink', '') or updated.get('location', '')
     return {'meet_link': meet, 'event_id': updated.get('id', ''),
             'html_link': updated.get('htmlLink', ''), 'previous_start': previous_start}

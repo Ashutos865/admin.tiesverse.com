@@ -872,7 +872,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                     : it
             )));
             showNotice(moving
-                ? 'Interview moved — same joining link, and the candidate has been emailed the new time.'
+                ? (res.link_unchanged ? 'Interview moved — the joining link is unchanged.' : 'Interview moved — a new joining link was added to the calendar invitation.')
                 : (res.meet_link
                     ? 'Scheduled — the candidate has been told they are shortlisted. Send the joining link nearer the time.'
                     : (res.note || 'Interview date saved.')));
@@ -1564,7 +1564,7 @@ const CareerAdmin = ({ tab = 'positions' }) => {
                                 </label>
                                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                                     {item.meeting_link
-                                        ? 'Changing the time keeps the same joining link — the candidate is emailed the new time.'
+                                        ? 'Changing the time updates the calendar invitation. If the previous call ended, a new joining link is created.'
                                         : `The candidate is told they are shortlisted, without the link. ${draft.interviewer_email ? `${draft.interviewer_email} is added to the calendar.` : 'Pick an interviewer above to add them to the calendar.'}`}
                                 </div>
                                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>

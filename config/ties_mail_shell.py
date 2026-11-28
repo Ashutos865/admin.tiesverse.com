@@ -169,7 +169,7 @@ TEMPLATES = {
     'interview_rescheduled': dict(
         kicker='INTERVIEW', title='Your interview has been moved',
         paragraphs=['The time of your interview has changed. We are sorry for the inconvenience.',
-                    'Your joining link stays the same, so anything you have already saved still works.'],
+                    'Please use the joining link below or your updated calendar invitation.'],
         rows=[('Role', '{{role}}'), ('New date', '{{interview_date}}'), ('New time', '{{interview_time}}'),
               ('Previously', '{{previous_date}} {{previous_time}}')],
         button='Join at the new time', button_url='{{meet_link}}'),

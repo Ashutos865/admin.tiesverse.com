@@ -494,8 +494,7 @@ _INTERVIEW_TEMPLATES = {
     },
     'interview_rescheduled': {
         'name': 'Interview - Rescheduled',
-        'description': ('Sent when an interview moves to a new time. The joining link is '
-                        'unchanged, so a candidate who already has it does not need a new one.'),
+        'description': 'Sent when an interview moves to a new time, with its current joining link.',
         'subject': 'Your interview has moved to {{interview_date}} | Tiesverse',
         'from_name': 'Tiesverse Careers',
         'from_email': '',
@@ -505,7 +504,7 @@ _INTERVIEW_TEMPLATES = {
         'content': {
             'heading': 'Your interview time has changed',
             'body': ('Dear {{name}},\n\nYour interview for the {{role}} role has been moved. '
-                     'The joining link stays the same, so the one you already have will work.'),
+                     'Please use the joining link in this email or your updated calendar invitation.'),
             'table': [
                 {'label': 'Was', 'value': '{{previous_date}} at {{previous_time}}'},
                 {'label': 'Now', 'value': '{{interview_date}} at {{interview_time}}'},
