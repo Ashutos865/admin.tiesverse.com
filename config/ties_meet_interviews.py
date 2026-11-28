@@ -49,6 +49,21 @@ def external_ref(kind, row_id):
     return f'admin-interview-{kind}-{row_id}'
 
 
+def interviewer_display_name(email):
+    """Use the interviewer's portal identity for the Meet host label."""
+    from django.contrib.auth import get_user_model
+    from accounts_app.meet_creation import account_display_name
+    from career_app.models import OnboardingSubmission
+
+    user = get_user_model().objects.filter(email__iexact=email).first()
+    if user:
+        return account_display_name(user)
+    member = OnboardingSubmission.objects.filter(candidate_email__iexact=email).first()
+    if member and member.candidate_name:
+        return ' '.join(member.candidate_name.split())[:60]
+    return email.split('@', 1)[0].replace('.', ' ').replace('_', ' ').title()[:60]
+
+
 def ref_for_link(kind, row_id, meeting_link=None):
     """An ended room's replacement ref travels with its public guest URL."""
     base = external_ref(kind, row_id)
@@ -90,7 +105,7 @@ def create_interview(kind, row_id, title, starts_at, minutes, description, inter
     ref = ref_override or external_ref(kind, row_id)
     payload = {'externalRef': ref, 'sessionKind': 'interview', 'allowGuestLink': True,
                'interviewerEmails': emails,
-               'owner': {'userId': emails[0], 'name': (emails[0].split('@')[0].replace('.', ' ').title() + ' Interviewer')[:60]},
+               'owner': {'userId': emails[0], 'name': interviewer_display_name(emails[0])},
                **_schedule(title, starts_at, minutes, description)}
     try:
         result = _request('POST', '', payload)

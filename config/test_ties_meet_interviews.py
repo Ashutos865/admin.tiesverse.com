@@ -21,13 +21,15 @@ class InterviewIntegrationTests(unittest.TestCase):
 
     def test_create_uses_stable_guest_link_and_first_interviewer_as_owner(self):
         start = (datetime.now(ZoneInfo('Asia/Kolkata')) + timedelta(days=1)).isoformat()
-        with patch.object(meet, '_request', return_value={'code': 'abc-defg-hij'}) as request:
+        with patch.object(meet, 'interviewer_display_name', return_value='Ahan Sardar'), \
+             patch.object(meet, '_request', return_value={'code': 'abc-defg-hij'}) as request:
             link = meet.create_interview('candidate', 42, 'Interview', start, 30,
                                          'Career interview', ['First@tiesverse.com', 'second@tiesverse.com'])
         self.assertEqual(link, 'https://meet.example.test/interview/abc-defg-hij')
         payload = request.call_args.args[2]
         self.assertEqual(payload['externalRef'], 'admin-interview-candidate-42')
         self.assertEqual(payload['owner']['userId'], 'first@tiesverse.com')
+        self.assertEqual(payload['owner']['name'], 'Ahan Sardar')
         self.assertEqual(payload['interviewerEmails'], ['first@tiesverse.com', 'second@tiesverse.com'])
         self.assertTrue(payload['allowGuestLink'])
         self.assertEqual(payload['sessionKind'], 'interview')
@@ -57,7 +59,8 @@ class InterviewIntegrationTests(unittest.TestCase):
 
     def test_ended_interview_gets_new_room_and_preserves_host_lookup(self):
         start = (datetime.now(ZoneInfo('Asia/Kolkata')) + timedelta(days=1)).isoformat()
-        with patch.object(meet, '_request', side_effect=[
+        with patch.object(meet, 'interviewer_display_name', return_value='Ahan Sardar'), \
+             patch.object(meet, '_request', side_effect=[
             meet.TiesMeetError(409, 'Only a scheduled session can be updated.'),
             {'status': 'ended'},
             {'code': 'new-room-code'},
