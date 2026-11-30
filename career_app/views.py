@@ -1808,6 +1808,7 @@ class MeView(APIView):
 
     def get(self, request):
         scope, member = access.get_access_scope(request.user)
+        from accounts_app.article_permissions import article_capabilities, can_manage_article_access
         # Article/report (WordPress) access tier: 'full' | 'draft' | 'none'.
         article_tier, _ = access.get_article_access(request.user)
         # Nimble Monitor portal access tier: 'full' | 'none'.
@@ -1818,11 +1819,7 @@ class MeView(APIView):
         content_tier, _ = access.get_content_calendar_access(request.user)
         finance_tier, _ = access.get_finance_access(request.user)
         # Can this user manage others' article access (open the Manage-access panel)?
-        can_manage_articles = bool(
-            request.user.is_superuser
-            or access._leads_content(member)
-            or request.user.has_perm('accounts_app.can_delegate_permissions')
-        )
+        can_manage_articles = can_manage_article_access(request.user)
         return Response({
             'user': {
                 'username': request.user.username,
@@ -1837,6 +1834,7 @@ class MeView(APIView):
             'is_developer': _is_developer(request.user),
             'is_member': member is not None,
             'article_access': article_tier,       # 'full' | 'draft' | 'none'
+            'article_capabilities': sorted(article_capabilities(request.user)),
             'nimble_access': nimble_tier,          # 'full' | 'none'
             'blog_access': blog_tier,              # 'admin' | 'advisory' | 'granted' | 'none'
             'mail_access': mail_tier,              # 'admin' | 'user' | 'none'
@@ -2139,21 +2137,13 @@ class CrewReportingView(APIView):
 
 
 class ArticleAccessManagementView(APIView):
-    """Manage explicit write and publish grants for Content-team accounts."""
+    """Manage Articles & Reports capabilities for active staff."""
     permission_classes = [IsAuthenticated]
 
     def _guard(self, request):
+        from accounts_app.article_permissions import can_manage_article_access
         tier, _ = access.get_article_access(request.user)
-        # Who may OPEN this panel and grant publish rights: a superuser, the
-        # Content lead, or anyone a superuser has given the "can grant access"
-        # power (can_delegate_permissions).
-        member = access.get_member_for_user(request.user)
-        allowed = (
-            request.user.is_superuser
-            or access._leads_content(member)
-            or request.user.has_perm('accounts_app.can_delegate_permissions')
-        )
-        return allowed, tier
+        return can_manage_article_access(request.user), tier
 
     def _perm(self, codename):
         from django.contrib.auth.models import Permission
@@ -2163,6 +2153,8 @@ class ArticleAccessManagementView(APIView):
         allowed, _ = self._guard(request)
         if not allowed:
             return Response({'detail': 'Only a Content lead or admin can manage access.'}, status=403)
+        from accounts_app.article_permissions import CAPABILITIES, article_capabilities, is_article_manager
+        from accounts_app.account_status import account_access_allowed
         from django.contrib.auth import get_user_model
         User = get_user_model()
         write_perm = self._perm('can_edit_articles')
@@ -2175,22 +2167,28 @@ class ArticleAccessManagementView(APIView):
         can_edit_grant = bool(request.user.is_superuser)
         rows = []
         for candidate in User.objects.filter(is_active=True).order_by('username'):
-            m = access.get_member_for_user(candidate)
-            if not access._in_content_department(m) or candidate.is_superuser:
+            if not account_access_allowed(candidate):
                 continue
-            if access._leads_content(m):
-                continue   # the lead already has full access; not togglable
+            m = access.get_member_for_user(candidate)
+            if not request.user.is_superuser and not access._in_content_department(m):
+                continue
+            from accounts_app.models import UserProfile
+            profile = UserProfile.objects.filter(user=candidate).first()
             rows.append({
-                'member_id': m.id,
+                'member_id': m.id if m else None,
                 'user_id': candidate.id,
-                'name': m.candidate_name,
+                'name': m.candidate_name if m else candidate.get_full_name() or candidate.username,
                 'email': candidate.email,
                 'can_write': candidate.id in writers or candidate.id in publishers,
                 'can_publish': candidate.id in publishers,
                 'can_grant': candidate.id in granters,
+                'capabilities': sorted(article_capabilities(candidate)),
+                'explicit_capabilities': profile.article_capabilities if profile else None,
+                'inherited': is_article_manager(candidate),
             })
-        rows.sort(key=lambda r: (not r['can_publish'], r['name'].lower()))
-        return Response({'members': rows, 'can_edit_grant': can_edit_grant})
+        rows.sort(key=lambda r: r['name'].casefold())
+        return Response({'members': rows, 'can_edit_grant': can_edit_grant,
+                         'capability_labels': dict(CAPABILITIES)})
 
     def post(self, request):
         allowed, _ = self._guard(request)
@@ -2206,9 +2204,26 @@ class ArticleAccessManagementView(APIView):
         if not u:
             return Response({'detail': 'User not found.'}, status=404)
         member = access.get_member_for_user(u)
-        if (not u.is_active or u.is_superuser or not access._in_content_department(member)
-                or access._leads_content(member) or (member_id is not None and member_id != member.id)):
-            return Response({'detail': 'Only active Content-team writers can be changed here.'}, status=403)
+        from accounts_app.account_status import account_access_allowed
+        from accounts_app.article_permissions import CAP_KEYS, article_capabilities, is_article_manager
+        if (not account_access_allowed(u) or is_article_manager(u)
+                or (not request.user.is_superuser and not access._in_content_department(member))
+                or (member_id is not None and (member is None or member_id != member.id))):
+            return Response({'detail': 'Only active, eligible staff grants can be changed here.'}, status=403)
+        if 'capabilities' in request.data:
+            chosen = request.data['capabilities']
+            if not isinstance(chosen, list) or any(not isinstance(key, str) or key not in CAP_KEYS for key in chosen):
+                return Response({'detail': 'Choose valid article capabilities.'}, status=400)
+            from accounts_app.models import UserProfile
+            profile, _ = UserProfile.objects.get_or_create(user=u)
+            profile.article_capabilities = sorted(set(chosen))
+            profile.save(update_fields=['article_capabilities'])
+            return Response({'ok': True, 'user_id': u.pk,
+                             'capabilities': sorted(article_capabilities(u)),
+                             'explicit_capabilities': profile.article_capabilities})
+        from accounts_app.models import UserProfile
+        if isinstance(UserProfile.objects.filter(user=u).values_list('article_capabilities', flat=True).first(), list):
+            return Response({'detail': 'This account uses the new access controls. Refresh the portal.'}, status=409)
         keys = {'can_write', 'can_publish', 'can_grant'} & set(request.data)
         if not keys or any(type(request.data[key]) is not bool for key in keys):
             return Response({'detail': 'Send at least one true/false access setting.'}, status=400)

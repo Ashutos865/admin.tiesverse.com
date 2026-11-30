@@ -654,7 +654,7 @@ export default function RichTextEditor({ value, onChange, placeholder = 'Start w
 
   return (
     <div style={{ position: 'relative', border: '1px solid var(--outline-variant)', borderRadius: 10, overflow: 'hidden', background: 'var(--surface)' }}>
-      <div role="toolbar" aria-label="Article formatting" style={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, overflowX: 'auto', scrollbarWidth: 'thin', padding: '5px 7px', borderBottom: '1px solid var(--outline-variant)', background: 'var(--surface-container-low)' }}>
+      <div role="toolbar" aria-label="Article formatting" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, minWidth: 0, padding: '5px 7px', borderBottom: '1px solid var(--outline-variant)', background: 'var(--surface-container-low)' }}>
         <ToolbarButton icon={Bold} title="Bold (Ctrl+B)" onClick={() => exec('bold')} />
         <ToolbarButton icon={Italic} title="Italic (Ctrl+I)" onClick={() => exec('italic')} />
         <ToolbarButton icon={Underline} title="Underline" onClick={() => exec('underline')} />

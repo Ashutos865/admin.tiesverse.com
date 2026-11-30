@@ -6,6 +6,7 @@ import requests
 from django.contrib.auth.models import Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -36,6 +37,8 @@ class WordPressAuthorTests(TestCase):
                                                 token=f'test-token-{user.username}',
                                                 candidate_name=user.username.title(), assigned_departments=['Content'],
                                                 portal_role='team_lead' if user == self.lead else 'member', status='verified')
+        draft_permission = Permission.objects.get(codename='can_edit_articles', content_type__app_label='accounts_app')
+        self.writer.user_permissions.add(draft_permission)
         self.users = [{'id': n, 'email': user.email, 'name': user.username.title(), 'slug': user.username,
                        'roles': ['contributor'], 'link': f'https://wordpress.test/author/{user.username}/'}
                       for n, user in ((1, self.admin), (41, self.writer), (42, self.other), (43, self.lead))]
@@ -52,6 +55,9 @@ class WordPressAuthorTests(TestCase):
             search = kwargs.get('params', {}).get('search', '').lower()
             rows = [row for row in self.users if search in row['email'].lower()]
             return reply(rows, headers={'X-WP-TotalPages': '1'})
+        if path.startswith('users/') and method == 'GET':
+            row = next((row for row in self.users if row['id'] == int(path.split('/')[1])), None)
+            return reply({**row, 'capabilities': {'edit_posts': True}} if row else {}, 200 if row else 404)
         if path == 'users' and method == 'POST':
             body = kwargs['json']
             self.users.append({'id': 99, **body, 'link': 'https://wordpress.test/author/new/'})
@@ -73,7 +79,14 @@ class WordPressAuthorTests(TestCase):
         return reply([])
 
     def login(self, user):
-        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {AccessToken.for_user(user)}')
+        from accounts_app.models import UserProfile
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        profile.active_portal_session = f'test-session-{user.pk}'
+        profile.portal_last_activity_at = timezone.now()
+        profile.save(update_fields=['active_portal_session', 'portal_last_activity_at'])
+        token = AccessToken.for_user(user)
+        token['portal_sid'] = profile.active_portal_session
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
 
     def post(self, body, path='posts', user=None):
         self.login(user or self.writer)
@@ -117,17 +130,19 @@ class WordPressAuthorTests(TestCase):
         self.assertEqual(self.post({'author': 42}).status_code, 400)
         self.assertFalse(any(c.kwargs.get('method') == 'POST' for c in self.remote.call_args_list))
 
-    def test_manual_author_selection_is_rejected_for_every_role(self):
-        for user, author in ((self.writer, 41), (self.lead, 43), (self.admin, 1)):
+    def test_manual_author_selection_requires_credited_author_capability(self):
+        for user, author in ((self.writer, 41), (self.lead, 43)):
             with self.subTest(user=user.username):
                 self.assertEqual(self.post({'author': author}, user=user).status_code, 400)
         self.remote.assert_not_called()
+        response = self.post({'author': 41, 'title': 'Assigned report'}, user=self.admin)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['author'], 41)
 
-    def test_admin_cannot_change_an_existing_writer_byline(self):
+    def test_admin_can_change_an_existing_writer_byline(self):
         response = self.post({'author': 42, 'status': 'publish'}, 'posts/101', self.admin)
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(self.posts[101]['author'], 41)
-        self.remote.assert_not_called()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.posts[101]['author'], 42)
 
     def test_new_lead_post_is_credited_to_the_lead_automatically(self):
         response = self.post({'title': 'Lead report'}, user=self.lead)
@@ -330,7 +345,7 @@ class WordPressAuthorTests(TestCase):
         self.assertEqual(self.writer.email, 'writer@example.test')
         self.assertEqual(self.writer.password, old_password)
         self.assertFalse(self.writer.is_superuser)
-        self.assertFalse(self.writer.user_permissions.exists())
+        self.assertEqual(set(self.writer.user_permissions.values_list('codename', flat=True)), {'can_edit_articles'})
 
     def test_profile_settings_still_save(self):
         self.login(self.writer)

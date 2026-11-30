@@ -69,16 +69,16 @@ class WordPressClient:
 
 
 def can_manage_authors(user):
-    tier, member = access.get_article_access(user)
-    return tier == 'full' and bool(user.is_superuser or access._leads_content(member)
-                                  or user.has_perm('accounts_app.can_delegate_permissions'))
+    from accounts_app.article_permissions import article_capabilities
+    return 'authors' in article_capabilities(user)
 
 
 def eligible_users(actor):
+    from accounts_app.article_permissions import article_capabilities
     users = User.objects.filter(is_active=True).select_related('profile').order_by('username')
     if actor.is_superuser:
         return list(users)
-    if not can_manage_authors(actor):
+    if not (can_manage_authors(actor) or 'credit_any' in article_capabilities(actor)):
         return [actor]
     return [user for user in users if not user.is_superuser
             and access._in_content_department(access.get_member_for_user(user))]
@@ -182,8 +182,8 @@ def sync_author_photo(user, client=None, rows=None):
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
 def wordpress_authors(request):
-    tier, _ = access.get_article_access(request.user)
-    if tier == 'none':
+    from accounts_app.article_permissions import article_capabilities
+    if not article_capabilities(request.user):
         return Response({'detail': 'You do not have access to Articles & Reports.'}, status=403)
     manage = can_manage_authors(request.user)
     if request.method == 'POST' and not manage:
@@ -191,6 +191,7 @@ def wordpress_authors(request):
     try:
         client = WordPressClient()
         users = eligible_users(request.user)
+        select_author = 'credit_any' in article_capabilities(request.user)
         if request.method == 'POST':
             if not isinstance(request.data, dict):
                 raise AuthorError('Send an author action as a JSON object.', 400)
@@ -220,7 +221,7 @@ def wordpress_authors(request):
                 changed, _ = client.request('POST', f'users/{author["id"]}', json={'name': name.strip()})
                 return Response({'author': public_author(resolve_author(target, client, [changed]))})
             raise AuthorError('Unknown author action.', 400)
-        wp_users = client.users() if manage else client.users(identity_email(request.user))
+        wp_users = client.users() if manage or select_author else client.users(identity_email(request.user))
         members = []
         for user in users:
             try:
@@ -235,8 +236,8 @@ def wordpress_authors(request):
                             'problem_status': problem_status,
                             'article_access': access.get_article_access(user)[0]})
         data = {'members': members, 'me_user_id': request.user.pk, 'can_manage': manage,
-                'can_select_author': bool(request.user.is_superuser)}
-        if request.user.is_superuser:
+                'can_select_author': select_author}
+        if select_author:
             data['selectable_authors'] = [public_author(author) for author in wp_users if is_post_author(author)]
             data['selectable_authors'].sort(key=lambda author: (str(author.get('name') or '').casefold(), author['id']))
         return Response(data)

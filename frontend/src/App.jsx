@@ -131,6 +131,7 @@ const Speakers = lazy(() => import('./pages/Webinar/Speakers.jsx'));
 
 // Articles & Reports (WordPress) Portal
 const WPPosts = lazy(() => import('./pages/WordPress/Posts.jsx'));
+const WPPortalAccess = lazy(() => import('./pages/WordPress/PortalAccess.jsx'));
 const SiteNavManager = lazy(() => import('./pages/WordPress/SiteNavManager.jsx'));
 const SiteMenuManager = lazy(() => import('./pages/WordPress/SiteMenuManager.jsx'));
 const WPMedia = lazy(() => import('./pages/WordPress/MediaLibrary.jsx'));
@@ -346,6 +347,7 @@ function App() {
               {/* Articles & Reports (WordPress) Portal */}
               <Route path="/wordpress" element={<Navigate to="/wordpress/posts" replace />} />
               <Route path="/wordpress/posts" element={<WPPosts type="posts" label="Posts" />} />
+              <Route path="/wordpress/access" element={<WPPortalAccess />} />
               <Route path="/wordpress/pages" element={<WPPosts type="pages" label="Pages" />} />
               <Route path="/wordpress/media" element={<WPMedia />} />
               <Route path="/wordpress/taxonomies" element={<WPTaxonomies />} />

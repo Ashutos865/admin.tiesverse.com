@@ -44,8 +44,11 @@ async function buildPostBody(form, type, status, authorId) {
 
 // This module handles both Posts and Pages (WordPress treats them almost identically).
 export default function Posts({ type = 'posts', label = 'Posts' }) {
-  const { canManageArticles } = useMe();
+  const { canManageArticles, articleCapabilities } = useMe();
   const canManageAccess = canManageArticles && type === 'posts';   // lead/admin/granter, Posts page
+  const canCreate = type === 'pages' ? articleCapabilities.includes('pages') : articleCapabilities.includes('create_draft');
+  const canEdit = type === 'pages' ? articleCapabilities.includes('pages') : articleCapabilities.some(key => ['edit_own', 'edit_all'].includes(key));
+  const canDelete = type === 'pages' ? articleCapabilities.includes('pages') : articleCapabilities.some(key => ['delete_own', 'delete_all'].includes(key));
   const [items, setItems] = useState([]);
   const [cats, setCats] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -104,11 +107,11 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 18, flexWrap: 'wrap' }}>
         <h1 style={{ margin: 0, fontSize: 21, color: 'var(--text-main)' }}>{label}</h1>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <Link to="/wordpress/users" style={{ ...btn(), textDecoration: 'none' }}><Users size={15} /> Authors</Link>
+          {articleCapabilities.includes('authors') && <Link to="/wordpress/users" style={{ ...btn(), textDecoration: 'none' }}><Users size={15} /> Authors</Link>}
           {canManageAccess && (
-            <button onClick={() => setManageAccess(true)} style={btn()}><Users size={15} /> Manage access</button>
+            <Link to="/wordpress/access" style={{ ...btn(), textDecoration: 'none' }}><Users size={15} /> Portal access</Link>
           )}
-          <button onClick={openNew} style={btn('var(--primary)', '#fff')}><Plus size={15} /> New {label.replace(/s$/, '')}</button>
+          {canCreate && <button onClick={openNew} style={btn('var(--primary)', '#fff')}><Plus size={15} /> New {label.replace(/s$/, '')}</button>}
         </div>
       </div>
 
@@ -143,8 +146,8 @@ export default function Posts({ type = 'posts', label = 'Posts' }) {
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{new Date(it.modified).toLocaleDateString()} · <span style={{ padding: '1px 7px', borderRadius: 999, background: bg, color: fg }}>{it.status}</span></div>
                 </div>
                 <a href={it.link} target="_blank" rel="noreferrer" title="View" style={btn()}><Eye size={14} /></a>
-                <button onClick={() => openEdit(it)} title="Edit" style={btn()}><Edit2 size={14} /></button>
-                <button onClick={() => remove(it)} title="Trash" style={{ ...btn(), color: '#dc2626' }}><Trash2 size={14} /></button>
+                {canEdit && <button onClick={() => openEdit(it)} title="Edit" style={btn()}><Edit2 size={14} /></button>}
+                {canDelete && <button onClick={() => remove(it)} title="Trash" style={{ ...btn(), color: '#dc2626' }}><Trash2 size={14} /></button>}
               </div>
             );
           })}
@@ -255,10 +258,10 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
     document.head.append(style);
     return () => style.remove();
   }, []);
-  const { articleAccess } = useMe();
+  const { articleCapabilities } = useMe();
   const { user } = useContext(AuthContext);
   const userId = user?.user_id;
-  const draftOnly = articleAccess === 'draft';   // content writer: no publishing
+  const draftOnly = type === 'posts' && !articleCapabilities.some(key => ['publish_own', 'publish_all'].includes(key));
   const [f, setF] = useState(post);
   const formRef = useRef(post);
   const draftIdRef = useRef(post.id || null);
@@ -275,11 +278,11 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
   const [autoStatus, setAutoStatus] = useState('');
   const [localSaved, setLocalSaved] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [emailSubscribers, setEmailSubscribers] = useState(true);
+  const [emailSubscribers, setEmailSubscribers] = useState(articleCapabilities.includes('send_subscribers'));
   const [mode, setMode] = useState('visual');   // 'visual' | 'html'
   const [picker, setPicker] = useState(false);
-  const [full, setFull] = useState(false);      // distraction-free full screen
-  const [showPreview, setShowPreview] = useState(true);
+  const [full, setFull] = useState(true);      // writing starts without the Admin shell
+  const [showPreview, setShowPreview] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
   const [newCat, setNewCat] = useState('');
   const [localCats, setLocalCats] = useState(cats);
@@ -562,8 +565,10 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
     setRecovery(null);
   };
   const closeEditor = () => {
-    if (type === 'posts' && revisionRef.current > syncedRevisionRef.current && !localSaved &&
-        !window.confirm('This draft could not be saved on this device. Close and lose your latest changes?')) return;
+    if (type === 'posts' && revisionRef.current > syncedRevisionRef.current &&
+        !window.confirm(localSaved
+          ? 'These changes are saved on this device but not in WordPress yet. Close the editor?'
+          : 'This draft could not be saved on this device. Close and lose your latest changes?')) return;
     onClose();
   };
 
@@ -587,7 +592,9 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
     setSaving(true);
     try {
       if (inFlightRef.current) await inFlightRef.current.catch(() => {});
-      const body = await buildPostBody(formRef.current, type, publish === true ? 'publish' : 'draft',
+      const nextStatus = publish === true ? 'publish' :
+        (formRef.current.status === 'pending' ? 'pending' : post.status === 'publish' ? 'publish' : 'draft');
+      const body = await buildPostBody(formRef.current, type, nextStatus,
         validAuthorOverride ? Number(authorChoiceRef.current) : null);
       let id = draftIdRef.current;
       if (firstPublication) {
@@ -616,7 +623,7 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 900, display: 'flex', justifyContent: 'center', overflowY: 'auto', padding: full ? 0 : '24px 16px' }} onClick={closeEditor}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1200, display: 'flex', justifyContent: 'center', overflowY: 'auto', padding: full ? 0 : '24px 16px' }} onClick={closeEditor}>
       <div onClick={e => e.stopPropagation()} style={{ background: 'var(--surface)', borderRadius: full ? 0 : 14, width: '100%', maxWidth: full ? '100%' : 860, height: full ? '100%' : 'fit-content', maxHeight: full ? '100%' : 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column', border: '1px solid var(--outline-variant)' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)' }}>
           <h2 style={{ margin: 0, fontSize: 16, color: 'var(--text-main)' }}>{isNew ? `New ${label.replace(/s$/, '')}` : `Edit ${label.replace(/s$/, '')}`}</h2>
@@ -641,7 +648,7 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
           <button onClick={discardRecovery} style={btn()}>Discard</button>
         </div>}
 
-        <div className={`wp-article-editor-layout${full ? ' wp-article-editor-layout--expanded' : ''}${mobilePreview ? ' wp-article-editor-layout--mobile-preview' : ''}`}>
+        <div className={`wp-article-editor-layout${full ? ' wp-article-editor-layout--expanded' : ''}${!showPreview ? ' wp-article-editor-layout--writing' : ''}${mobilePreview ? ' wp-article-editor-layout--mobile-preview' : ''}`}>
         <div className="wp-article-editor-form" inert={recovery ? true : undefined} style={{ padding: 20 }}>
           <input value={f.title} onChange={e => set('title', e.target.value)} placeholder="Title" style={{ ...field, fontSize: 18, fontWeight: 700 }} />
           <div style={{ minWidth: 0 }}>
@@ -698,12 +705,13 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
             <p style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: '6px 2px 0' }}>Write normally — use the toolbar for headings, lists, links and images. No HTML needed.</p>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+          <details className="wp-article-metadata"><summary>Article details <span>status, image, categories, summary and SEO</span></summary>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 14 }}>
             <div>
               <label style={{ fontSize: 12.5, color: 'var(--text-muted)', fontWeight: 600, display: 'block', marginBottom: 6 }}>Status</label>
               {draftOnly ? (
-                <select value="draft" disabled style={{ ...field, cursor: 'not-allowed', opacity: 0.7 }}>
-                  <option value="draft">Draft (a lead reviews &amp; publishes)</option>
+                <select value={f.status === 'pending' ? 'pending' : 'draft'} onChange={e => set('status', e.target.value)} style={{ ...field, cursor: 'pointer' }}>
+                  <option value="draft">Draft</option><option value="pending">Submit for review</option>
                 </select>
               ) : (
                 <select value={f.status} onChange={e => set('status', e.target.value)} style={{ ...field, cursor: 'pointer' }}>
@@ -760,11 +768,12 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
           {type === 'posts' && !prepublishOpen && <SeoReview post={f} review={visibleSeo} totals={seoTotals} onReview={() => requestSeo(false)}
             onUseExcerpt={() => { if (visibleSeo.result?.excerpt) { set('excerpt', visibleSeo.result.excerpt); markSeoApplied('excerpt'); } }}
             onAddLink={addSeoLink} onAddSourceLink={addSeoSourceLink} onApplyEdit={applySeoEdit} onAddTag={addSeoTag} />}
+          </details>
         </div>
         {full && type === 'posts' && showPreview && <ArticlePreview article={previewArticle} />}
         </div>
 
-        {!draftOnly && type === 'posts' && post.status !== 'publish' && <label style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '12px 20px', borderTop: '1px solid var(--outline-variant)', color: 'var(--text-main)', fontSize: 13, cursor: 'pointer' }}>
+        {!draftOnly && type === 'posts' && post.status !== 'publish' && articleCapabilities.includes('send_subscribers') && <label style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '12px 20px', borderTop: '1px solid var(--outline-variant)', color: 'var(--text-main)', fontSize: 13, cursor: 'pointer' }}>
           <input type="checkbox" checked={emailSubscribers} onChange={e => setEmailSubscribers(e.target.checked)} disabled={saving} />
           Email this article to newsletter subscribers when published
         </label>}
@@ -774,7 +783,7 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
           </span>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0, maxWidth: '100%' }}>
             <button onClick={closeEditor} style={{ ...btn(), flexShrink: 0, whiteSpace: 'nowrap' }}>Close</button>
-            <button onClick={() => save(false)} disabled={saving || authorSaveBlocked} style={{ ...btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : ''), flexShrink: 0, whiteSpace: 'nowrap' }}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} Save draft</button>
+            <button onClick={() => save(false)} disabled={saving || authorSaveBlocked} style={{ ...btn(draftOnly ? 'var(--primary)' : '', draftOnly ? '#fff' : ''), flexShrink: 0, whiteSpace: 'nowrap' }}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Save size={14} />} {f.status === 'pending' ? 'Submit for review' : post.status === 'publish' ? 'Save changes' : 'Save draft'}</button>
             {!draftOnly && (
               <button onClick={() => save(true)} disabled={saving || authorSaveBlocked} style={{ ...btn('var(--primary)', '#fff'), flexShrink: 0, whiteSpace: 'nowrap' }}>{saving ? <Loader2 size={14} className="ma-spin" /> : <Send size={14} />} {f.status === 'publish' ? 'Update' : 'Publish'}</button>
             )}
@@ -784,7 +793,7 @@ function Editor({ type, label, post, cats, onClose, onSaved, onDraftCreated }) {
 
       {prepublishOpen && <div role="dialog" aria-modal="true" aria-labelledby="prepublish-heading"
         onClick={(event) => event.stopPropagation()}
-        style={{ position: 'fixed', inset: 0, zIndex: 940, display: 'grid', placeItems: 'center', padding: 16, background: 'rgba(0,0,0,.55)' }}>
+        style={{ position: 'fixed', inset: 0, zIndex: 1240, display: 'grid', placeItems: 'center', padding: 16, background: 'rgba(0,0,0,.55)' }}>
         <div style={{ width: 'min(100%, 740px)', maxHeight: 'min(90vh, 850px)', display: 'flex', flexDirection: 'column', background: 'var(--surface)', border: '1px solid var(--outline-variant)', borderRadius: 8, color: 'var(--text-main)' }}>
           <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--outline-variant)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
             <div><h2 id="prepublish-heading" style={{ margin: 0, fontSize: 17 }}>Before publishing</h2>

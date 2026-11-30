@@ -225,16 +225,17 @@ export const portals = [
     firstPath: '/wordpress/posts',
     contentAccess: true,   // superuser + content writers/leads (proxy enforces draft-only)
     links: [
-      { name: 'Posts',              path: '/wordpress/posts',      icon: FileText,         contentAccess: true },
-      { name: 'Highlights',         path: '/wordpress/highlights', icon: Star,             manageArticlesOnly: true },
-      { name: 'Ads',                path: '/wordpress/ads',        icon: ImageIcon,       perms: [], superuserOnly: true },
-      { name: 'Pages',              path: '/wordpress/pages',      icon: File,             perms: [], superuserOnly: true },
-      { name: 'Media',              path: '/wordpress/media',      icon: Image,            perms: [], superuserOnly: true },
-      { name: 'Categories & Tags',  path: '/wordpress/taxonomies', icon: Tag,              perms: [], superuserOnly: true },
-      { name: 'Comments',           path: '/wordpress/comments',   icon: MessageSquare,    perms: [], superuserOnly: true },
-      { name: 'Authors',            path: '/wordpress/users',      icon: Users,            contentAccess: true },
-      { name: 'Website Navigation', path: '/wordpress/navigation', icon: LayoutGrid,       perms: [], superuserOnly: true },
-      { name: 'Blog Menu',          path: '/wordpress/blog-menu',  icon: ListTree,         perms: [], superuserOnly: true },
+      { name: 'Posts',              path: '/wordpress/posts',      icon: FileText,         articleCapability: 'view_own' },
+      { name: 'Highlights',         path: '/wordpress/highlights', icon: Star,             articleCapability: 'highlights' },
+      { name: 'Ads',                path: '/wordpress/ads',        icon: ImageIcon,       articleCapability: 'ads' },
+      { name: 'Pages',              path: '/wordpress/pages',      icon: File,             articleCapability: 'pages' },
+      { name: 'Media',              path: '/wordpress/media',      icon: Image,            articleCapability: 'media' },
+      { name: 'Categories & Tags',  path: '/wordpress/taxonomies', icon: Tag,              articleCapability: 'taxonomies' },
+      { name: 'Comments',           path: '/wordpress/comments',   icon: MessageSquare,    articleCapability: 'comments' },
+      { name: 'Authors',            path: '/wordpress/users',      icon: Users,            articleCapability: 'authors' },
+      { name: 'Website Navigation', path: '/wordpress/navigation', icon: LayoutGrid,       articleCapability: 'navigation' },
+      { name: 'Blog Menu',          path: '/wordpress/blog-menu',  icon: ListTree,         articleCapability: 'blog_menu' },
+      { name: 'Portal Access',      path: '/wordpress/access',     icon: ShieldCheck,      manageArticlesOnly: true },
     ],
   },
   {
@@ -412,9 +413,9 @@ function ProfileCard({ collapsed, onNavigate }) {
 
 const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
   const { hasAnyPermission, isSuperuser } = usePermissions();
-  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleAccess, canManageArticles, nimbleAccess, mailAccess, contentAccess, financeAccess, blogAccess, webinarAccess, workshopAccess, eventAccess, webinarCanGrant, workshopCanGrant, eventCanGrant } = useMe();
+  const { isMember, isLead, isAdvisory, isDeveloper, scope, articleCapabilities, canManageArticles, nimbleAccess, mailAccess, contentAccess, financeAccess, blogAccess, webinarAccess, workshopAccess, eventAccess, webinarCanGrant, workshopCanGrant, eventCanGrant } = useMe();
   // Content writers/leads (or superusers) may see Articles & Reports.
-  const hasArticleAccess = isSuperuser || articleAccess === 'full' || articleAccess === 'draft';
+  const hasArticleAccess = isSuperuser || articleCapabilities.length > 0 || canManageArticles;
   // Nimble-department members (or superusers/org-wide staff) may see Nimble Monitor.
   const hasNimbleAccess = isSuperuser || nimbleAccess === 'full';
   const hasMailAccess = isSuperuser || mailAccess === 'admin' || mailAccess === 'user';
@@ -490,6 +491,8 @@ const Sidebar = ({ activePortal, isOpen, onClose, onOpenPalette }) => {
   };
 
   const isLinkVisible = (link) => {
+    if (link.articleCapability) return isSuperuser || articleCapabilities.includes(link.articleCapability) ||
+      (link.articleCapability === 'view_own' && articleCapabilities.includes('view_all'));
     if (link.webinarCapability) return isSuperuser || webinarAccess?.includes(link.webinarCapability);
     if (link.workshopCapability) return isSuperuser || workshopAccess?.includes(link.workshopCapability);
     if (link.eventCapability) return isSuperuser || eventAccess?.includes(link.eventCapability);

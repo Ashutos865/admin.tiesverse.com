@@ -195,6 +195,10 @@ def article_seo_review(request):
     user, _ = auth
     if get_article_access(user)[0] == 'none':
         return JsonResponse({'detail': 'Article access required.'}, status=403)
+    if request.method == 'POST':
+        from accounts_app.article_permissions import article_capabilities
+        if not article_capabilities(user) & {'create_draft', 'edit_own', 'edit_all'}:
+            return JsonResponse({'detail': 'Article editing access required.'}, status=403)
     if request.method == 'GET':
         raw_id = request.GET.get('post_id')
         if raw_id and (not raw_id.isdigit() or int(raw_id) < 1):

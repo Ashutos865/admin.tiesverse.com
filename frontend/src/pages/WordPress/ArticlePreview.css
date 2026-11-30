@@ -19,6 +19,31 @@
   flex-basis: 50%;
 }
 
+.wp-article-editor-layout--writing .wp-article-editor-form {
+  max-width: 920px;
+  margin-inline: auto;
+}
+
+.wp-article-metadata {
+  border-top: 1px solid var(--outline-variant);
+  padding-top: 14px;
+}
+.wp-article-metadata summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.wp-article-metadata summary span {
+  margin-left: 8px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.wp-article-metadata[open] {
+  display: grid;
+  gap: 14px;
+}
+
 .wp-article-preview-pane {
   display: flex;
   flex: 1 1 50%;

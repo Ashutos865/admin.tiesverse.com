@@ -109,36 +109,10 @@ def _leads_content(member):
 
 
 def get_article_access(user):
-    """Classify a user's access to the Articles/Reports (WordPress) portal.
-
-    Returns one of:
-      'full'  -> superuser, the Content lead, or a member granted
-                 `can_publish_articles`: read + create + publish + edit + delete.
-      'draft' -> a member granted `can_edit_articles`:
-                 read + create/save DRAFTS under their own name only. No publish,
-                 no delete, no editing others' published posts.
-      'none'  -> everyone else.
-
-    Also returns the member (or None) so the caller can stamp the author name.
-    """
-    if getattr(user, 'is_superuser', False):
-        return ('full', None)
-    # Explicit Django permission grants win (delegated by a lead/admin).
-    if user and user.has_perm('accounts_app.can_publish_articles'):
-        member = get_member_for_user(user)
-        return ('full', member)
-
+    """Return the post access tier and linked member for legacy callers."""
+    from accounts_app.article_permissions import article_tier
     member = get_member_for_user(user)
-    if member is None:
-        # Back-office staff with no member profile: treat like the old superuser
-        # gate only if they are staff; otherwise no article access.
-        return ('none', None)
-
-    if _leads_content(member):
-        return ('full', member)
-    if user and user.has_perm('accounts_app.can_edit_articles'):
-        return ('draft', member)
-    return ('none', member)
+    return article_tier(user), member
 
 
 def get_content_calendar_access(user):
@@ -155,10 +129,12 @@ def get_content_calendar_access(user):
     if getattr(user, 'is_superuser', False):
         return ('full', None)
 
-    tier, member = get_article_access(user)
-    if tier == 'full':
+    from accounts_app.article_permissions import is_article_manager
+    member = get_member_for_user(user)
+    # Article publishing scopes are independent of Content Calendar ownership.
+    if is_article_manager(user) or (user and user.has_perm('accounts_app.can_publish_articles')):
         return ('full', member)
-    if tier == 'draft':
+    if user and user.has_perm('accounts_app.can_edit_articles'):
         return ('member', member)
     if _in_content_department(member):
         return ('member', member)

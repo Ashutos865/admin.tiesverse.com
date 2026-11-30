@@ -25,6 +25,12 @@ class IsSuperUser(permissions.BasePermission):
         return bool(request.user and request.user.is_superuser)
 
 
+class CanManageSiteNavigation(permissions.BasePermission):
+    def has_permission(self, request, view):
+        from accounts_app.article_permissions import article_capabilities
+        return 'navigation' in article_capabilities(request.user)
+
+
 class IsSuperUserOrWebinarMailer(permissions.BasePermission):
     """Superusers, plus webinar staff who were granted 'send_emails'.
 
@@ -1204,13 +1210,13 @@ class FeaturedContentViewSet(viewsets.ModelViewSet):
 
 
 class SiteNavCategoryViewSet(viewsets.ModelViewSet):
-    """Superuser CRUD for the website's navigation categories (which WordPress
+    """Capability-gated CRUD for website navigation categories (which WordPress
     categories appear in the site nav, their order + display label). Busts the
     public nav cache on every change so the website reflects edits promptly."""
     from .serializers import SiteNavCategorySerializer as _S
     from .models import SiteNavCategory as _M
     serializer_class = _S
-    permission_classes = [IsSuperUser]
+    permission_classes = [CanManageSiteNavigation]
     queryset = _M.objects.all()
 
     def _bust(self):

@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
-from accounts_app.models import EmailCampaign, MailContact, MailContactEvent, NewsletterNotice
+from accounts_app.models import EmailCampaign, MailContact, MailContactEvent, NewsletterNotice, UserProfile
 from accounts_app.newsletter import NEWSLETTER_EVENT
 from accounts_app.test_article_notifications import post, wp_response
 
@@ -22,8 +22,14 @@ class ArticlePublishChoiceTests(TestCase):
 
     def setUp(self):
         user = User.objects.create_user('publish-choice-admin', is_superuser=True)
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        profile.active_portal_session = f'test-session-{user.pk}'
+        profile.portal_last_activity_at = timezone.now()
+        profile.save(update_fields=['active_portal_session', 'portal_last_activity_at'])
+        token = AccessToken.for_user(user)
+        token['portal_sid'] = profile.active_portal_session
         self.client = APIClient()
-        self.client.credentials(HTTP_AUTHORIZATION='Bearer ' + str(AccessToken.for_user(user)))
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer ' + str(token))
         self.url = '/api/wordpress/wp-json/wp/v2/posts/11'
 
     def publish(self, choice, upstream):

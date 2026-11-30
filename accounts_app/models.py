@@ -29,6 +29,9 @@ class UserProfile(models.Model):
     theme = models.CharField(max_length=50, default='light')
     accent_color = models.CharField(max_length=50, default='#3525CD')
     avatar_url = models.URLField(max_length=500, blank=True, default='')
+    # NULL keeps legacy article permissions until a portal manager saves an
+    # explicit grant. An empty list means deliberately no article access.
+    article_capabilities = models.JSONField(null=True, blank=True, default=None)
 
     def __str__(self):
         return f"{self.user.username}'s Profile"
