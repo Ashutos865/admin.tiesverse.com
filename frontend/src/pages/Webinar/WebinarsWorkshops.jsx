@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import {
   createEventRegistration, deleteEventRegistration,
-  updateEventRegistration, getEventRegistrations,
+  updateEventRegistration, getEventRegistrations, eventRegistrationSaveError,
   refundRegistration, syncRegistrationPayment, manageMeetingGuest,
   getFormQuestions, createFormQuestion, updateFormQuestion,
   deleteFormQuestion, reorderFormQuestions,
@@ -2718,7 +2718,7 @@ const WebinarsWorkshops = ({ portalKind = 'webinar' }) => {
       setStepQs(created.filter(q => q?.id));
       setStepQsLoading(false);
     } else {
-      showToast(res?.error || 'Save failed.', 'error');
+      showToast(eventRegistrationSaveError(res), 'error');
     }
     setSaving(false);
   };
@@ -2732,7 +2732,7 @@ const WebinarsWorkshops = ({ portalKind = 'webinar' }) => {
     const res = await updateEventRegistration(formModal.item.id, { ...form, kind: portalKind, price: Number(form.price) || 0,
       recovery_discount_inr: recoveryDiscount(form) });
     if (res?.id || res?.title) { closeModal(); load(); showToast('Updated.'); }
-    else showToast(res?.error || 'Save failed.', 'error');
+    else showToast(eventRegistrationSaveError(res), 'error');
     setSaving(false);
   };
 
@@ -3325,7 +3325,7 @@ function DetailsTab({ item, onSaved, showToast, onManageGuests, canEdit = true }
     if (!Object.keys(changes).length) { setSaving(false); return; }
     const res = await updateEventRegistration(item.id, changes);
     if (res?.id || res?.title) { showToast('Saved.'); await onSaved(); }
-    else showToast(res?.error || 'Save failed — nothing was changed. Please try again.', 'error');
+    else showToast(eventRegistrationSaveError(res), 'error');
     setSaving(false);
   };
 

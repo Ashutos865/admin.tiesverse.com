@@ -350,8 +350,26 @@ export const removeBlogGrant = (member_id) => adminFetch('/api/landing/blog/gran
 
 // EVENT REGISTRATIONS
 export const getEventRegistrations = () => adminFetch('/api/landing/event_registrations');
-export const createEventRegistration = (data) => adminFetch('/api/landing/event_registrations', 'POST', data);
-export const updateEventRegistration = (id, data) => adminFetch(`/api/landing/event_registrations/${id}`, 'PATCH', data);
+const eventRegistrationPayload = (data) => {
+    const payload = { ...data };
+    for (const field of ['start_date', 'end_date']) {
+        if (payload[field] === '') payload[field] = null;
+    }
+    return payload;
+};
+export const eventRegistrationSaveError = (response) => {
+    if (response?.error) return response.error;
+    const fieldNames = { start_date: 'Starts on', end_date: 'Ends on' };
+    const issue = response && typeof response === 'object' && !Array.isArray(response)
+        ? Object.entries(response).find(([, value]) => typeof value === 'string' || Array.isArray(value))
+        : null;
+    if (!issue) return 'Save failed. Please try again.';
+    const [field, details] = issue;
+    const message = Array.isArray(details) ? details.join(' ') : details;
+    return `${fieldNames[field] || field.replaceAll('_', ' ')}: ${message}`;
+};
+export const createEventRegistration = (data) => adminFetch('/api/landing/event_registrations', 'POST', eventRegistrationPayload(data));
+export const updateEventRegistration = (id, data) => adminFetch(`/api/landing/event_registrations/${id}`, 'PATCH', eventRegistrationPayload(data));
 export const deleteEventRegistration = (id) => adminFetch(`/api/landing/event_registrations/${id}`, 'DELETE');
 
 // CAREER (Portal) — candidates sourced from the hosted ATS
