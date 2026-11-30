@@ -86,14 +86,18 @@ class EventSpeakerViewSet(SupabaseSyncMixin, viewsets.ModelViewSet):
     permission_classes = [EventSpeakerPermission]
 
     def _legacy_editor(self, action):
-        return (not allowed_portal_kinds(self.request.user, 'view')
-                and self.request.user.has_perm(f'tiesverse_app.{action}_eventspeaker'))
+        user = self.request.user
+        # A superuser has portal access by definition, but can also manage
+        # legacy/global speakers that are not attached to a hosted session.
+        return bool(user.is_active and user.is_superuser) or (
+            not allowed_portal_kinds(user, 'view')
+            and user.has_perm(f'tiesverse_app.{action}_eventspeaker'))
 
     def get_queryset(self):
         qs = super().get_queryset()
         cap = 'view' if self.request.method in ('GET', 'HEAD') else 'manage_speakers'
         kinds = allowed_portal_kinds(self.request.user, cap)
-        if kinds:
+        if kinds and not self.request.user.is_superuser:
             qs = qs.filter(event__kind__in=kinds)
         elif not self._legacy_editor('view' if self.request.method in ('GET', 'HEAD') else
                                      'delete' if self.request.method == 'DELETE' else 'change'):

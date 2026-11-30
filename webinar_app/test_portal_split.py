@@ -88,6 +88,25 @@ class EventPortalSplitTests(ResourceAuthorizationCase):
             self.assertEqual([row['id'] for row in rows], [visible.id])
             self.request(actor, 'get', f'/api/landing/event_speakers/{hidden.id}/', expected=404)
 
+    def test_superuser_can_manage_global_speakers_without_widening_portal_grants(self):
+        WebinarAccess.objects.create(member=self.members['webinar_staff'],
+                                     capabilities=['manage_speakers'])
+        with patch('tiesverse_app.views.supabase_sync.upsert'), patch(
+            'tiesverse_app.views.supabase_sync.delete',
+        ):
+            created = self.request('admin', 'post', '/api/landing/event_speakers/',
+                                   {'name': 'Global speaker', 'role': 'Guest'}, expected=201).json()
+            speaker_id = created['id']
+            self.assertIn(speaker_id, [row['id'] for row in self.rows(
+                self.request('admin', 'get', '/api/landing/event_speakers/', expected=200))])
+            self.request('admin', 'patch', f'/api/landing/event_speakers/{speaker_id}/',
+                         {'org': 'Research'}, expected=200)
+            self.request('webinar_staff', 'post', '/api/landing/event_speakers/',
+                         {'name': 'Not global', 'role': 'Guest'}, expected=403)
+            self.assertNotIn(speaker_id, [row['id'] for row in self.rows(
+                self.request('webinar_staff', 'get', '/api/landing/event_speakers/', expected=200))])
+            self.request('admin', 'delete', f'/api/landing/event_speakers/{speaker_id}/', expected=204)
+
     def test_wrong_kind_write_and_kind_switch_are_denied(self):
         WebinarAccess.objects.create(member=self.members['user_a'], capabilities=['edit_event'])
         with patch('tiesverse_app.views.supabase_sync.upsert'):

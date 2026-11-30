@@ -83,10 +83,12 @@ const adminFetch = async (path, method = 'GET', body = null) => {
 
     // For DELETE or 204 No Content
     if (res.status === 403) {
-        // Signed in, but not allowed. Say so plainly: the screens that call
-        // this show the message, and "forbidden" sends people to the right
-        // person instead of to a support ticket about missing data.
-        return { error: 'You do not have permission to view this. Ask an admin to give your account access.' };
+        // Preserve the API's action-specific reason. A rejected POST should
+        // not tell someone they lack permission to *view* the page.
+        const detail = await res.json().catch(() => null);
+        const message = detail?.error || detail?.detail;
+        return { error: typeof message === 'string' ? message :
+            `You do not have permission to ${method === 'GET' ? 'view this' : 'perform this action'}. Ask an admin to give your account access.` };
     }
     if (res.status === 204) return { success: true };
 
