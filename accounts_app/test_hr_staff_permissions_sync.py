@@ -69,3 +69,16 @@ class HRStaffPermissionsSyncTests(TestCase):
         output = StringIO()
         call_command('sync_hr_disabled_accounts', '--apply', stdout=output)
         self.assertIn('Deactivated 0 login(s) and 0 member link(s).', output.getvalue())
+
+    def test_hr_rejecting_an_existing_member_disables_its_login_immediately(self):
+        user, member = self.current
+        response = self.client.patch(f'/api/career/onboarding/{member.id}/verify/',
+                                     {'status': 'rejected'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        member.refresh_from_db()
+        user.refresh_from_db()
+        self.assertEqual(member.status, 'rejected')
+        self.assertEqual(member.account_status, 'CANCELLED')
+        self.assertFalse(user.is_active)
+        self.assertFalse(MemberAccount.objects.get(submission=member).is_active)
+        self.assertFalse(account_access_allowed(user))

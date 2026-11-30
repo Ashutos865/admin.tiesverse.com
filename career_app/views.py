@@ -1269,6 +1269,12 @@ class OnboardingVerifyView(APIView):
 
         sub.save()
 
+        # A previously verified member can be rejected from this HR screen.
+        # Keep the linked login and lifecycle in step with that decision.
+        if new_status == 'rejected' and MemberAccount.objects.filter(submission=sub).exists():
+            from .crew_identity import set_account_status
+            set_account_status(sub, 'CANCELLED', actor=request.user)
+
         # Crew ID Standard: identity class is managed here (the Edit Member flow),
         # not in a separate panel. Setting it writes an audit row; the Crew ID
         # itself is never touched. Guarded so a pre-migration DB can't 500.
