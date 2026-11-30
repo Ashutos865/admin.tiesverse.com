@@ -43,7 +43,7 @@ const PermissionsManagement = () => {
     try {
       const usersUrl = isDelegateMode
         ? `${API_URL}/api/accounts/team-members-for-delegation/`
-        : `${API_URL}/api/accounts/users/`;
+        : `${API_URL}/api/accounts/users/?current_team=1`;
       const permsUrl = isDelegateMode
         ? `${API_URL}/api/accounts/delegatable-permissions/`
         : `${API_URL}/api/accounts/permissions/`;
@@ -74,7 +74,8 @@ const PermissionsManagement = () => {
       });
       setUserPerms(permMap);
       setGroupPerms(groupMap);
-      if (staffUsers.length > 0 && !selectedUser) setSelectedUser(staffUsers[0].id);
+      setSelectedUser((current) => staffUsers.some((u) => u.id === current)
+        ? current : (staffUsers[0]?.id ?? null));
     } catch (error) {
       console.error("Error fetching data:", error);
       showToast('Failed to load data', 'error');
@@ -383,7 +384,7 @@ const PermissionsManagement = () => {
 
           {/* ── Left: User List ── */}
           <div style={styles.userListWrap} className="pm-userlist">
-            <div style={styles.userListHeader}>Staff Users · {visibleUsers.length}{q ? ` of ${users.length}` : ''}</div>
+            <div style={styles.userListHeader}>Current Staff · {visibleUsers.length}{q ? ` of ${users.length}` : ''}</div>
             <div style={{ padding: '0.6rem 0.6rem 0' }}>
               <div style={{ position: 'relative' }}>
                 <Users size={14} style={{ position: 'absolute', left: '0.7rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />

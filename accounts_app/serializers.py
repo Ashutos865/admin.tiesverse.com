@@ -106,6 +106,22 @@ class UserSerializer(serializers.ModelSerializer):
             .values_list('codename', flat=True).distinct()
         )
 
+    def validate_is_active(self, value):
+        if value and self.instance:
+            from .account_status import member_record_allows_access
+            if not member_record_allows_access(self.instance):
+                raise serializers.ValidationError(
+                    'HR has disabled this membership. Restore the member in HR before enabling login.')
+        return value
+
+    def validate_permissions(self, value):
+        if self.instance:
+            from .account_status import account_access_allowed
+            if not account_access_allowed(self.instance):
+                raise serializers.ValidationError(
+                    'Permissions cannot be changed while this account is disabled or offboarded.')
+        return value
+
     def create(self, validated_data):
         permission_codenames = validated_data.pop('permissions', [])
         password = validated_data.pop('password', None)

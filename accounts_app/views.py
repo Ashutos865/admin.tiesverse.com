@@ -87,6 +87,15 @@ class UserViewSet(viewsets.ModelViewSet):
     serializer_class = UserSerializer
     permission_classes = [IsSuperUser]
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == 'list' and self.request.query_params.get('current_team') == '1':
+            from .account_status import account_access_allowed
+            active_ids = [user.pk for user in queryset.filter(is_active=True)
+                          if account_access_allowed(user)]
+            return queryset.filter(pk__in=active_ids)
+        return queryset
+
 
 class PermissionViewSet(viewsets.ReadOnlyModelViewSet):
     """
@@ -176,7 +185,10 @@ class TeamMembersForDelegationView(views.APIView):
             if m.candidate_email and any(d in (m.assigned_departments or []) for d in my_depts)
         ]
 
-        users = User.objects.filter(email__in=member_emails, is_superuser=False)
+        from .account_status import account_access_allowed
+        users = [user for user in User.objects.filter(email__in=member_emails,
+                                                       is_superuser=False, is_active=True)
+                 if account_access_allowed(user)]
         return response.Response(UserSerializer(users, many=True).data)
 
 
@@ -197,6 +209,12 @@ class DelegatePermissionsView(views.APIView):
         if target.is_superuser:
             return response.Response(
                 {'error': 'Cannot modify superuser permissions'}, status=403
+            )
+
+        from .account_status import account_access_allowed
+        if not account_access_allowed(target):
+            return response.Response(
+                {'error': 'This account is disabled or is no longer an active team member.'}, status=409
             )
 
         requested = set(request.data.get('permissions', []))
