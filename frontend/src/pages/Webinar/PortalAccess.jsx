@@ -3,10 +3,10 @@ import { Search, ShieldCheck, Eye, Loader2 } from 'lucide-react';
 import { getWebinarAccessGrants, getWebinarMyAccess, setWebinarAccess } from '../../apiClient';
 
 /**
- * Who can do what in the Webinar & Workshop portal.
+ * Who can do what in each hosted-session portal.
  *
- * Only a superadmin (or a portal lead, for their own team) can open this.
- * Members of the Webinar or Workshop departments already read everything;
+ * Admins, Advisory, and relevant team leads or co-leads manage their teams.
+ * Webinar and Workshop members read their own portal and Events by default;
  * this page is for handing out the abilities that change things.
  */
 
@@ -61,23 +61,23 @@ export default function PortalAccess({ portalKind = 'webinar' }) {
     setSavingId(null);
     if (res?.error) return flash(res.error);
     setMembers((list) => list.map((m) => (m.id === member.id ? { ...m, capabilities: res.capabilities || next } : m)));
-    flash(`${member.name}: ${next.length ? `${next.length} permission${next.length > 1 ? 's' : ''}` : 'read-only'}`);
+    flash(`${member.name}: ${next.length ? `${next.length} permission${next.length > 1 ? 's' : ''}` : member.in_portal_dept ? 'read-only' : 'no access'}`);
   };
 
   const revoke = async (member) => {
-    if (!window.confirm(`Remove all granted permissions for ${member.name}? They keep read-only access if they are in a portal department.`)) return;
+    if (!window.confirm(`Remove all granted permissions for ${member.name}? Team members keep read-only access.`)) return;
     setSavingId(member.id);
     const res = await setWebinarAccess(member.id, [], portalKind);
     setSavingId(null);
     if (res?.error) return flash(res.error);
     setMembers((list) => list.map((m) => (m.id === member.id ? { ...m, capabilities: [] } : m)));
-    flash(`${member.name} is back to read-only.`);
+    flash(`${member.name}: ${member.in_portal_dept ? 'read-only access' : 'access removed'}.`);
   };
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return members.filter((m) => {
-      if (onlyWithAccess && !m.capabilities.length && !m.in_portal_dept) return false;
+      if (onlyWithAccess && !m.capabilities.length && !m.in_portal_dept && !m.automatic_access) return false;
       if (!q) return true;
       return (`${m.name} ${m.email} ${(m.departments || []).join(' ')}`).toLowerCase().includes(q);
     });
@@ -93,7 +93,7 @@ export default function PortalAccess({ portalKind = 'webinar' }) {
         <div style={card}>
           <h2 style={{ fontSize: 16, fontWeight: 800, margin: '0 0 6px', color: 'var(--text-main)' }}>Not available</h2>
           <p style={{ fontSize: 13.5, color: 'var(--text-muted)', margin: 0, lineHeight: 1.6 }}>
-            Only a superadmin or the {portalName} lead can manage who has access here.
+            Superusers, Admins, Advisory, and the relevant team leads or co-leads manage access here.
             Ask one of them if you need permissions changed.
           </p>
         </div>
@@ -108,8 +108,10 @@ export default function PortalAccess({ portalKind = 'webinar' }) {
         <h1 style={{ fontSize: 20, fontWeight: 800, margin: 0, color: 'var(--text-main)' }}>Portal Access</h1>
       </div>
       <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '0 0 18px', lineHeight: 1.6, maxWidth: 720 }}>
-        Anyone in the <strong>{portalName}</strong> department can read this portal by default.
-        Use these switches to let someone make changes. Removing every switch returns them to read-only.
+        {portalKind === 'event' ? 'Webinar and Workshop team members can read Events by default.' :
+          `Anyone in the ${portalName} department can read this portal by default.`}
+        {' '}Grant View portal to someone in another team, then choose any action permissions they need.
+        Leads and co-leads manage only their own teams.
       </p>
 
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
@@ -139,6 +141,11 @@ export default function PortalAccess({ portalKind = 'webinar' }) {
                   <Eye size={12} /> READ-ONLY BY DEPARTMENT
                 </span>
               )}
+              {m.automatic_access && (
+                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-main)' }}>
+                  {m.automatic_access === 'role' ? 'FULL ACCESS BY ROLE' : 'FULL ACCESS AS LEAD / CO-LEAD'}
+                </span>
+              )}
               {granted > 0 && (
                 <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--primary, #fe7a00)' }}>
                   {granted} GRANTED
@@ -148,13 +155,18 @@ export default function PortalAccess({ portalKind = 'webinar' }) {
                 {(m.departments || []).join(' · ') || 'No department'}
               </span>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {caps.filter((c) => c.key !== 'view').map((c) => {
-                const on = m.capabilities.includes(c.key);
+            {m.automatic_access ? (
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                This access follows their role or team leadership and cannot be removed here.
+              </p>
+            ) : <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {caps.filter((c) => c.key !== 'view' || !m.in_portal_dept).map((c) => {
+                const viewIncluded = c.key === 'view' && m.capabilities.some((key) => key !== 'view');
+                const on = m.capabilities.includes(c.key) || viewIncluded;
                 return (
-                  <button key={c.key} type="button" style={chip(on)} disabled={savingId === m.id}
+                  <button key={c.key} type="button" style={chip(on)} disabled={savingId === m.id || viewIncluded}
                     onClick={() => toggle(m, c.key)}>
-                    {on ? '✓ ' : ''}{c.label}
+                    {on ? '✓ ' : ''}{c.key === 'view' ? `View ${portalName.toLowerCase()} portal` : c.label}
                   </button>
                 );
               })}
@@ -164,7 +176,7 @@ export default function PortalAccess({ portalKind = 'webinar' }) {
                   Remove all
                 </button>
               )}
-            </div>
+            </div>}
           </div>
         );
       })}

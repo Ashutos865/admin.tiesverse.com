@@ -1,12 +1,13 @@
 """The two staff portals must never expose each other's hosted sessions."""
 from unittest.mock import patch
 
+from django.contrib.auth.models import Group
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 
 from config.resource_authorization_test_support import ResourceAuthorizationCase
 from accounts_app.models import UserProfile
-from career_app.models import WebinarAccess, WorkshopAccess, EventAccess
+from career_app.models import HRDepartment, WebinarAccess, WorkshopAccess, EventAccess
 from tiesverse_app.models import Event, EventRegistration, EventSpeaker
 
 
@@ -16,6 +17,14 @@ class EventPortalSplitTests(ResourceAuthorizationCase):
         self.actor('webinar_staff', 'Webinar')
         self.actor('workshop_staff', 'Workshop')
         self.actor('event_staff', 'Events')
+        self.actor('hr_staff', 'HR', 'hr')
+        self.actor('webinar_lead', 'Webinar', 'team_lead')
+        self.actor('webinar_colead', 'Webinar')
+        self.actor('workshop_lead', 'Workshop', 'team_lead')
+        self.actor('workshop_colead', 'Workshop')
+        self.actor('admin_staff', 'Operations')
+        self.actor('advisory_group', 'Operations')
+        self.actor('role_admin', 'Operations', 'admin')
         for name, user in self.users.items():
             sid = f'portal-split-test-{name}'
             UserProfile.objects.filter(user=user).update(
@@ -52,13 +61,106 @@ class EventPortalSplitTests(ResourceAuthorizationCase):
         self.assertNotIn('manage_registrations', webinar['capabilities'])
         self.assertNotIn('edit_event', event['capabilities'])
 
+    def test_event_is_shared_for_viewing_but_actions_stay_separate(self):
+        ordinary = Event.objects.create(title='Shared event', date='01 Dec 2026')
+        for actor in ('webinar_staff', 'workshop_staff'):
+            mine = self.request(actor, 'get', '/api/career/me/', expected=200).json()
+            self.assertIn('view', mine['event_access'])
+            self.assertNotIn('edit_event', mine['event_access'])
+            self.assertEqual([row['id'] for row in self.rows(
+                self.request(actor, 'get', '/api/landing/events/', expected=200))], [ordinary.id])
+            self.request(actor, 'post', '/api/landing/events/',
+                         {'title': 'Not allowed', 'date': '01 Dec 2026'}, expected=403)
+        self.request('webinar_staff', 'get', '/api/landing/event_registrations/', expected=200)
+        self.request('workshop_staff', 'get', '/api/landing/event_registrations/', expected=200)
+        self.request('user_a', 'get', '/api/landing/events/', expected=403)
+
+    def test_senior_roles_are_automatic_but_hr_needs_a_grant(self):
+        self.users['admin_staff'].groups.add(Group.objects.create(name='Admins'))
+        self.users['advisory_group'].groups.add(Group.objects.create(name='Advisory'))
+        for actor in ('admin', 'advisory', 'admin_staff', 'advisory_group', 'role_admin'):
+            mine = self.request(actor, 'get', '/api/career/me/', expected=200).json()
+            for kind in ('webinar', 'workshop', 'event'):
+                self.assertIn('edit_event', mine[f'{kind}_access'])
+                self.assertTrue(mine[f'{kind}_can_grant'])
+        hr = self.request('hr_staff', 'get', '/api/career/me/', expected=200).json()
+        for kind in ('webinar', 'workshop', 'event'):
+            self.assertEqual(hr[f'{kind}_access'], [])
+            self.assertFalse(hr[f'{kind}_can_grant'])
+        members = self.request('admin_staff', 'get',
+                               '/api/webinar/access/?portal_kind=event', expected=200).json()['members']
+        by_name = {row['name']: row for row in members}
+        self.assertEqual(by_name['admin_staff']['automatic_access'], 'role')
+        self.assertEqual(by_name['advisory_group']['automatic_access'], 'role')
+        self.assertEqual(by_name['hr_staff']['automatic_access'], '')
+
+    def test_other_team_can_receive_view_only_access_and_lose_it(self):
+        endpoint = '/api/webinar/access/'
+        payload = {'portal_kind': 'event', 'member_id': self.members['user_a'].id,
+                   'capabilities': ['view']}
+        self.request('admin', 'post', endpoint, payload, expected=200)
+        mine = self.request('user_a', 'get', '/api/career/me/', expected=200).json()
+        self.assertEqual(mine['event_access'], ['view'])
+        self.assertEqual(mine['webinar_access'], [])
+        self.assertEqual(mine['workshop_access'], [])
+        self.request('user_a', 'get', '/api/landing/events/', expected=200)
+        self.request('user_a', 'post', '/api/landing/events/',
+                     {'title': 'Not allowed', 'date': '01 Dec 2026'}, expected=403)
+        self.request('admin', 'post', endpoint, {**payload, 'capabilities': []}, expected=200)
+        self.assertEqual(self.request('user_a', 'get', '/api/career/me/', expected=200)
+                         .json()['event_access'], [])
+
+    def test_lead_and_colead_can_grant_and_revoke_only_their_team(self):
+        HRDepartment.objects.create(name='Webinar', lead_name='webinar_lead',
+                                    co_lead_name='webinar_colead')
+        HRDepartment.objects.create(name='Workshop', lead_name='workshop_lead',
+                                    co_lead_name='workshop_colead')
+        from career_app import access
+        self.assertIn('Webinar', access.led_department_names(
+            access.get_member_for_user(self.users['webinar_colead'])))
+        own_members = self.request('webinar_lead', 'get',
+                                   '/api/webinar/access/?portal_kind=event', expected=200).json()['members']
+        self.assertEqual(next(row for row in own_members if row['name'] == 'webinar_colead')
+                         ['automatic_access'], 'lead')
+        endpoint = '/api/webinar/access/'
+        for actor, kind, own, other in (
+            ('webinar_lead', 'webinar', 'webinar_staff', 'workshop_staff'),
+            ('webinar_colead', 'webinar', 'webinar_staff', 'workshop_staff'),
+            ('workshop_lead', 'workshop', 'workshop_staff', 'webinar_staff'),
+            ('workshop_colead', 'workshop', 'workshop_staff', 'webinar_staff'),
+            ('webinar_lead', 'event', 'webinar_staff', 'workshop_staff'),
+            ('webinar_colead', 'event', 'webinar_staff', 'workshop_staff'),
+            ('workshop_lead', 'event', 'workshop_staff', 'webinar_staff'),
+            ('workshop_colead', 'event', 'workshop_staff', 'webinar_staff'),
+        ):
+            allowed = self.request(actor, 'get', endpoint + f'?portal_kind={kind}', expected=200).json()
+            ids = {member['id'] for member in allowed['members']}
+            self.assertIn(self.members[own].id, ids)
+            self.assertNotIn(self.members[other].id, ids)
+            payload = {'portal_kind': kind, 'member_id': self.members[own].id,
+                       'capabilities': ['edit_event']}
+            self.request(actor, 'post', endpoint, payload, expected=200)
+            self.assertIn('edit_event', self.request(own, 'get', '/api/career/me/', expected=200)
+                          .json()[f'{kind}_access'])
+            self.request(actor, 'post', endpoint,
+                         {**payload, 'member_id': self.members[other].id}, expected=403)
+            self.request(actor, 'post', endpoint, {**payload, 'capabilities': []}, expected=200)
+            self.assertNotIn('edit_event', self.request(own, 'get', '/api/career/me/', expected=200)
+                             .json()[f'{kind}_access'])
+        self.request('webinar_lead', 'get', endpoint + '?portal_kind=workshop', expected=403)
+        self.request('workshop_colead', 'get', endpoint + '?portal_kind=webinar', expected=403)
+        # An org-wide manager can grant a Research member any one portal.
+        self.request('advisory', 'post', endpoint,
+                     {'portal_kind': 'event', 'member_id': self.members['user_a'].id,
+                      'capabilities': ['edit_event']}, expected=200)
+
     def test_ordinary_events_are_independent_of_webinar_and_workshop_access(self):
         with patch('tiesverse_app.views.supabase_sync.upsert'):
             ordinary = Event.objects.create(title='Ordinary summit', date='01 Dec 2026')
         rows = self.rows(self.request('event_staff', 'get', '/api/landing/events/', expected=200))
         self.assertEqual([row['id'] for row in rows], [ordinary.id])
-        self.request('webinar_staff', 'get', '/api/landing/events/', expected=403)
-        self.request('workshop_staff', 'get', '/api/landing/events/', expected=403)
+        self.request('webinar_staff', 'get', '/api/landing/events/', expected=200)
+        self.request('workshop_staff', 'get', '/api/landing/events/', expected=200)
         self.grant('user_a', 'tiesverse_app', 'view_event')
         mine = self.request('user_a', 'get', '/api/career/me/', expected=200).json()
         self.assertIn('view', mine['event_access'])

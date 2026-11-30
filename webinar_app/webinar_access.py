@@ -1,15 +1,13 @@
 """Granular Webinar-portal access control.
 
-Capabilities are per-member:
-  * Superuser                           → everything, and may grant to others
-  * Admin / Advisory / HR               → everything
-  * A Webinar/Workshop department lead  → everything for their portal
-  * Webinar or Workshop dept members    → 'view' only (read-only)
-  * Anyone else                         → exactly what's granted in WebinarAccess
+Capabilities are per-member and per-portal:
+  * Superuser / Admin / Advisory        → everything, including grants
+  * A department lead or co-lead        → full access for their portal
+  * Webinar and Workshop teams          → their own portal and Events, read-only
+  * Anyone else                         → explicit portal grants only
 
-Granting is deliberately narrower than using the portal: only a superadmin (or
-a department lead, for their own team) hands out capabilities, so a member with
-'edit_event' cannot quietly widen their own access.
+Granting requires an org-wide role or department leadership, and leads are
+limited to their own team. A member with 'edit_event' cannot widen access.
 
 The Webinar admin views were previously open to any authenticated user; these
 gates tighten that without affecting the public registration endpoints.
@@ -23,10 +21,13 @@ from rest_framework.response import Response
 from career_app.models import HRDepartment, WebinarAccess, WorkshopAccess, EventAccess
 from career_app import access
 
-WEBINAR_DEPT = 'Webinar'
-# Both portals live behind the same gate: whoever sits in either department
-# can read the listings, and neither can change anything without a grant.
-PORTAL_DEPTS = ('Webinar', 'Workshop', 'Workshops', 'Webinars')
+PORTAL_DEPARTMENTS = {
+    'webinar': {'webinar', 'webinars'},
+    'workshop': {'workshop', 'workshops'},
+    # Events are shared work for both hosted-session teams. An Events team, if
+    # present, retains its own access; actions still require an Event grant.
+    'event': {'event', 'events', 'webinar', 'webinars', 'workshop', 'workshops'},
+}
 
 # (key, label) — labels are shown in the grant UI.
 CAPABILITIES = [
@@ -42,12 +43,14 @@ CAP_KEYS = [k for k, _ in CAPABILITIES]
 
 
 def _is_org_admin(user):
+    if not user or not getattr(user, 'is_authenticated', False) or not getattr(user, 'is_active', False):
+        return False
     if getattr(user, 'is_superuser', False):
         return True
-    if user.groups.filter(name__in=['Admins', 'HR', 'Advisory']).exists():
+    if user.groups.filter(name__in=['Admins', 'Advisory']).exists():
         return True
     m = access.get_member_for_user(user)
-    return bool(m and (m.portal_role or '') in ('admin', 'advisory', 'hr'))
+    return bool(m and (m.portal_role or '').lower() in ('admin', 'advisory'))
 
 
 def _leads_webinar(member, portal_kind='webinar'):
@@ -62,9 +65,7 @@ def _leads_webinar(member, portal_kind='webinar'):
     if not member:
         return False
     led = {str(d).strip().lower() for d in access.led_department_names(member)}
-    names = {'workshop', 'workshops'} if portal_kind == 'workshop' else (
-        {'event', 'events'} if portal_kind == 'event' else {'webinar', 'webinars'})
-    return bool(led & names)
+    return bool(led & PORTAL_DEPARTMENTS.get(portal_kind, set()))
 
 
 def _in_portal_dept(member, portal_kind='webinar'):
@@ -72,28 +73,51 @@ def _in_portal_dept(member, portal_kind='webinar'):
     if not member:
         return False
     assigned = {str(d).strip().lower() for d in (member.assigned_departments or [])}
-    names = {'workshop', 'workshops'} if portal_kind == 'workshop' else (
-        {'event', 'events'} if portal_kind == 'event' else {'webinar', 'webinars'})
-    return bool(assigned & names)
+    return bool(assigned & PORTAL_DEPARTMENTS.get(portal_kind, set()))
+
+
+def grantable_departments(user, portal_kind='webinar'):
+    """Departments whose grants this lead or co-lead may change.
+
+    None means an org-wide Superuser/Admin/Advisory grant manager. The caller
+    must still check can_grant before using this to select members.
+    """
+    if (portal_kind not in PORTAL_DEPARTMENTS or not user or
+            not getattr(user, 'is_authenticated', False) or
+            not getattr(user, 'is_active', False)):
+        return set()
+    if _is_org_admin(user):
+        return None
+    member = access.get_member_for_user(user)
+    led = {str(name).strip().lower() for name in access.led_department_names(member)}
+    return led & PORTAL_DEPARTMENTS[portal_kind]
+
+
+def can_grant_member(user, member, portal_kind='webinar'):
+    departments = grantable_departments(user, portal_kind)
+    if departments is None:
+        return True
+    assigned = {str(name).strip().lower() for name in (member.assigned_departments or [])}
+    return bool(departments & assigned)
 
 
 def can_grant(user, portal_kind='webinar'):
     """Who may grant/revoke portal access to others.
 
-    Deliberately tighter than `_is_org_admin`: giving out capabilities is a
-    superadmin action, plus the portal's own lead for their team. An HR or
-    advisory member can use the portal fully but cannot widen anyone's access.
+    Org-wide Superuser/Admin/Advisory may manage any verified member. Leads and
+    co-leads may manage only members of departments they actually lead.
     """
     if portal_kind not in ('webinar', 'workshop', 'event'):
         return False
-    if getattr(user, 'is_superuser', False):
-        return True
-    return _leads_webinar(access.get_member_for_user(user), portal_kind)
+    departments = grantable_departments(user, portal_kind)
+    return departments is None or bool(departments)
 
 
 def member_capabilities(user, portal_kind='webinar'):
     """The set of webinar capability keys this user has."""
-    if portal_kind not in ('webinar', 'workshop', 'event') or not user or not getattr(user, 'is_authenticated', False):
+    if (portal_kind not in PORTAL_DEPARTMENTS or not user or
+            not getattr(user, 'is_authenticated', False) or
+            not getattr(user, 'is_active', False)):
         return set()
     if _is_org_admin(user):
         return set(CAP_KEYS)

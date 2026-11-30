@@ -4831,22 +4831,25 @@ def webinar_my_access(request):
 def webinar_access_admin(request):
     """GET: current grants (granters only). POST {member_id, capabilities:[...]}:
     set a member's webinar capabilities (empty list = revoke all)."""
-    from career_app.models import OnboardingSubmission, WebinarAccess, WorkshopAccess, EventAccess
+    from career_app.models import OnboardingSubmission, MemberAccount, WebinarAccess, WorkshopAccess, EventAccess
     portal_kind = (request.query_params.get('portal_kind') if request.method == 'GET'
                    else request.data.get('portal_kind')) or 'webinar'
     if portal_kind not in ('webinar', 'workshop', 'event'):
         return Response({'error': 'Invalid portal kind.'}, status=400)
     grant_model = {'webinar': WebinarAccess, 'workshop': WorkshopAccess, 'event': EventAccess}[portal_kind]
     if not can_grant(request.user, portal_kind):
-        return Response({'error': 'Only a superadmin or the portal lead can manage access.'},
+        return Response({'error': 'Only an Admin, Advisory member, or relevant team lead or co-lead can manage access.'},
                         status=status.HTTP_403_FORBIDDEN)
-    from .webinar_access import _in_portal_dept
-    is_superadmin = bool(request.user.is_superuser)
+    from .webinar_access import _in_portal_dept, _leads_webinar, can_grant_member
     eligible = OnboardingSubmission.objects.filter(status='verified')
-    if not is_superadmin:
-        eligible = [member for member in eligible if _in_portal_dept(member, portal_kind)]
+    eligible = [member for member in eligible if can_grant_member(request.user, member, portal_kind)]
     eligible_ids = {member.id for member in eligible}
     if request.method == 'GET':
+        from django.contrib.auth import get_user_model
+        linked_ids = dict(MemberAccount.objects.filter(submission_id__in=eligible_ids)
+                          .values_list('submission_id', 'user_id'))
+        linked_users = {user.pk: user for user in get_user_model().objects
+                        .filter(pk__in=linked_ids.values()).prefetch_related('groups')}
         rows = [{
             'member_id': wa.member_id,
             'member_name': (wa.member.candidate_name if wa.member_id else ''),
@@ -4857,14 +4860,23 @@ def webinar_access_admin(request):
         # Everyone who could be granted, not just those already holding a grant:
         # without this the UI can only edit existing rows and there is no way to
         # give a new person access at all.
-        members = [{
-            'id': m.id,
-            'name': m.candidate_name or m.candidate_email or f'Member {m.id}',
-            'email': m.candidate_email or '',
-            'departments': m.assigned_departments or [],
-            'in_portal_dept': _in_portal_dept(m, portal_kind),
-            'capabilities': [],
-        } for m in sorted(eligible, key=lambda member: member.candidate_name or '')]
+        members = []
+        for m in sorted(eligible, key=lambda member: member.candidate_name or ''):
+            user = linked_users.get(linked_ids.get(m.id))
+            role_access = bool(user and user.is_active and (
+                user.is_superuser or
+                {'Admins', 'Advisory'} & {group.name for group in user.groups.all()} or
+                (m.portal_role or '').lower() in ('admin', 'advisory')))
+            members.append({
+                'id': m.id,
+                'name': m.candidate_name or m.candidate_email or f'Member {m.id}',
+                'email': m.candidate_email or '',
+                'departments': m.assigned_departments or [],
+                'in_portal_dept': _in_portal_dept(m, portal_kind),
+                'automatic_access': 'role' if role_access else (
+                    'lead' if _leads_webinar(m, portal_kind) else ''),
+                'capabilities': [],
+            })
         by_id = {r['member_id']: r['capabilities'] for r in rows}
         for m in members:
             m['capabilities'] = by_id.get(m['id'], [])
@@ -4877,7 +4889,7 @@ def webinar_access_admin(request):
     if not member:
         return Response({'error': 'Member not found.'}, status=status.HTTP_404_NOT_FOUND)
     if member.id not in eligible_ids:
-        return Response({'error': 'You may grant access only to your portal team.'},
+        return Response({'error': 'You may manage access only for members of your led team.'},
                         status=status.HTTP_403_FORBIDDEN)
     if caps:
         wa, _ = grant_model.objects.update_or_create(
