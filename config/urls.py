@@ -165,6 +165,7 @@ urlpatterns = [
     path('api/career/', include('career_app.urls')),
     path('api/form-portal/', include('career_app.form_portal_urls')),
     path('api/webinar/', include('webinar_app.urls')),
+    path('api/hr/', include('hr_app.urls')),
     path('api/learn/', include('learn_app.urls')),
     path('api/docs/', include('docs_app.urls')),
     path('api/nimble/', include('nimble_app.urls')),

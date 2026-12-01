@@ -81,7 +81,7 @@ class CanDelegate(permissions.BasePermission):
 
 # ── Core viewsets (superuser-only) ────────────────────────────────────────────
 
-APP_LABELS = ['tiesverse_app', 'career_app', 'webinar_app']
+APP_LABELS = ['tiesverse_app', 'career_app', 'webinar_app', 'hr_app']
 
 # accounts_app custom permissions that must also appear in the matrix / be
 # delegatable, even though accounts_app isn't in APP_LABELS.
