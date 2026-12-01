@@ -100,9 +100,6 @@ const adminFetch = async (path, method = 'GET', body = null) => {
     }
 };
 
-export const hrRequest = (path, method = 'GET', body = null) =>
-    adminFetch(`/api/hr/${path.replace(/^\/+/, '')}`, method, body);
-
 // MEDIA (Cloudinary image upload) — multipart, so no JSON Content-Type.
 // Both nginx and the media view stop at 25 MB. Checking here means a too-big
 // file is named and refused instantly instead of uploading for a minute and

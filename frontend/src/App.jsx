@@ -122,8 +122,6 @@ const CertificateTemplates = lazy(() => import('./pages/Certificates/Certificate
 const CertificateEditor = lazy(() => import('./pages/Certificates/CertificateEditor.jsx'));
 const CertificateGenerate = lazy(() => import('./pages/Certificates/CertificateGenerate.jsx'));
 const GeneratedCertificates = lazy(() => import('./pages/Certificates/GeneratedCertificates.jsx'));
-const HROperations = lazy(() => import('./pages/HR/HRPortal.jsx'));
-const CandidateDocuments = lazy(() => import('./pages/HR/CandidateDocuments.jsx'));
 
 // Webinar (named exports need a small default-wrapper for React.lazy)
 const ManagingList = lazy(() => import('./pages/Webinar/index.jsx').then(m => ({ default: m.ManagingList })));
@@ -190,7 +188,6 @@ function App() {
                    element={<ProtectedRoute><PublicFormRedirect edit /></ProtectedRoute>} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
             <Route path="/reset-password" element={<ResetPassword />} />
-            <Route path="/candidate-documents/:token" element={<CandidateDocuments />} />
             <Route path="/" element={<Navigate to="/tiesverse/dashboard" replace />} />
 
             <Route element={
@@ -276,13 +273,6 @@ function App() {
               <Route path="/career/tasks" element={<Navigate to="/hr/tasks" replace />} />
 
               {/* HR Portal Routes */}
-              <Route path="/hr/operations" element={<HROperations section="dashboard" />} />
-              <Route path="/hr/operations/recruitment" element={<HROperations section="recruitment" />} />
-              <Route path="/hr/operations/internships" element={<HROperations section="internships" />} />
-              <Route path="/hr/operations/certificates" element={<HROperations section="certificates" />} />
-              <Route path="/hr/operations/offers" element={<HROperations section="offers" />} />
-              <Route path="/hr/operations/policies" element={<HROperations section="policies" />} />
-              <Route path="/hr/operations/mail-templates" element={<HROperations section="mail-templates" />} />
               <Route path="/hr/directory" element={<MasterDirectory />} />
               <Route path="/hr/team" element={<TeamDirectory />} />
               <Route path="/hr/crew-identity" element={<CrewIdentity />} />

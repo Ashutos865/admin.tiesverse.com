@@ -168,7 +168,6 @@ INSTALLED_APPS = [
     'career_app',
     'webinar_app',
     'accounts_app',
-    'hr_app',
     'learn_app',
     'docs_app',
     'nimble_app',
@@ -477,14 +476,12 @@ DEVELOPER_EMAILS = [
 # DISABLED until careers@tiesverse.com is verified in SES — flip
 # OFFER_EMAIL_ENABLED=True in env to go live.
 SES_CAREERS_FROM_EMAIL = os.environ.get('SES_CAREERS_FROM_EMAIL', 'noreply-career@mail.tiesverse.com')
-SES_HR_FROM_EMAIL = os.environ.get('SES_HR_FROM_EMAIL', SES_FROM_EMAIL)
 OFFER_EMAIL_ENABLED = os.environ.get('OFFER_EMAIL_ENABLED', 'False').lower() == 'true'
 
 WEBSITE_URL = os.environ.get('WEBSITE_URL', 'https://tiesverse.com')
 FORMS_BASE_URL = os.environ.get('FORMS_BASE_URL', 'https://forms.tiesverse.com')
 # Base URL of THIS admin portal frontend — used to build password-reset links.
 ADMIN_PORTAL_URL = os.environ.get('ADMIN_PORTAL_URL', 'http://localhost:5173')
-FRONTEND_PUBLIC_URL = os.environ.get('FRONTEND_PUBLIC_URL', ADMIN_PORTAL_URL).rstrip('/')
 # Who is asked when a lead does not decide on a probation / internship.
 FOUNDER_EMAILS = [e.strip() for e in os.environ.get('FOUNDER_EMAILS', 'ashutosp865@gmail.com,hello@tiesverse.com').split(',') if e.strip()]
 # Departments whose members the Content Calendar's assignee pickers offer.

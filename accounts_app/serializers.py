@@ -163,7 +163,7 @@ class UserSerializer(serializers.ModelSerializer):
     def _assign_permissions(self, user, codenames):
         """Clear existing permissions and assign the new set."""
         # Filter to only our app-level permissions
-        app_labels = ['tiesverse_app', 'career_app', 'webinar_app', 'accounts_app', 'hr_app']
+        app_labels = ['tiesverse_app', 'career_app', 'webinar_app', 'accounts_app']
         perms = Permission.objects.filter(
             codename__in=codenames,
             content_type__app_label__in=app_labels
