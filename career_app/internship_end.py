@@ -74,63 +74,9 @@ def due_today(today=None):
 
 
 def _issue_certificate(sub):
-    """Generate, verify and email this intern's completion certificate.
-
-    Returns (certificate_id, error). The certificate is refused rather than
-    sent blank — the same rule every other issuing path follows.
-    """
-    tid = _template_id()
-    if not tid:
-        return '', 'No internship certificate template is configured.'
-    from accounts_app.campaign_jobs import (generate_single_certificate,
-                                            preflight_certificate_values)
-    from config.email_templates import send_template_email
-    from config.certificate_workflow import record_certificate
-
-    values = {'name': sub.candidate_name or sub.candidate_email,
-              'department': ', '.join(sub.assigned_departments or []),
-              'role': sub.role_offered or 'Intern'}
-    blank = preflight_certificate_values(tid, values, id_var='cert_id')
-    if blank:
-        return '', blank
-
-    pdf, cert_id, err = generate_single_certificate(tid, values, id_var='cert_id')
-    if pdf is None:
-        return '', err or 'The certificate could not be generated.'
-    if not cert_id:
-        return '', 'The certificate carried no number, so it could not be verified.'
-
-    ok = send_template_email(
-        'certificate_issue', sub.candidate_email,
-        {'name': sub.candidate_name or 'there', 'document': CERT_LABEL,
-         'issued_by': 'Tiesverse HR', 'role': sub.role_offered or 'Intern',
-         'department': ', '.join(sub.assigned_departments or []),
-         'portal_url': f'https://tiesverse.com/verify?id={cert_id}',
-         'certificate_id': cert_id},
-        attachments=[(f'Internship Certificate - {sub.candidate_name}.pdf', pdf, 'pdf')],
-        force=True)
-    if not ok:
-        return '', 'The certificate was generated but the email was refused.'
-
-    # On record, so the public verify page can confirm it.
-    try:
-        record_certificate(cert_id, sub.candidate_name, CERT_LABEL,
-                           source_type='hr', source_ref=str(sub.id),
-                           person_email=sub.candidate_email, template_id=tid,
-                           position=sub.role_offered or '',
-                           extra={'doc_type': CERT_LABEL})
-    except Exception as exc:  # noqa: BLE001 — the nightly reconcile backfills it
-        logger.warning('internship certificate %s not recorded: %s', cert_id, exc)
-    try:
-        sub.set_certificate_id(CERT_KEY, cert_id)
-        sub.cert_internship_issued_at = timezone.now()
-        sub.cert_internship_issued_by = 'system (term ended)'
-        sub.save(update_fields=['certificate_ids', 'cert_internship_issued_at',
-                                'cert_internship_issued_by'])
-    except Exception as exc:  # noqa: BLE001
-        logger.warning('internship certificate stamp failed for %s: %s', sub.id, exc)
-    return cert_id, ''
-
+    """Use the same immutable issue and resend path as the HR portal."""
+    from .hr_documents import send_internship_certificate
+    return send_internship_certificate(sub, actor='system (term ended)')
 
 def _warn_hr(sub, why):
     """Tell HR that an ending was held back, and why. Better a late decision

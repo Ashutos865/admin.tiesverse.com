@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import {
     getOffboardingList, reviewOffboardingRequest,
     revokeOffboardingAccess, reactivateOffboardedMember,
-    terminateMember, getOnboardingList,
+    terminateMember, getOnboardingList, sendOffboardingCertificate,
 } from '../../apiClient';
 import { usePermissions } from '../../context/PermissionContext';
 
@@ -49,6 +49,7 @@ export default function OffboardingPage() {
     const [memberSearch, setMemberSearch] = useState('');
     const [removeReason, setRemoveReason] = useState('');
     const [confirmName, setConfirmName] = useState('');
+    const [sendAfterRemove, setSendAfterRemove] = useState(false);
     const removeTarget = members.find((m) => String(m.id) === String(removeId)) || null;
     const matchingMembers = members.filter((m) =>
         `${m.candidate_name || ''} ${m.candidate_email || ''}`.toLowerCase().includes(memberSearch.trim().toLowerCase()));
@@ -59,7 +60,7 @@ export default function OffboardingPage() {
 
     const openRemove = async () => {
         setRemoveOpen(true);
-        setRemoveId(''); setMemberSearch(''); setRemoveReason(''); setConfirmName('');
+        setRemoveId(''); setMemberSearch(''); setRemoveReason(''); setConfirmName(''); setSendAfterRemove(false);
         if (!members.length) {
             const list = await getOnboardingList().catch(() => []);
             // Someone already offboarded has nothing left to remove.
@@ -77,9 +78,15 @@ export default function OffboardingPage() {
         });
         setSaving(false);
         if (res?.error) return showToast(res.error, true);
+        if (sendAfterRemove && res?.id) {
+            const cert = await sendOffboardingCertificate(res.id, { confirm_eligible: true });
+            showToast(cert?.sent
+                ? `Access removed; certificate ${cert.certificate_id} sent.`
+                : `Access removed; certificate needs attention: ${cert?.error || 'send failed'}`, !cert?.sent);
+        }
         setRemoveOpen(false);
         setMembers([]);          // refetch next time; this one is gone from the list
-        showToast(`${removeTarget.candidate_name} has been removed and their access revoked.`);
+        if (!sendAfterRemove) showToast(`${removeTarget.candidate_name} has been removed and their access revoked.`);
         load();
     };
 
@@ -129,6 +136,21 @@ export default function OffboardingPage() {
         else showToast(res?.error || 'Reactivate failed.', true);
     };
 
+    const doCertificate = async (r) => {
+        const resend = r.member_certificate_status === 'sent';
+        if (resend && !window.confirm(`Resend certificate ${r.member_certificate_id} to ${r.member_email}? The number will stay the same.`)) return;
+        let confirmEligible = false;
+        if (r.offboard_type === 'termination') {
+            confirmEligible = window.confirm(`Confirm ${r.member_name} completed an eligible term before sending a completion certificate?`);
+            if (!confirmEligible) return;
+        }
+        setSaving(true);
+        const res = await sendOffboardingCertificate(r.id, { resend, confirm_eligible: confirmEligible });
+        setSaving(false);
+        showToast(res?.sent ? `${resend ? 'Resent' : 'Sent'} certificate ${res.certificate_id}` : (res?.error || 'Certificate was not sent.'), !res?.sent);
+        load();
+    };
+
     return (
         <div style={wrap}>
             {toast && <div style={{ ...toastBox, background: toast.err ? '#ef4444' : 'var(--primary)' }}>{toast.msg}</div>}
@@ -167,7 +189,7 @@ export default function OffboardingPage() {
                 <div style={{ overflowX: 'auto', border: '1px solid var(--outline-variant)', borderRadius: 12 }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                         <thead>
-                            <tr>{['Member', 'Type', 'Reason', 'Requested', 'Status', 'Last working day', 'Reviewed by', ''].map(h => <th key={h} style={th}>{h}</th>)}</tr>
+                            <tr>{['Member', 'Type', 'Reason', 'Requested', 'Status', 'Last working day', 'Certificate', 'Reviewed by', ''].map(h => <th key={h} style={th}>{h}</th>)}</tr>
                         </thead>
                         <tbody>
                             {records.map(r => {
@@ -201,6 +223,10 @@ export default function OffboardingPage() {
                                         <td style={td}>{fmtDate(r.desired_last_day)}</td>
                                         <td style={td}><span style={{ padding: '2px 9px', borderRadius: 20, fontSize: 11, fontWeight: 700, background: st.bg, color: st.color }}>{r.status === 'approved' ? 'serving notice' : r.status === 'completed' ? 'former' : r.status}</span></td>
                                         <td style={td}>{fmtDate(r.last_working_day)}</td>
+                                        <td style={td}>
+                                            <strong>{r.member_certificate_status === 'sent' ? 'Sent' : r.member_certificate_status === 'failed' ? 'Send failed' : r.member_certificate_id ? 'Issued · delivery unconfirmed' : 'Not sent'}</strong>
+                                            {r.member_certificate_id && <div style={{ fontSize: 11, marginTop: 3 }}>{r.member_certificate_id}</div>}
+                                        </td>
                                         <td style={td}>{r.reviewed_by_name || '—'}</td>
                                         <td style={{ ...td, whiteSpace: 'nowrap' }}>
                                             {canReview && r.status === 'pending' && (<>
@@ -212,6 +238,11 @@ export default function OffboardingPage() {
                                             )}
                                             {canReview && r.status === 'completed' && (
                                                 <button onClick={() => doReactivate(r)} style={miniGhost} disabled={saving}>Reactivate</button>
+                                            )}
+                                            {canReview && ['approved', 'completed'].includes(r.status) && (
+                                                <button onClick={() => doCertificate(r)} style={miniPrimary} disabled={saving}>
+                                                    {r.member_certificate_status === 'sent' ? 'Resend certificate' : 'Send certificate'}
+                                                </button>
                                             )}
                                         </td>
                                     </tr>
@@ -250,6 +281,16 @@ export default function OffboardingPage() {
                         <textarea value={removeReason} onChange={(e) => setRemoveReason(e.target.value)}
                             rows={3} placeholder="Recorded on the offboarding record."
                             style={{ ...input, width: '100%', marginBottom: 12, resize: 'vertical', fontFamily: 'inherit' }} />
+
+                        {removeTarget && (removeTarget.certificate_delivery?.internship_cert?.status !== 'sent') && (
+                            <div role="alert" style={{ ...banner, background: '#fff7ed', borderColor: '#fdba74', color: '#9a3412' }}>
+                                Completion certificate has not been confirmed sent. Removal may continue; HR can send it later from this page.
+                                <label style={{ display: 'block', marginTop: 8 }}>
+                                    <input type="checkbox" checked={sendAfterRemove} onChange={(e) => setSendAfterRemove(e.target.checked)} />
+                                    {' '}Confirm eligible term and send after removal
+                                </label>
+                            </div>
+                        )}
 
                         {removeTarget && (
                             <>
@@ -325,6 +366,11 @@ export default function OffboardingPage() {
                                 <label style={label}>Reason given</label>
                                 <div style={{ ...reasonBody, maxHeight: 140, marginBottom: 12 }}>{approveModal.reason}</div>
                             </>
+                        )}
+                        {approveModal.member_certificate_status !== 'sent' && (
+                            <div role="alert" style={{ ...banner, background: '#fff7ed', borderColor: '#fdba74', color: '#9a3412' }}>
+                                Completion certificate not confirmed sent. You may approve now and send it from the offboarding row after checking eligibility.
+                            </div>
                         )}
                         <label style={label}>Notice period</label>
                         <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>

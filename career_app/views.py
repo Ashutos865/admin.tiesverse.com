@@ -1459,6 +1459,7 @@ class CertificateNumberView(APIView):
         'noc':             'No Objection Certificate',
     }
 
+    @transaction.atomic
     def post(self, request, pk):
         denied = _perm_denied(request, 'add_onboardingsubmission')   # HR/Admin only
         if denied:
@@ -1540,7 +1541,7 @@ class CertificateNumberView(APIView):
 
 
 class CertificateIssueView(APIView):
-    """Issue or revoke a certificate for a verified member, with full audit trail."""
+    """Legacy marker endpoint; certificate issuance now requires a real PDF and ID."""
     permission_classes = [IsAuthenticated]
 
     CERT_FIELD_MAP = {
@@ -1565,6 +1566,10 @@ class CertificateIssueView(APIView):
             return Response({'error': 'Invalid cert_key'}, status=400)
         if action_type not in ('issue', 'revoke'):
             return Response({'error': 'action must be issue or revoke'}, status=400)
+        if action_type == 'issue':
+            return Response({'error': 'Use Send certificate or Generate number to issue a permanent certificate ID.'}, status=400)
+        if (sub.certificate_ids or {}).get(cert_key) or getattr(sub, self.CERT_FIELD_MAP[cert_key][0]):
+            return Response({'error': 'An issued certificate cannot be unticked or revoked.'}, status=409)
 
         at_field, by_field = self.CERT_FIELD_MAP[cert_key]
         actor = _actor_name(request.user)
@@ -1628,167 +1633,38 @@ class CertificateIssueView(APIView):
 
 
 class SendCertificateEmailView(APIView):
-    """Send a certificate/letter to a member using a CHOSEN template, with an
-    optional PDF attachment. Gives HR full control over which template + PDF."""
+    """Issue once or resend the same private PDF and permanent certificate ID."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        denied = _perm_denied(request, 'add_onboardingsubmission')   # HR/Admin only
+        denied = _perm_denied(request, 'add_onboardingsubmission')
         if denied:
             return denied
-        import base64
-        from django.conf import settings as dj_settings
-        from config.email_templates import get_template, render_tokens, resolve_from
-        from config.email_utils import send_email
-
         try:
             sub = OnboardingSubmission.objects.get(pk=pk)
         except OnboardingSubmission.DoesNotExist:
             return Response({'error': 'Not found'}, status=404)
-        if not sub.candidate_email:
-            return Response({'error': 'This member has no email address on file.'}, status=400)
 
-        template_key = request.data.get('template_key') or 'certificate_issue'
+        from .certificate_delivery import LABELS, send_document
         cert_key = request.data.get('cert_key') or ''
-        DOC_LABELS = {**CertificateIssueView.CERT_LABELS, 'offer_letter': 'Offer Letter'}
-        label = DOC_LABELS.get(cert_key, 'Certificate')
-        tpl = get_template(template_key)
-        if tpl is None:
-            return Response({'error': 'Unknown template.'}, status=400)
-
-        ctx = {
-            'name': sub.candidate_name or 'there',
-            'document': label,
-            'issued_by': _actor_name(request.user),
-            'portal_url': f"{getattr(dj_settings, 'ADMIN_PORTAL_URL', '').rstrip('/')}/login",
-            'subject_title': label,
-            'certificate_id': '',
-            'role': sub.role_offered or '',
-            'department': ', '.join(sub.assigned_departments or []),
-        }
-        # Any email variables the sender filled/edited on the form override the
-        # auto-values (blank overrides are ignored so we never wipe a good default).
-        for k, v in (request.data.get('email_values') or {}).items():
-            if str(v).strip() != '':
-                ctx[str(k)] = v
-        attachments = None
-        cert_id = ''
-        fname = request.data.get('filename') or f'{label}.pdf'
-
-        # 1) A certificate config → generate the PDF the reliable way (stamp real
-        #    values + capture the auto-generated certificate ID).
-        cert_cfg = request.data.get('certificate') or None
-        if cert_cfg and cert_cfg.get('template_id'):
-            from accounts_app.campaign_jobs import (generate_single_certificate,
-                                                    preflight_certificate_values)
-            # Nothing is generated or emailed if a printed field would be blank.
-            blank = preflight_certificate_values(
-                cert_cfg.get('template_id'), cert_cfg.get('values') or {},
-                id_var=cert_cfg.get('id_var') or None)
-            if blank:
-                return Response({'error': blank}, status=400)
-            pdf_bytes, cert_id, gen_err = generate_single_certificate(
-                cert_cfg.get('template_id'),
-                cert_cfg.get('values') or {},
-                id_var=cert_cfg.get('id_var') or None,
-            )
-            if pdf_bytes is None:
-                return Response({'error': gen_err or 'Certificate generation failed.'}, status=502)
-            attachments = [(fname, pdf_bytes, 'pdf')]
-        else:
-            # 2) Fallback: a manually-uploaded PDF. It is already fully rendered,
-            #    so we only compress it toward the size cap (a heavy upload must
-            #    not go out as a multi-MB attachment). Compression never fails.
-            pdf_base64 = request.data.get('pdf_base64') or ''
-            if pdf_base64:
-                try:
-                    from accounts_app.campaign_jobs import compress_pdf
-                    raw = base64.b64decode(pdf_base64)
-                    raw = compress_pdf(raw, target_kb=int(getattr(dj_settings, 'CERT_MAX_KB', 500)))
-                    attachments = [(fname, raw, 'pdf')]
-                except Exception:  # noqa: BLE001
-                    attachments = None
-
-        # Every issued document MUST carry a verifiable certificate ID. A plain
-        # uploaded PDF (no certificate template) produces none, so reject it and
-        # tell the user to issue via a certificate template that generates an ID.
-        if not cert_id:
-            return Response({
-                'error': 'This document has no certificate ID. Choose a certificate '
-                         'template (which auto-generates the ID) before sending, so '
-                         'the document can be verified.',
-                'code': 'missing_cert_id',
-            }, status=400)
-
-        ctx['certificate_id'] = cert_id
-        subject = render_tokens(tpl.subject, ctx)
-        body = render_tokens(tpl.body_html, ctx)
-        try:
-            _sz = sum(len(a[1]) for a in (attachments or []))
-            print(f"[HRCERT SEND] to={sub.candidate_email} path=generate id={cert_id} attach={_sz/1024:.1f}KB", flush=True)
-        except Exception:  # noqa: BLE001
-            pass
-        ok = send_email(
-            sub.candidate_email, subject, body,
-            from_email=resolve_from(tpl), attachments=attachments, enabled=True, career_related=True,
+        if cert_key not in LABELS:
+            return Response({'error': 'Choose a document type.'}, status=400)
+        cfg = request.data.get('certificate') or {}
+        result = send_document(
+            sub, cert_key,
+            template_id=cfg.get('template_id') or '',
+            values=cfg.get('values') or {},
+            id_var=cfg.get('id_var') or '',
+            email_template=request.data.get('template_key') or 'certificate_issue',
+            email_values=request.data.get('email_values') or {},
+            actor=_actor_name(request.user), actor_user=request.user,
+            resend=request.data.get('resend') is True,
+            filename=request.data.get('filename') or '',
         )
-        # On a successful send, mark the certificate ISSUED (so it counts in the
-        # Master Directory) and persist its auto-generated ID. Sending IS issuing —
-        # the member now has the document — so we no longer require a separate
-        # "Mark Issued" click.
-        if ok and cert_key:
-            try:
-                fields = CertificateIssueView.CERT_FIELD_MAP.get(cert_key)
-                if fields:
-                    at_field, by_field = fields
-                    if not getattr(sub, at_field, None):   # don't overwrite an earlier issue date
-                        setattr(sub, at_field, timezone.now())
-                        setattr(sub, by_field, _actor_name(request.user))
-                        sub.save(update_fields=[at_field, by_field])
-                if cert_id:
-                    sub.set_certificate_id(cert_key, cert_id)
-            except Exception:  # noqa: BLE001
-                pass
-        # Record the certificate so the public /verify page can confirm it (name,
-        # title, position, ID). Only when we actually issued one with an ID.
-        if ok and cert_id:
-            try:
-                from config.certificate_workflow import record_certificate
-                # The member's profile picture (public Cloudinary URL from their
-                # UserProfile) — shown on the verification page.
-                avatar = ''
-                try:
-                    if hasattr(sub, 'account') and sub.account and sub.account.user_id:
-                        from accounts_app.models import UserProfile
-                        pr = UserProfile.objects.filter(user_id=sub.account.user_id).first()
-                        avatar = (pr.avatar_url if pr else '') or ''
-                except Exception:  # noqa: BLE001
-                    avatar = ''
-                record_certificate(
-                    cert_id, sub.candidate_name, label,
-                    source_type='hr', source_ref=str(sub.id),
-                    person_email=sub.candidate_email,
-                    template_id=(cert_cfg or {}).get('template_id', '') if cert_cfg else '',
-                    position=sub.role_offered or '',
-                    extra={'doc_type': label, 'avatar_url': avatar},
-                )
-                print(f"[CERT RECORDED] {cert_id} ({label}) for {sub.candidate_email}", flush=True)
-            except Exception as exc:  # noqa: BLE001
-                # Never block the send, but make the failure visible — the nightly
-                # reconcile_cert_records backfills it from the member's stored ID.
-                print(f"[CERT RECORD FAILED] {cert_id}: {exc!r}", flush=True)
-        # Log the send for the paper trail.
-        DocumentAuditLog.objects.create(
-            submission=sub, doc_type=cert_key or 'offer_letter',
-            action=DocumentAuditLog.ACTION_ISSUED,
-            performed_by_name=_actor_name(request.user), performed_by_user=request.user,
-            note=f"{label} emailed via template '{tpl.name}'"
-                 + (f' · ID {cert_id}' if cert_id else '')
-                 + (' with PDF' if attachments else ''),
-        )
-        return Response({'sent': bool(ok), 'to': sub.candidate_email,
-                         'template': tpl.name, 'certificate_id': cert_id})
-
+        if result.get('error'):
+            code = result.get('code')
+            return Response(result, status=409 if code in ('already_sent', 'send_in_progress') else 400)
+        return Response(result)
 
 class DocumentAuditLogListView(APIView):
     """Return audit log for a specific member."""
@@ -2861,6 +2737,34 @@ class OffboardingReviewView(APIView):
         if decision == 'approved':
             _notify_offboarding(off, 'offboarding_approved')
         return Response(OffboardingRequestSerializer(off).data)
+
+
+class OffboardingCertificateView(APIView):
+    """HR can issue or resend a completion certificate after access is removed."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not _is_offboarding_hr(request.user):
+            return Response({'error': 'Only HR can send completion certificates.'}, status=403)
+        try:
+            off = OffboardingRequest.objects.select_related('member').get(pk=pk)
+        except OffboardingRequest.DoesNotExist:
+            return Response({'error': 'Not found'}, status=404)
+        if off.status not in ('approved', 'completed'):
+            return Response({'error': 'Approve the offboarding first.'}, status=400)
+        if (off.offboard_type == OffboardingRequest.TYPE_TERMINATION
+                and request.data.get('confirm_eligible') is not True):
+            return Response({'error': 'Confirm this terminated member completed an eligible term before issuing a completion certificate.'}, status=400)
+        from . import hr_documents
+        from .certificate_delivery import delivery_state
+        resend = request.data.get('resend') is True
+        cert_id, err = hr_documents.send_internship_certificate(
+            off.member, actor=_actor_name(request.user), resend=resend)
+        off.member.refresh_from_db()
+        state = delivery_state(off.member, 'internship_cert')
+        return Response({'sent': not bool(err) and state['status'] == 'sent',
+                         'certificate': state, 'error': err, 'certificate_id': cert_id},
+                        status=400 if err else 200)
 
 
 class OffboardingRevokeView(APIView):

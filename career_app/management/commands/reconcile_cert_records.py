@@ -60,6 +60,8 @@ class Command(BaseCommand):
                         cid, m.candidate_name, doc, source_type='hr', source_ref=str(m.id),
                         person_email=m.candidate_email, position=m.role_offered or '',
                         extra={'doc_type': doc, 'avatar_url': avatar},
+                        email_status=('sent' if (m.certificate_delivery or {}).get(key, {}).get('status') == 'sent'
+                                      else 'not_sent'),
                     )
                 fixed += 1
 

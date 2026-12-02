@@ -190,6 +190,9 @@ class OnboardingSubmission(models.Model):
     # Populated when a certificate is generated from a template that has an
     # auto-generation (generator_enabled) variable.
     certificate_ids = models.JSONField(default=dict, blank=True)
+    # Per-document delivery state. An ID is permanent even if email fails;
+    # sent_at is recorded separately so HR can finish delivery after exit.
+    certificate_delivery = models.JSONField(default=dict, blank=True)
     # ──────────────────────────────────────────────────────────────────────────
 
     # ── Crew ID Standard (permanent internal identity) ────────────────────────
@@ -268,6 +271,8 @@ class OnboardingSubmission(models.Model):
     def set_certificate_id(self, cert_key, cert_id):
         """Record the auto-generated ID for a certificate type (e.g. 'internship_cert')."""
         ids = dict(self.certificate_ids or {})
+        if ids.get(cert_key) and ids[cert_key] != cert_id:
+            raise ValueError('An issued certificate number cannot be replaced.')
         ids[cert_key] = cert_id
         self.certificate_ids = ids
         self.save(update_fields=['certificate_ids'])

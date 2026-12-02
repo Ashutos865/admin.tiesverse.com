@@ -49,23 +49,17 @@ export default function CertificatesMatrix() {
 
   useEffect(() => {
     getOnboardingList()
-      // Show verified members AND anyone (e.g. still-pending candidates) who has
-      // already been issued a document, so an offer sent before verification shows.
+      // Former members remain visible even when no document was issued yet.
       .then((r) => setMembers((Array.isArray(r) ? r : []).filter(
-        (m) => m.status === 'verified' || hasAnyDoc(m))))
+        (m) => m.status === 'verified' || m.status === 'offboarded' || hasAnyDoc(m))))
       .catch(() => setMembers([]));
-  }, []);
-
-  // Offer-letter status lives in localStorage (tv_offers_sent) keyed by email.
-  const offerMap = useMemo(() => {
-    try { return JSON.parse(localStorage.getItem('tv_offers_sent') || '{}'); } catch { return {}; }
   }, []);
 
   // For a member + column, return { issued: bool, id: string }.
   const cellFor = (m, key) => {
     const ids = m.certificate_ids || {};
     if (key === 'offer_letter') {
-      return { issued: Boolean(offerMap[m.candidate_email] || ids.offer_letter), id: ids.offer_letter || '' };
+      return { issued: Boolean(ids.offer_letter), id: ids.offer_letter || '' };
     }
     const issuedAt = key === 'internship_cert' ? m.cert_internship_issued_at
       : key === 'lor' ? m.cert_lor_issued_at
@@ -119,7 +113,7 @@ export default function CertificatesMatrix() {
           <Award size={22} style={{ color: 'var(--primary)' }} /> Certificates & Documents
         </h1>
         <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 4 }}>
-          Who has been issued which document. A green tick shows the certificate ID; a red cross means not issued yet.
+          Who has been issued which document, including former members. A number alone does not confirm email delivery.
         </p>
       </div>
 

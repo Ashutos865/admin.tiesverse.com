@@ -109,6 +109,10 @@ class OnboardingSubmissionSerializer(serializers.ModelSerializer):
         read_only_fields = [
             'token', 'created_at', 'submitted_at', 'verified_at',
             'crew_id', 'legacy_id', 'account_status', 'identity_class',
+            'certificate_ids', 'certificate_delivery',
+            'cert_internship_issued_at', 'cert_internship_issued_by',
+            'cert_lor_issued_at', 'cert_lor_issued_by',
+            'cert_noc_issued_at', 'cert_noc_issued_by',
         ]
 
     def __init__(self, *args, **kwargs):
@@ -277,6 +281,15 @@ class OffboardingRequestSerializer(serializers.ModelSerializer):
     member_dept = serializers.JSONField(source='member.assigned_departments', read_only=True)
     member_role = serializers.CharField(source='member.portal_role', read_only=True)
     member_status = serializers.CharField(source='member.status', read_only=True)
+    member_certificate_id = serializers.SerializerMethodField()
+    member_certificate_status = serializers.SerializerMethodField()
+
+    def get_member_certificate_id(self, obj):
+        return (obj.member.certificate_ids or {}).get('internship_cert', '')
+
+    def get_member_certificate_status(self, obj):
+        from .certificate_delivery import delivery_state
+        return delivery_state(obj.member, 'internship_cert')['status']
 
     class Meta:
         model = OffboardingRequest

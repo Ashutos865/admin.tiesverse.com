@@ -47,7 +47,8 @@ const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
  *   sources?  : optional {field: value} overrides for auto-fill (else built from member).
  *   recipientLabel? : e.g. the candidate's email, shown in the header.
  */
-export default function GenerateCertModal({ member, docLabel = 'Certificate', certKey = '', onClose, onSent, sendFn = null, sources = null, recipientLabel = null }) {
+export default function GenerateCertModal({ member, docLabel = 'Certificate', certKey = '', onClose, onSent, sendFn = null, sources = null, recipientLabel = null, existingDelivery = null }) {
+  const resendMode = existingDelivery?.status === 'sent' && !sendFn;
   const [templates, setTemplates] = useState(null);
   const [templateId, setTemplateId] = useState('');
   const [template, setTemplate] = useState(null);
@@ -158,7 +159,9 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
         filename: `${docLabel} - ${member.candidate_name || 'member'}.pdf`,
         email_values: emailValues,
       };
-      if (manualPdf) {
+      if (resendMode) {
+        payload.resend = true;
+      } else if (manualPdf) {
         payload.pdf_base64 = manualPdf.base64;
         payload.filename = manualPdf.name;
       } else if (template) {
@@ -182,7 +185,7 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
         setResult({ ok: true, msg: `Sent${to ? ` to ${to}` : ''}${res.certificate_id ? ` · ID ${res.certificate_id}` : ''}` });
         onSent && onSent(res);
       } else if (res && ('sent' in res || 'status' in res)) {
-        setResult({ ok: false, msg: res.message || 'Not sent — check the address or SES sender.' });
+        setResult({ ok: false, msg: res.error || res.message || 'Not sent — check the address or SES sender.' });
       } else {
         setResult({ ok: false, msg: res?.error || res?.message || 'Send failed.' });
       }
@@ -211,6 +214,10 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
         </div>
 
         <div style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {resendMode && <div style={{ fontSize: 13, lineHeight: 1.5, padding: 14, borderRadius: 9, background: 'var(--surface-container-low)' }}>
+            Already issued as <strong>{existingDelivery.certificate_id}</strong>. Resend the stored PDF with the same number to {member.candidate_email}.
+          </div>}
+          {!resendMode && <>
           {/* Certificate template */}
           <div>
             <Lbl>Certificate template</Lbl>
@@ -301,7 +308,7 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
           )}
 
           {/* Manual PDF fallback */}
-          <div>
+          {sendFn && <div>
             <Lbl>…or attach a PDF instead</Lbl>
             {manualPdf ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-main)' }}>
@@ -314,8 +321,9 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
                 <input type="file" accept="application/pdf,.pdf" hidden onChange={(e) => e.target.files[0] && onPickPdf(e.target.files[0])} />
               </label>
             )}
-          </div>
+          </div>}
 
+          </>}
           {result && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, color: result.ok ? '#067a50' : '#ba1a1a', background: result.ok ? 'color-mix(in srgb,#067a50 8%,transparent)' : 'color-mix(in srgb,#ba1a1a 8%,transparent)', border: `1px solid ${result.ok ? 'color-mix(in srgb,#067a50 22%,transparent)' : 'color-mix(in srgb,#ba1a1a 22%,transparent)'}`, borderRadius: 9, padding: '9px 12px' }}>
               {result.ok ? <CheckCircle size={15} /> : <X size={15} />} {result.msg}
@@ -325,9 +333,9 @@ export default function GenerateCertModal({ member, docLabel = 'Certificate', ce
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '14px 22px', borderTop: '1px solid var(--outline-variant)' }}>
           <button onClick={onClose} style={{ padding: '9px 16px', borderRadius: 9, border: '1px solid var(--outline-variant)', background: 'transparent', color: 'var(--text-muted)', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
-          {(() => { const noEmail = !(member.candidate_email || recipientLabel); const disabled = busy || (!template && !manualPdf) || noEmail; return (
+          {(() => { const noEmail = !(member.candidate_email || recipientLabel); const disabled = busy || (!resendMode && !template && !manualPdf) || noEmail; return (
           <button onClick={doSend} disabled={disabled} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 18px', borderRadius: 9, border: 'none', background: 'var(--primary)', color: '#fff', fontSize: 13, fontWeight: 700, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.6 : 1 }}>
-            {busy ? <Loader2 size={14} className="ma-spin" /> : <FileText size={14} />} {busy ? 'Generating & sending…' : `Send ${docLabel}`}
+            {busy ? <Loader2 size={14} className="ma-spin" /> : <FileText size={14} />} {busy ? 'Sending…' : `${resendMode ? 'Resend' : 'Send'} ${docLabel}`}
           </button>
           ); })()}
         </div>

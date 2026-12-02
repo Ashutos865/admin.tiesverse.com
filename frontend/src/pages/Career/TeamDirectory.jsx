@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { getOnboardingList, getHRDepartments, verifyOnboarding, addTeamMember, issueCertificate, sendCertificateEmail, getEmailTemplates, fetchDocBlobUrl, viewDoc, getWorkSessions, getMemberIdentityHistory, previewMemberCrewId, setMemberCrewId } from '../../apiClient';
+import { getOnboardingList, getHRDepartments, verifyOnboarding, addTeamMember, sendCertificateEmail, getEmailTemplates, fetchDocBlobUrl, viewDoc, getWorkSessions, getMemberIdentityHistory, previewMemberCrewId, setMemberCrewId } from '../../apiClient';
 import GenerateCertModal from './GenerateCertModal';
 import { previewTemplate } from '../../lib/emailPreview';
 import { usePermissions } from '../../context/PermissionContext';
@@ -389,13 +389,10 @@ function IdentityPanel({ member, onUpdated, onClose }) {
 function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
     const meta = parseMeta(member.hr_notes);
     // Prefer the structured cert fields; fall back to legacy hr_notes meta.
-    const [certs, setCerts] = useState(() => ({
-        internship_cert: member.cert_internship_issued_at || meta.certs?.internship_cert || null,
-        lor: member.cert_lor_issued_at || meta.certs?.lor || null,
-        noc: member.cert_noc_issued_at || meta.certs?.noc || null,
+    const [certificateState, setCertificateState] = useState(() => ({
+        ids: member.certificate_ids || {},
+        delivery: member.certificate_delivery || {},
     }));
-    const [certSaving, setCertSaving] = useState(null);
-    const [certMsg, setCertMsg] = useState(null);
     const [sendModal, setSendModal] = useState(null);   // { cert } to generate & email
     const [offerModal, setOfferModal] = useState(false); // issue offer letter
 
@@ -470,26 +467,6 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
     const offerSent = offerSentMap[member.candidate_email];
 
     const joinDate = fmtDate(meta.joining_date || member.verified_at);
-
-    const toggleCert = async (key) => {
-        const isIssuing = !certs[key];
-        setCertSaving(key);
-        setCertMsg(null);
-        // Marks the certificate (structured field + audit log). Emailing is a
-        // separate, explicit step via the "Send" button so HR can choose the
-        // template and attach a PDF.
-        const res = await issueCertificate(member.id, {
-            cert_key: key, action: isIssuing ? 'issue' : 'revoke', send_email: false,
-        });
-        if (res?.id) {
-            setCerts(c => ({ ...c, [key]: isIssuing ? new Date().toISOString() : null }));
-            onUpdated(res);
-        } else {
-            setCertMsg(res?.error || 'Could not update certificate');
-            setTimeout(() => setCertMsg(null), 4000);
-        }
-        setCertSaving(null);
-    };
 
     return (
         <div style={{ position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(15,20,25,0.72)', backdropFilter: 'blur(12px)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '24px 16px', overflowY: 'auto' }}>
@@ -655,9 +632,9 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
                     <ProfileSection title="Certificates & Letters" icon={<Award size={14} />}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                             {CERTS.map(cert => {
-                                const issued = !!certs[cert.key];
-                                const issuedDate = certs[cert.key] ? fmtDate(certs[cert.key]) : null;
-                                const isSaving = certSaving === cert.key;
+                                const certId = certificateState.ids[cert.key] || '';
+                                const delivery = certificateState.delivery[cert.key] || {};
+                                const issued = Boolean(certId || member[cert.key === 'internship_cert' ? 'cert_internship_issued_at' : cert.key === 'lor' ? 'cert_lor_issued_at' : 'cert_noc_issued_at']);
                                 const Icon = cert.icon;
                                 return (
                                     <div key={cert.key} style={{
@@ -670,8 +647,9 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
                                         <div style={{ flex: 1, minWidth: 0 }}>
                                             <div style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-main)' }}>{cert.label}</div>
                                             <div style={{ fontSize: '0.75rem', color: issued ? '#067a50' : 'var(--text-muted)', fontWeight: 600, marginTop: 1 }}>
-                                                {issued ? `Issued on ${issuedDate}` : 'Not yet issued'}
+                                                {delivery.status === 'sent' ? 'Email sent' : issued ? 'Issued · email not confirmed' : 'Not yet issued'}
                                             </div>
+                                            {certId && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>Certificate no. {certId}</div>}
                                         </div>
                                         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                                             <button
@@ -682,38 +660,26 @@ function ProfileModal({ member, departments, onClose, onUpdated, onEdit }) {
                                                     border: '1px solid color-mix(in srgb, var(--primary) 30%, transparent)', background: 'color-mix(in srgb, var(--primary) 8%, transparent)', color: 'var(--primary)',
                                                 }}
                                             >
-                                                <Mail size={13} /> Send
-                                            </button>
-                                            <button
-                                                onClick={() => toggleCert(cert.key)}
-                                                disabled={isSaving}
-                                                style={{
-                                                    padding: '6px 14px', borderRadius: 7, fontSize: '0.75rem', fontWeight: 700, cursor: isSaving ? 'wait' : 'pointer',
-                                                    border: issued ? '1px solid color-mix(in srgb, #ba1a1a 25%, transparent)' : '1px solid color-mix(in srgb, #067a50 25%, transparent)',
-                                                    background: issued ? 'color-mix(in srgb, #ba1a1a 6%, transparent)' : 'color-mix(in srgb, #067a50 8%, transparent)',
-                                                    color: issued ? '#ba1a1a' : '#067a50',
-                                                    opacity: isSaving ? 0.6 : 1,
-                                                }}
-                                            >
-                                                {isSaving ? '…' : issued ? 'Revoke' : 'Mark Issued'}
+                                                <Mail size={13} /> {delivery.status === 'sent' ? 'Resend' : 'Send'}
                                             </button>
                                         </div>
                                     </div>
                                 );
                             })}
                         </div>
-                        {certMsg && (
-                            <div style={{ marginTop: 10, fontSize: '0.75rem', fontWeight: 600, color: 'var(--primary)', background: 'color-mix(in srgb, var(--primary) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--primary) 20%, transparent)', borderRadius: 8, padding: '8px 12px' }}>
-                                {certMsg}
-                            </div>
-                        )}
                         {sendModal && (
                             <GenerateCertModal
                                 member={member}
                                 docLabel={sendModal.cert.label}
                                 certKey={sendModal.cert.key}
+                                existingDelivery={{ ...(certificateState.delivery[sendModal.cert.key] || {}), certificate_id: certificateState.ids[sendModal.cert.key] || '' }}
                                 onClose={() => setSendModal(null)}
-                                onSent={() => { setCerts(c => ({ ...c, [sendModal.cert.key]: c[sendModal.cert.key] || new Date().toISOString() })); }}
+                                onSent={(res) => {
+                                    setCertificateState((state) => ({
+                                        ids: { ...state.ids, [sendModal.cert.key]: res.certificate_id },
+                                        delivery: { ...state.delivery, [sendModal.cert.key]: { ...(state.delivery[sendModal.cert.key] || {}), status: 'sent' } },
+                                    }));
+                                }}
                             />
                         )}
                     </ProfileSection>

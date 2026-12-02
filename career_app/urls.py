@@ -37,7 +37,7 @@ from .views import (
     AttendanceListView, AttendanceCheckInView, AttendanceCheckOutView,
     AttendanceApproveView, AttendanceDetailView,
     LeaveListView, LeaveDetailView, LeaveReviewView,
-    OffboardingListView, OffboardingDetailView, OffboardingReviewView,
+    OffboardingListView, OffboardingDetailView, OffboardingReviewView, OffboardingCertificateView,
     OffboardingRevokeView, OffboardingReactivateView,
     OffboardingTerminateView,
     AssetListView, AssetDetailView, AssetAssignView,
@@ -156,6 +156,7 @@ urlpatterns = [
     path('offboarding/terminate/', OffboardingTerminateView.as_view(), name='offboarding-terminate'),
     path('offboarding/<int:pk>/', OffboardingDetailView.as_view(), name='offboarding-detail'),
     path('offboarding/<int:pk>/review/', OffboardingReviewView.as_view(), name='offboarding-review'),
+    path('offboarding/<int:pk>/certificate/', OffboardingCertificateView.as_view(), name='offboarding-certificate'),
     path('offboarding/<int:pk>/revoke/', OffboardingRevokeView.as_view(), name='offboarding-revoke'),
     path('offboarding/<int:pk>/reactivate/', OffboardingReactivateView.as_view(), name='offboarding-reactivate'),
 

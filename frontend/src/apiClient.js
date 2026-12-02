@@ -918,6 +918,7 @@ export const createOffboardingRequest = (data) => adminFetch('/api/career/offboa
 export const getOffboardingDetail = (id) => adminFetch(`/api/career/offboarding/${id}`);
 export const updateOffboardingRequest = (id, data) => adminFetch(`/api/career/offboarding/${id}`, 'PATCH', data);
 export const reviewOffboardingRequest = (id, data) => adminFetch(`/api/career/offboarding/${id}/review`, 'PATCH', data);
+export const sendOffboardingCertificate = (id, data = {}) => adminFetch(`/api/career/offboarding/${id}/certificate`, 'POST', data);
 export const revokeOffboardingAccess = (id) => adminFetch(`/api/career/offboarding/${id}/revoke`, 'POST', {});
 export const reactivateOffboardedMember = (id) => adminFetch(`/api/career/offboarding/${id}/reactivate`, 'POST', {});
 /* HR-initiated removal: creates the request, approves it and revokes access in
