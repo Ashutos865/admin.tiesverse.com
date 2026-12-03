@@ -165,6 +165,7 @@ INSTALLED_APPS = [
     'oauth2_provider',
     'corsheaders',
     'tiesverse_app',
+    'roadmap_app',
     'career_app',
     'webinar_app',
     'accounts_app',

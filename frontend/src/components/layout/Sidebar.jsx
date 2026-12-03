@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useContext } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
-  Award, BarChart3, Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, CheckSquare, ChevronDown, ChevronLeft, ClipboardCheck, ClipboardList, Database, File, FileSpreadsheet, FileText, Fingerprint, FolderKanban, Globe, GraduationCap, History, Home, Image, Image as ImageIcon, Inbox, LayoutDashboard, LayoutGrid, ListTree, LogOut, Mail, Megaphone, MessageSquare, Mic, MonitorSmartphone, Moon, PackageOpen, Radar, Search, Server, Shield, ShieldCheck, Sun, Tag, TicketPercent, UserCheck, Users, Video, Wallet, X, QrCode, Star,} from 'lucide-react';
+  Award, BarChart3, Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, CheckSquare, ChevronDown, ChevronLeft, ClipboardCheck, ClipboardList, Database, File, FileSpreadsheet, FileText, Fingerprint, Flag, FolderKanban, Globe, GraduationCap, History, Home, Image, Image as ImageIcon, Inbox, LayoutDashboard, LayoutGrid, ListTree, LogOut, Mail, Megaphone, MessageSquare, Mic, MonitorSmartphone, Moon, PackageOpen, Radar, Search, Server, Shield, ShieldCheck, Sun, Tag, TicketPercent, UserCheck, Users, Video, Wallet, X, QrCode, Star,} from 'lucide-react';
 import { usePermissions } from '../../context/PermissionContext';
 import { useMe } from '../../context/MeContext';
 import { AuthContext } from '../../context/AuthContext';
@@ -66,10 +66,12 @@ export const portals = [
       'view_event', 'add_event', 'change_event', 'delete_event',
       'view_department', 'add_department', 'change_department', 'delete_department',
       'view_teammember', 'add_teammember', 'change_teammember', 'delete_teammember',
+      'view_roadmapitem', 'add_roadmapitem', 'change_roadmapitem',
     ],
     links: [
       { name: 'Dashboard',          path: '/tiesverse/dashboard',    icon: LayoutDashboard, perms: [] },
       { name: 'Visitor Analytics',  path: '/tiesverse/visitor-analytics', icon: BarChart3, superuserOnly: true },
+      { name: 'Product Roadmap',     path: '/tiesverse/roadmap', icon: Flag, perms: ['view_roadmapitem'] },
       { name: 'Team Members',       path: '/tiesverse/team_members', icon: Users,           perms: ['view_teammember', 'add_teammember', 'change_teammember', 'delete_teammember'] },
       { name: 'Media Showcase',     path: '/tiesverse/media-showcase', icon: ImageIcon,    perms: [] },
       { name: 'Research Page',      path: '/tiesverse/research-page', icon: BookOpen,      perms: [] },

@@ -70,6 +70,7 @@ from tiesverse_app.gallery_views import (
     gallery_asset, gallery_photo_detail, gallery_photos, gallery_reorder, public_gallery,
 )
 from tiesverse_app.blog_views import public_blog_list, public_blog_detail
+from roadmap_app.views import public_roadmap
 from webinar_app.share_card import public_city_event_share_card
 from tiesverse_app.data_api import (
     data_schema, data_records, data_record_detail, data_sequence, data_upload,
@@ -83,6 +84,8 @@ mail_oauth_patterns = ([
 ], 'oauth2_provider')
 
 urlpatterns = [
+    path('api/public/roadmap/', public_roadmap, name='public-roadmap'),
+    path('api/roadmap/', include('roadmap_app.urls')),
     path('api/visitor-analytics/events/', collect_event, name='visitor-analytics-events'),
     path('api/visitor-analytics/summary/', analytics_summary, name='visitor-analytics-summary'),
     path('api/visitor-analytics/people/', analytics_people, name='visitor-analytics-people'),

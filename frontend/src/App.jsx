@@ -33,6 +33,7 @@ const MailAutomation = lazy(() => import('./pages/Accounts/MailAutomation'));
 
 // Dashboards
 const TiesverseDashboard = lazy(() => import('./pages/Tiesverse/TiesverseDashboard'));
+const Roadmap = lazy(() => import('./pages/Tiesverse/Roadmap.jsx'));
 const VisitorAnalytics = lazy(() => import('./pages/Tiesverse/VisitorAnalytics'));
 const CareerDashboard = lazy(() => import('./pages/Career/CareerDashboard'));
 const WebinarDashboard = lazy(() => import('./pages/Webinar/WebinarDashboard'));
@@ -231,6 +232,7 @@ function App() {
 
               {/* Dashboard Routes */}
               <Route path="/tiesverse/dashboard" element={<TiesverseDashboard />} />
+              <Route path="/tiesverse/roadmap" element={<Roadmap />} />
               <Route path="/tiesverse/visitor-analytics" element={<VisitorAnalytics />} />
               <Route path="/career/dashboard" element={<CareerDashboard />} />
               <Route path="/webinar/dashboard" element={<EventPortalGate kind="webinar"><WebinarDashboard /></EventPortalGate>} />

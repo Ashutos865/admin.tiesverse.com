@@ -298,6 +298,13 @@ export const createTechProduct = (data) => adminFetch('/api/landing/tech-product
 export const updateTechProduct = (id, data) => adminFetch(`/api/landing/tech-products/${id}/`, 'PATCH', data);
 export const deleteTechProduct = (id) => adminFetch(`/api/landing/tech-products/${id}/`, 'DELETE');
 export const getBrands = () => adminFetch('/api/landing/brands/').catch(() => []);
+export const getRoadmapItems = () => adminFetch('/api/roadmap/items/');
+export const createRoadmapItem = (data) => adminFetch('/api/roadmap/items/', 'POST', data);
+export const updateRoadmapItem = (id, data) => adminFetch(`/api/roadmap/items/${id}/`, 'PATCH', data);
+export const deleteRoadmapItem = (id) => adminFetch(`/api/roadmap/items/${id}/`, 'DELETE');
+export const getRoadmapSettings = () => adminFetch('/api/roadmap/settings/');
+export const updateRoadmapSettings = (data) => adminFetch('/api/roadmap/settings/', 'PUT', data);
+export const importRoadmapExport = (rows) => adminFetch('/api/roadmap/import/', 'POST', rows);
 export const createBrand = (data) => adminFetch('/api/landing/brands/', 'POST', data);
 export const updateBrand = (id, data) => adminFetch(`/api/landing/brands/${id}/`, 'PATCH', data);
 export const deleteBrand = (id) => adminFetch(`/api/landing/brands/${id}/`, 'DELETE');
